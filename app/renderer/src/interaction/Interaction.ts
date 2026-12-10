@@ -1,4 +1,5 @@
 import { Camera, Plane, Quaternion, Raycaster, Vector2, Vector3 } from 'three';
+import type { ModelGallery } from '../models/ModelGallery';
 import type { ModelHit, ModelObject, ToolbarItem } from '../models/ModelObject';
 import type { MockHead } from '../pose/MockHead';
 import type { ScreenManager } from '../screens/ScreenManager';
@@ -23,10 +24,10 @@ type Drag =
     }
   | { kind: 'panel'; x: number; y: number }
   /** The 3D model: move it (like a screen), turn it on its ring, drag the explode slider, press a toolbar button. */
-  | { kind: 'model-move'; dYaw: number; dPitch: number }
-  | { kind: 'model-rotate'; x: number; y: number }
-  | { kind: 'model-slider' }
-  | { kind: 'model-button'; item: ToolbarItem };
+  | { kind: 'model-move'; model: ModelObject; dYaw: number; dPitch: number }
+  | { kind: 'model-rotate'; model: ModelObject; x: number; y: number }
+  | { kind: 'model-slider'; model: ModelObject }
+  | { kind: 'model-button'; model: ModelObject; item: ToolbarItem };
 
 export interface InteractionHooks {
   recenter(): void;
@@ -44,7 +45,7 @@ export interface InteractionHooks {
   toggleStereo(): void;
   toggleCinema(): void;
   /** A toolbar button under the 3D model was clicked. */
-  modelAction(item: Exclude<ToolbarItem, 'slider'>): void;
+  modelAction(model: ModelObject, item: Exclude<ToolbarItem, 'slider'>): void;
   /** O: open a model file · ⇧O: the demo model. */
   openModel(demo: boolean): void;
 }
@@ -52,7 +53,7 @@ export interface InteractionHooks {
 type Hit =
   | { kind: 'panel'; uv: Vector2; point: Vector3 }
   | { kind: 'screen'; screen: VirtualScreen; part: 'content' | 'pill' | 'handle'; uv: Vector2 | null; point: Vector3 }
-  | ({ kind: 'model' } & ModelHit);
+  | ({ kind: 'model'; model: ModelObject } & ModelHit);
 
 /** One pointer reading, from the mouse or a tracked hand. */
 export interface PointerSample {
@@ -117,7 +118,7 @@ export class Interaction {
     private readonly mock: MockHead,
     private readonly cursor: Cursor3D,
     private readonly panel: ControlCenter,
-    private readonly model: ModelObject,
+    private readonly models: ModelGallery,
     private readonly isStereo: () => boolean,
     private readonly hooks: InteractionHooks,
   ) {
@@ -156,9 +157,9 @@ export class Interaction {
     }
     const targets = this.screens.screens.flatMap((s) => [...s.handles.filter((h) => h.visible), s.pill, s.content]);
     const hit = this.raycaster.intersectObjects(targets, false)[0];
-    const model = this.model.pick(this.raycaster);
-    // The model's pill and toolbar draw on top of everything; its body competes by distance.
-    if (model && (!hit || model.part === 'pill' || model.part === 'toolbar' || model.distance < hit.distance)) return { kind: 'model', ...model };
+    const m = this.models.pick(this.raycaster);
+    // A model's pill and toolbar draw on top of everything; its body competes by distance.
+    if (m && (!hit || m.hit.part === 'pill' || m.hit.part === 'toolbar' || m.hit.distance < hit.distance)) return { kind: 'model', model: m.model, ...m.hit };
     if (!hit) return null;
     const ud = hit.object.userData;
     return {
@@ -236,7 +237,7 @@ export class Interaction {
       this.reach0 = reach;
       this.press('hand', s);
       const d = this.drag;
-      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? this.model.layout.distance : 0;
+      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? d.model.layout.distance : 0;
     }
     this.handDown = pinched;
     this.move('hand', s);
@@ -254,18 +255,18 @@ export class Interaction {
       this.drag = { kind: 'panel', x: s.x, y: s.y };
     } else if (hit?.kind === 'model') {
       this.screens.select(null);
-      const m = this.model;
+      const m = hit.model;
       const item = hit.part === 'toolbar' && hit.uv ? m.toolbarAt(hit.uv) : null;
       if (hit.part === 'toolbar') {
         if (item === 'slider' && hit.uv) {
-          this.drag = { kind: 'model-slider' };
+          this.drag = { kind: 'model-slider', model: m };
           m.setExplode(m.sliderValue(hit.uv), true);
-        } else this.drag = item ? { kind: 'model-button', item } : { kind: 'panel', x: s.x, y: s.y };
+        } else this.drag = item ? { kind: 'model-button', model: m, item } : { kind: 'panel', x: s.x, y: s.y };
       } else if (hit.part === 'ring' || (s.alt && hit.part === 'body')) {
-        this.drag = { kind: 'model-rotate', x: s.x, y: s.y };
+        this.drag = { kind: 'model-rotate', model: m, x: s.x, y: s.y };
       } else {
         const ray = this.localAngles();
-        this.drag = { kind: 'model-move', dYaw: m.layout.yaw - ray.yaw, dPitch: m.layout.pitch - ray.pitch };
+        this.drag = { kind: 'model-move', model: m, dYaw: m.layout.yaw - ray.yaw, dPitch: m.layout.pitch - ray.pitch };
       }
     } else if (hit) {
       const { x, y, alt } = s;
@@ -303,12 +304,12 @@ export class Interaction {
       this.cursor.place(this.camera, hit?.point ?? null, this.raycaster.ray.direction);
       this.panel.hover(hit?.kind === 'panel' ? hit.uv : null);
       this.setHovered(hit?.kind === 'screen' ? hit.screen : null);
-      this.model.hover(hit?.kind === 'model' ? hit : null);
+      this.models.hover(hit?.kind === 'model' ? { model: hit.model, hit } : null);
       return;
     }
 
     if (d.kind === 'model-move') {
-      const m = this.model;
+      const m = d.model;
       const ray = this.localAngles();
       m.layout.yaw = ray.yaw + d.dYaw;
       m.layout.pitch = ray.pitch + d.dPitch;
@@ -322,16 +323,16 @@ export class Interaction {
       return;
     }
     if (d.kind === 'model-rotate') {
-      this.model.rotateBy((s.x - d.x) * TURN_DEG_PER_PX, (s.y - d.y) * TURN_DEG_PER_PX);
+      d.model.rotateBy((s.x - d.x) * TURN_DEG_PER_PX, (s.y - d.y) * TURN_DEG_PER_PX);
       d.x = s.x;
       d.y = s.y;
       this.cursor.hide();
       return;
     }
     if (d.kind === 'model-slider') {
-      const uv = this.model.toolbarUv(this.raycaster);
-      if (uv) this.model.setExplode(this.model.sliderValue(uv), true);
-      this.cursor.place(this.camera, this.model.pick(this.raycaster)?.point ?? null, this.raycaster.ray.direction);
+      const uv = d.model.toolbarUv(this.raycaster);
+      if (uv) d.model.setExplode(d.model.sliderValue(uv), true);
+      this.cursor.place(this.camera, d.model.pick(this.raycaster)?.point ?? null, this.raycaster.ray.direction);
       return;
     }
 
@@ -400,8 +401,8 @@ export class Interaction {
       if (action) this.hooks.controlAction(action);
     } else if (d?.kind === 'model-button' && wasClick) {
       const hit = this.pick();
-      const item = hit?.kind === 'model' && hit.part === 'toolbar' && hit.uv ? this.model.toolbarAt(hit.uv) : null;
-      if (item === d.item && item !== 'slider') this.hooks.modelAction(item);
+      const item = hit?.kind === 'model' && hit.model === d.model && hit.part === 'toolbar' && hit.uv ? d.model.toolbarAt(hit.uv) : null;
+      if (item === d.item && item !== 'slider') this.hooks.modelAction(d.model, item);
     } else if (d?.kind === 'press') {
       // Click on a live display: move the real cursor there, at the clicked point.
       const hit = this.pick();
@@ -435,12 +436,13 @@ export class Interaction {
     const hit = this.pick();
     if (hit?.kind === 'model') {
       e.preventDefault();
+      const m = hit.model;
       const factor = Math.exp(-e.deltaY * 0.0015);
       if (e.altKey) {
-        this.model.layout.distance *= factor;
-        this.model.apply();
-        this.model.changed();
-      } else this.model.scaleBy(factor);
+        m.layout.distance *= factor;
+        m.apply();
+        m.changed();
+      } else m.scaleBy(factor);
       return;
     }
     if (hit?.kind !== 'screen') return;

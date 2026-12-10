@@ -69,6 +69,8 @@ const browserFallback: VowApi = {
   },
   openModel: () => pickModelInBrowser(),
   lastModel: async () => null,
+  modelLibrary: async () => [],
+  readLibraryModel: async () => null,
 };
 
 /** Browser preview: a plain file input (pick the model plus its textures / .mtl together). */

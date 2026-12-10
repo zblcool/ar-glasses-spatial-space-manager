@@ -11,3 +11,6 @@ __pycache__/
 tools/recon/.venv/
 tools/recon/captures/
 tools/capture/build/
+# Downloaded 3D models (third-party licenses, large files); see app/assets/models/README.md
+app/assets/models/*
+!app/assets/models/README.md

@@ -57,6 +57,8 @@ const SLIDER = ITEMS[1];
 const TRACK = { x0: SLIDER.x + 36, x1: SLIDER.x + SLIDER.w - 112 };
 const PILL_W = 760;
 const PILL_H = 112;
+const CREDIT_W = 1100;
+const CREDIT_H = 64;
 const PLANE = new PlaneGeometry(1, 1);
 /** Exploded view eases toward its target at this rate (1/s). */
 const EXPLODE_RATE = 4;
@@ -122,6 +124,9 @@ export class ModelObject {
   readonly group = new Group();
   readonly pill: Mesh<PlaneGeometry, MeshBasicMaterial>;
   readonly toolbar: Mesh<PlaneGeometry, MeshBasicMaterial>;
+  /** Attribution line under the toolbar (CC licenses require credit). */
+  private readonly creditLabel: Mesh<PlaneGeometry, MeshBasicMaterial>;
+  private readonly creditCanvas = makeCanvas(CREDIT_W, CREDIT_H);
   private readonly spinner = new Group();
   private readonly fit = new Group();
   private readonly ring = new Group();
@@ -144,6 +149,8 @@ export class ModelObject {
   layout: ModelLayout;
 
   constructor(
+    /** "demo", "file", "lib:<name>", "drop" (see Prefs.modelSet). */
+    readonly id: string,
     layout: ModelLayout | undefined,
     private readonly onChange: () => void,
   ) {
@@ -158,6 +165,9 @@ export class ModelObject {
     this.pill.renderOrder = 20;
     this.toolbar = new Mesh(PLANE, new MeshBasicMaterial({ map: canvasTexture(this.tbCanvas[0]), transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
     this.toolbar.renderOrder = 20;
+    this.creditLabel = new Mesh(PLANE, new MeshBasicMaterial({ map: canvasTexture(this.creditCanvas[0]), transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+    this.creditLabel.renderOrder = 20;
+    this.creditLabel.visible = false;
 
     // Lights only matter for the model (everything else is unlit); they go with it.
     const hemi = new HemisphereLight(0xffffff, 0x404858, 1.4);
@@ -166,7 +176,7 @@ export class ModelObject {
     key.target = this.group;
 
     this.spinner.add(this.fit);
-    this.group.add(this.spinner, this.ring, this.pill, this.toolbar, hemi, key);
+    this.group.add(this.spinner, this.ring, this.pill, this.toolbar, this.creditLabel, hemi, key);
     this.group.visible = false;
     this.apply();
   }
@@ -186,6 +196,22 @@ export class ModelObject {
 
   get partCount(): number {
     return this.parts.length;
+  }
+
+  /** Show who made the model (e.g. "by Anton Sereda · CC-BY-NC-4.0"); empty hides the line. */
+  setCredit(text: string): void {
+    const [c, g] = this.creditCanvas;
+    g.clearRect(0, 0, c.width, c.height);
+    this.creditLabel.visible = !!text;
+    if (!text) return;
+    g.font = `400 38px ${UI_FONT}`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.shadowColor = 'rgba(0,0,0,0.8)';
+    g.shadowBlur = 8;
+    g.fillStyle = 'rgba(255,255,255,0.8)';
+    g.fillText(text, c.width / 2, c.height / 2, c.width - 20);
+    (this.creditLabel.material.map as CanvasTexture).needsUpdate = true;
   }
 
   /** Show a new model (the old one is disposed). */
@@ -249,6 +275,21 @@ export class ModelObject {
     // Below the ring and a little toward you, clear of the ring's front edge (which is grabbed to turn).
     this.toolbar.position.set(0, -r * 1.02 - tbH * 1.6, rr * 0.5);
     this.toolbar.rotation.set(tilt, 0, 0);
+
+    const cH = tbH * 0.4;
+    this.creditLabel.scale.set(cH * (CREDIT_W / CREDIT_H), cH, 1);
+    this.creditLabel.position.set(0, this.toolbar.position.y - tbH * 0.5 - cH * 0.8, rr * 0.5);
+    this.creditLabel.rotation.set(tilt, 0, 0);
+  }
+
+  dispose(): void {
+    if (this.root) disposeTree(this.root);
+    for (const m of [this.pill, this.toolbar, this.creditLabel, ...this.ring.children]) {
+      const mat = (m as Mesh<PlaneGeometry, MeshBasicMaterial>).material;
+      mat.map?.dispose();
+      mat.dispose();
+    }
+    this.group.removeFromParent();
   }
 
   /** Per frame: ease the exploded view, spin, refresh the pill and toolbar. */

@@ -63,6 +63,26 @@ export interface ModelFile {
 export interface ModelPayload {
   /** The model file first, then the files next to it that it may refer to. */
   files: ModelFile[];
+  /** Who made it and under which license (from a Sketchfab-style license.txt next to it). */
+  credit?: ModelCredit;
+}
+
+/** Attribution for a model, as Creative Commons licenses require. */
+export interface ModelCredit {
+  title?: string;
+  author?: string;
+  /** e.g. "CC-BY-4.0" */
+  license?: string;
+  source?: string;
+}
+
+/** A model in the library folder (app/assets/models/). */
+export interface LibraryModel {
+  /** "lib:<folder or file name>" */
+  id: string;
+  /** Name to show: the credit's title, else the folder name. */
+  label: string;
+  credit?: ModelCredit;
 }
 
 /** Where the 3D model floats and how it is turned (workspace space, like a screen). */
@@ -148,11 +168,16 @@ export interface Prefs {
   seeThrough: boolean;
   /** How see-through looks: the camera picture, or only the outlines of things. */
   seeThroughStyle: 'camera' | 'outline';
-  /** The 3D model is shown. */
+  /** 3D models are shown. */
   model: boolean;
-  /** Which model: the built-in demo, or the file last opened (Open Model…). */
-  modelSource: 'demo' | 'file';
-  modelLayout?: ModelLayout;
+  /**
+   * Which models are out: "demo", "file" (the file last opened with Open
+   * Model), "lib:<name>" (app/assets/models/<name>). Unset = every model in
+   * the library, or the demo if the library is empty.
+   */
+  modelSet?: string[];
+  /** Where each model is and how it is turned, by the id above. */
+  modelLayouts?: Record<string, ModelLayout>;
 }
 
 /** API exposed on window.vow by the preload script. */
@@ -197,4 +222,8 @@ export interface VowApi {
   openModel(): Promise<ModelPayload | null>;
   /** The model file last picked with openModel(), read again; null if there is none or it is gone. */
   lastModel(): Promise<ModelPayload | null>;
+  /** Models in the library folder (app/assets/models/). */
+  modelLibrary(): Promise<LibraryModel[]>;
+  /** Read one library model by id; null if it is gone. */
+  readLibraryModel(id: string): Promise<ModelPayload | null>;
 }

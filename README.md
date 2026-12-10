@@ -29,11 +29,11 @@ Click any screen to put the real mouse on that display and use its apps directly
 │   │       ├── pose/       HeadTracker (smoothing, recenter, stats), MockHead
 │   │       ├── scene/      Panorama, Ambient (clouds, birds, motes)
 │   │       ├── screens/    ScreenSource (test pattern / display capture), VirtualScreen, ScreenManager
-│   │       ├── models/     3D model viewer: ModelObject, Exploder (exploded view), loadModel, demoModel
+│   │       ├── models/     3D model viewer: ModelGallery, ModelObject, Exploder (exploded view), loadModel, demoModel
 │   │       ├── interaction/ mouse + keyboard + hand pointer (HandTracker, OneEuro)
 │   │       └── ui/         ControlCenter, Cursor3D, Hud (stereo), Overlay, canvasKit
 │   ├── shared/types.ts     PoseSample / HelperStatus / preload API
-│   ├── assets/             drop panorama.jpg here; public/mediapipe/ = hand-tracking runtime (generated)
+│   ├── assets/             drop panorama.jpg here; models/ = 3D model library; public/mediapipe/ = hand-tracking runtime (generated)
 │   ├── scripts/            dev / build / package scripts (no extra deps)
 │   └── release/            packaged .app (generated, git-ignored)
 └── include/, aarch64/      Viture SDK 2.4.1 (see "SDK location")
@@ -270,14 +270,16 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 
 ### 3D model viewer (exploded view)
 
-A 3D model floats in the room next to the screens and can be pulled apart into an **exploded view**. Turn it on with the **3D Model** tile in the control center (or **⇧O** for the demo). The first time, it shows a built-in demo: a small gear pump with 41 parts. **Open Model** (or **O**) opens a file instead, and you can also drop files onto the window.
+3D models float in the room next to the screens, and each can be pulled apart into an **exploded view**. Turn them on with the **3D Model** tile in the control center. That brings out every model in the **library** (`app/assets/models/`) side by side, or a built-in demo if the library is empty: a small gear pump with 41 parts. **⇧O** adds the demo, **Open Model** (or **O**) adds a file, and you can also drop files onto the window. Several models can be out at once. Each new one goes in front of you, beside the others (right first, then left), and each has its own ring, toolbar and ✕.
+
+**Library.** Put one folder per model in `app/assets/models/`, for example an unzipped Sketchfab glTF download (`scene.gltf`, `scene.bin`, `textures/`, `license.txt`). Loose model files work too. The app reads Sketchfab's `license.txt` and shows the author and license under the model ("by Anton Sereda · CC-BY-NC-4.0"), as Creative Commons licenses require. Everything there except its README is git-ignored. [`app/assets/models/README.md`](app/assets/models/README.md) has the steps, and the two models it was set up for: a wheel loader and a bulldozer.
 
 - **Move it like a screen.** Drag the model or its name pill with the mouse, or pinch it with Hands. While pinching, push your hand away or pull it back to send the model farther or bring it nearer (same `PUSH_GAIN` as screens). It lives in the workspace, so Head-Locked / Smooth Follow / Spatial Anchor apply to it too. It always stays upright and faces you.
 - **Turn it.** The ring under the model is a turntable. Drag or pinch it: left / right turns the model, up / down tilts it toward or away from you. **⌥-drag** on the model does the same with the mouse. **Spin** on the toolbar turns it slowly on its own.
-- **Exploded view.** **Explode** on the toolbar (or **X**, or the **Explode** tile) eases the parts apart and back together. The slider sets any amount in between, and it works with a pinch too. Each part moves away from the model's centre along the line from the centre to the part. The demo sets its own directions (`userData.explode`), so it comes apart cleanly along the pump's axis. Hovering a part highlights it and shows its name in the pill.
-- **Toolbar** (under the model): Explode / Assemble, the explode slider, Spin, Reset (default turn and tilt, assembled), and ✕ to hide the model.
+- **Exploded view.** **Explode** on a model's toolbar eases its parts apart and back together. **X** or the **Explode** tile does it for all of them at once. The slider sets any amount in between, and it works with a pinch too. Each part moves away from the model's centre along the line from the centre to the part. The demo sets its own directions (`userData.explode`), so it comes apart cleanly along the pump's axis. Hovering a part highlights it and shows its name in the pill.
+- **Toolbar** (under each model): Explode / Assemble, the explode slider, Spin, Reset (default turn and tilt, assembled), and ✕ to put that model away.
 - **Wheel** over the model scales it. **⌥ wheel** changes its distance.
-- **Saved:** whether it is shown, which model it is (the demo or the last file opened with Open Model), and where it is (`prefs.json` → `model`, `modelSource`, `modelLayout`; the file's path is in `model.json`). A dropped file can't be reopened next time (the app never learns its path), so the demo comes back instead.
+- **Saved:** whether models are shown, which ones are out (`prefs.json` → `modelSet`: `demo`, `file` for the last file opened with Open Model, `lib:<folder>`), and where each one is and how it is turned (`modelLayouts`). The opened file's path is in `model.json`. A dropped file isn't brought back next time, because the app never learns its path.
 
 **Files:** glTF / GLB (Meshopt compression supported, Draco not), OBJ + MTL, USDZ / USD, STL, PLY (meshes and point clouds), FBX, 3MF and DAE. For formats that refer to other files (glTF, OBJ, FBX, DAE), the app also reads the textures, `.mtl` and `.bin` files next to the model, up to two folders deep. That means **Object Capture output works as-is**: open `model/obj/*.obj` for the textured OBJ, or `model/model.usdz`. To drop such a model, drop the model and its textures together.
 

@@ -386,7 +386,7 @@ async function main() {
   ipcMain.handle('layout:save', (_e, layout: unknown) => writeJson(userFile('layout.json'), layout));
   ipcMain.handle('prefs:load', () => readJson<Partial<Prefs>>(userFile('prefs.json')));
   ipcMain.handle('prefs:save', (_e, prefs: Prefs) => writeJson(userFile('prefs.json'), prefs));
-  registerModelIpc(() => win, userFile('model.json'), readJson, writeJson);
+  registerModelIpc(() => win, userFile('model.json'), path.join(APP_ROOT, 'assets/models'), readJson, writeJson);
 
   // Screen capture of mirrored displays and the camera (Hands): allow media requests from our own page only.
   const ownPage = (url: string) => (DEV_SERVER_URL ? url.startsWith(DEV_SERVER_URL) : url.startsWith('file://'));
