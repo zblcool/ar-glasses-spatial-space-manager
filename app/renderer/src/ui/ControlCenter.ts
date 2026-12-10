@@ -2,10 +2,10 @@ import { Camera, CanvasTexture, Mesh, MeshBasicMaterial, PlaneGeometry, Vector2,
 import type { Prefs } from '../../../shared/types';
 import { canvasTexture, drawIcon, glassCard, makeCanvas, roundRect, UI_FONT, type IconName } from './canvasKit';
 
-const W = 1300;
+const W = 1560;
 const H = 940;
 /** Panel width in metres and distance in front of the user when opened. */
-const PANEL_W = 1.15;
+const PANEL_W = 1.3;
 const PANEL_DIST = 1.7;
 
 export type ControlAction =
@@ -21,6 +21,9 @@ export type ControlAction =
   | { kind: 'skybox' }
   | { kind: 'cinema' }
   | { kind: 'seeThrough' }
+  | { kind: 'model' }
+  | { kind: 'explode' }
+  | { kind: 'openModel' }
   | { kind: 'close' };
 
 export interface ControlState {
@@ -42,6 +45,10 @@ export interface ControlState {
   /** See-through on, and what it shows (e.g. "Glasses cam", "Starting…"). */
   seeThrough: boolean;
   seeThroughLine: string;
+  /** The 3D model is shown, its name (or "Off"), and whether it is exploded. */
+  model: boolean;
+  modelLine: string;
+  explode: boolean;
   /** e.g. "Luma Ultra · 3DoF" or "Waiting for glasses…" */
   deviceLine: string;
 }
@@ -62,7 +69,8 @@ interface Button {
 
 /**
  * Viture-style control center: a glass panel that opens in front of the user,
- * with anchor modes, recenter, 3D, 6DoF, scenery, grid, cinema, see-through, hands and debug toggles.
+ * with anchor modes, recenter, 3D, 6DoF, scenery, grid, cinema, see-through,
+ * the 3D model (show, explode, open a file), hands and debug toggles.
  * Drawn into a canvas; clicks are resolved from the ray hit's UV.
  */
 export class ControlCenter {
@@ -153,7 +161,7 @@ export class ControlCenter {
     const colW = 380;
     const rowH = 118;
     const gx = pad + colW + 26;
-    const cols = 4;
+    const cols = 5;
     const tileW = (W - gx - pad - (cols - 1) * 22) / cols;
     const rows = 3;
     const tileH = (H - top - pad - (rows - 1) * 22) / rows;
@@ -182,6 +190,9 @@ export class ControlCenter {
       ['Grid', s.grid ? 'On' : 'Off', 'grid', { kind: 'grid' }, s.grid],
       ['Cinema', s.cinema ? 'On' : 'Off', 'cinema', { kind: 'cinema' }, s.cinema],
       ['See-through', s.seeThroughLine, 'eye', { kind: 'seeThrough' }, s.seeThrough],
+      ['3D Model', s.modelLine, 'cube', { kind: 'model' }, s.model],
+      ['Explode', s.explode ? 'Apart' : 'Assembled', 'explode', { kind: 'explode' }, s.explode],
+      ['Open Model', 'File…', 'folder', { kind: 'openModel' }, false],
       ['Hands', s.handsLine, 'hand', { kind: 'hands' }, s.hands],
       ['Hand Cam', s.handsCamera === 'glasses' ? 'Glasses' : 'Mac', s.handsCamera === 'glasses' ? 'head' : 'laptop', { kind: 'handsCamera' }, false],
       ['Debug', s.debug ? 'Shown' : 'Hidden', 'debug', { kind: 'debug' }, s.debug],

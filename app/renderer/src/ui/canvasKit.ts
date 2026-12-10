@@ -57,6 +57,10 @@ export type IconName =
   | 'sky'
   | 'cinema'
   | 'eye'
+  | 'cube'
+  | 'explode'
+  | 'spin'
+  | 'folder'
   | 'close';
 
 /** Simple line icons drawn in a size×size box at (x, y). */
@@ -153,6 +157,20 @@ export function drawIcon(g: CanvasRenderingContext2D, name: IconName, x: number,
       g.beginPath();
       g.arc(12, 12, 3, 0, Math.PI * 2);
       g.stroke();
+      break;
+    case 'cube':
+      path('M12 2.5l8.5 4.75v9.5L12 21.5l-8.5-4.75v-9.5z M12 12l8.5-4.75 M12 12v9.5 M12 12L3.5 7.25');
+      break;
+    case 'explode':
+      // A small cube with pieces flying off its corners.
+      path('M9 9h6v6H9z M2.5 2.5l4 4 M21.5 2.5l-4 4 M2.5 21.5l4-4 M21.5 21.5l-4-4 M2.5 2.5h3 M2.5 2.5v3 M21.5 2.5h-3 M21.5 2.5v3 M2.5 21.5h3 M2.5 21.5v-3 M21.5 21.5h-3 M21.5 21.5v-3');
+      break;
+    case 'spin':
+      // An ellipse (turntable) with an arrow.
+      path('M4 12a8 3.5 0 1 0 16 0 M20 12a8 3.5 0 0 0-11-3.2 M9 8.8l2.4-1.6 M9 8.8l2 1.8 M12 4v13');
+      break;
+    case 'folder':
+      path('M3 6.5a1.5 1.5 0 0 1 1.5-1.5H9l2 2.2h8.5A1.5 1.5 0 0 1 21 8.7V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z');
       break;
     case 'close':
       path('M6 6l12 12 M18 6L6 18');

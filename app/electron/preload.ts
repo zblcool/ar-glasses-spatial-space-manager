@@ -34,6 +34,8 @@ const api: VowApi = {
   onShowSetup: (cb) => subscribe<void>('setup:show', cb),
   loadPrefs: () => ipcRenderer.invoke('prefs:load'),
   savePrefs: (prefs) => ipcRenderer.invoke('prefs:save', prefs),
+  openModel: () => ipcRenderer.invoke('model:open'),
+  lastModel: () => ipcRenderer.invoke('model:last'),
 };
 
 contextBridge.exposeInMainWorld('vow', api);

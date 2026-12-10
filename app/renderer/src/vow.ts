@@ -1,4 +1,4 @@
-import type { VowApi } from '../../shared/types';
+import type { ModelPayload, VowApi } from '../../shared/types';
 
 declare global {
   interface Window {
@@ -67,7 +67,24 @@ const browserFallback: VowApi = {
       /* storage unavailable */
     }
   },
+  openModel: () => pickModelInBrowser(),
+  lastModel: async () => null,
 };
+
+/** Browser preview: a plain file input (pick the model plus its textures / .mtl together). */
+function pickModelInBrowser(): Promise<ModelPayload | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.onchange = async () => {
+      const files = [...(input.files ?? [])];
+      resolve(files.length ? { files: await Promise.all(files.map(async (f) => ({ name: f.name, data: await f.arrayBuffer() }))) } : null);
+    };
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+}
 
 export const vow: VowApi = window.vow ?? browserFallback;
 export const inElectron = !!window.vow;

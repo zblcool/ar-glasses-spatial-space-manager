@@ -29,6 +29,7 @@ Click any screen to put the real mouse on that display and use its apps directly
 │   │       ├── pose/       HeadTracker (smoothing, recenter, stats), MockHead
 │   │       ├── scene/      Panorama, Ambient (clouds, birds, motes)
 │   │       ├── screens/    ScreenSource (test pattern / display capture), VirtualScreen, ScreenManager
+│   │       ├── models/     3D model viewer: ModelObject, Exploder (exploded view), loadModel, demoModel
 │   │       ├── interaction/ mouse + keyboard + hand pointer (HandTracker, OneEuro)
 │   │       └── ui/         ControlCenter, Cursor3D, Hud (stereo), Overlay, canvasKit
 │   ├── shared/types.ts     PoseSample / HelperStatus / preload API
@@ -216,9 +217,14 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 
 | Input | Action |
 |---|---|
-| **C** / **Space** | control center (anchor mode, recenter, 3D, 6DoF, scenery, grid, cinema, see-through, hands, debug) |
+| **C** / **Space** | control center (anchor mode, recenter, 3D, 6DoF, scenery, grid, cinema, see-through, 3D model, explode, open model, hands, debug) |
 | **T** | Cinema on/off (selected screen, or the one you look at) |
 | **V** | See-through: camera → outlines only → off |
+| **O** / **⇧O** | 3D model: open a file / show the built-in demo model |
+| **X** | 3D model: explode ↔ assemble |
+| drag the model (or its name pill) | move it around you, like a screen · pinch + push / pull with Hands: farther / nearer |
+| drag the ring under the model | turn it (left / right) and tilt it (up / down) · **⌥-drag** on the model does the same |
+| wheel over the model | scale · **⌥ wheel**: distance |
 | click a screen | put the real mouse on that display, at that point |
 | **3** | 3D (SBS) on/off: glasses 3D mode when tracking, otherwise a side-by-side preview |
 | **⌃⌥⎋** | bring the mouse back (global) |
@@ -261,6 +267,23 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 - The Luma lenses are optical see-through, so the camera image is added on top of the real view. Set the lens tint to its darkest for a clean picture.
 - Without the glasses' camera it falls back to the Mac's (useful only for testing), and says so.
 - The camera's mounting angle is `PITCH_OFFSET_DEG` in `scene/Passthrough.ts`. Tune it if the image sits above or below the real world.
+
+### 3D model viewer (exploded view)
+
+A 3D model floats in the room next to the screens and can be pulled apart into an **exploded view**. Turn it on with the **3D Model** tile in the control center (or **⇧O** for the demo). The first time, it shows a built-in demo: a small gear pump with 41 parts. **Open Model** (or **O**) opens a file instead, and you can also drop files onto the window.
+
+- **Move it like a screen.** Drag the model or its name pill with the mouse, or pinch it with Hands. While pinching, push your hand away or pull it back to send the model farther or bring it nearer (same `PUSH_GAIN` as screens). It lives in the workspace, so Head-Locked / Smooth Follow / Spatial Anchor apply to it too. It always stays upright and faces you.
+- **Turn it.** The ring under the model is a turntable. Drag or pinch it: left / right turns the model, up / down tilts it toward or away from you. **⌥-drag** on the model does the same with the mouse. **Spin** on the toolbar turns it slowly on its own.
+- **Exploded view.** **Explode** on the toolbar (or **X**, or the **Explode** tile) eases the parts apart and back together. The slider sets any amount in between, and it works with a pinch too. Each part moves away from the model's centre along the line from the centre to the part. The demo sets its own directions (`userData.explode`), so it comes apart cleanly along the pump's axis. Hovering a part highlights it and shows its name in the pill.
+- **Toolbar** (under the model): Explode / Assemble, the explode slider, Spin, Reset (default turn and tilt, assembled), and ✕ to hide the model.
+- **Wheel** over the model scales it. **⌥ wheel** changes its distance.
+- **Saved:** whether it is shown, which model it is (the demo or the last file opened with Open Model), and where it is (`prefs.json` → `model`, `modelSource`, `modelLayout`; the file's path is in `model.json`). A dropped file can't be reopened next time (the app never learns its path), so the demo comes back instead.
+
+**Files:** glTF / GLB (Meshopt compression supported, Draco not), OBJ + MTL, USDZ / USD, STL, PLY (meshes and point clouds), FBX, 3MF and DAE. For formats that refer to other files (glTF, OBJ, FBX, DAE), the app also reads the textures, `.mtl` and `.bin` files next to the model, up to two folders deep. That means **Object Capture output works as-is**: open `model/obj/*.obj` for the textured OBJ, or `model/model.usdz`. To drop such a model, drop the model and its textures together.
+
+**What counts as a part:** every mesh in the file. A model that is a single mesh (typical of OBJ and STL exports) is split into its connected pieces. The pieces share the original vertex buffers, so splitting is cheap. Pieces under 0.2 % of the triangles stay with the biggest piece. A scan from Object Capture is usually one connected surface, so it has nothing to explode, and the app says so. CAD exports with separate bodies come apart properly.
+
+Lighting is a hemisphere light plus a key light that move with the model, and a `RoomEnvironment` for reflections. That only affects PBR materials, and everything else in the scene is unlit. Models over 300 k triangles are picked by their parts' bounding boxes instead of their triangles, so hovering stays fast.
 
 ### Grid floor
 

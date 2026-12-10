@@ -53,6 +53,35 @@ export interface PanoramaPayload {
   data: ArrayBuffer;
 }
 
+/** One file of a 3D model: the model itself or a texture / .mtl / .bin it uses. */
+export interface ModelFile {
+  /** Path relative to the model's folder, with "/" separators (the model file first). */
+  name: string;
+  data: ArrayBuffer;
+}
+
+export interface ModelPayload {
+  /** The model file first, then the files next to it that it may refer to. */
+  files: ModelFile[];
+}
+
+/** Where the 3D model floats and how it is turned (workspace space, like a screen). */
+export interface ModelLayout {
+  /** Heading / elevation (degrees) and distance (m) of the model's centre, like a screen. */
+  yaw: number;
+  pitch: number;
+  distance: number;
+  /** Diameter of the model's bounding sphere (m). */
+  size: number;
+  /** Turntable rotation and tilt toward you (degrees). */
+  turn: number;
+  tilt: number;
+  /** Exploded view: 0 = assembled, 1 = fully apart. */
+  explode: number;
+  /** Turns slowly on its own. */
+  spin: boolean;
+}
+
 /** A display mirrored into the 3D space: one of our virtual displays or a physical one. */
 export interface MirrorDisplay {
   /** CGDirectDisplayID. */
@@ -119,6 +148,11 @@ export interface Prefs {
   seeThrough: boolean;
   /** How see-through looks: the camera picture, or only the outlines of things. */
   seeThroughStyle: 'camera' | 'outline';
+  /** The 3D model is shown. */
+  model: boolean;
+  /** Which model: the built-in demo, or the file last opened (Open Model…). */
+  modelSource: 'demo' | 'file';
+  modelLayout?: ModelLayout;
 }
 
 /** API exposed on window.vow by the preload script. */
@@ -159,4 +193,8 @@ export interface VowApi {
   onShowSetup(cb: () => void): () => void;
   loadPrefs(): Promise<Partial<Prefs> | null>;
   savePrefs(prefs: Prefs): Promise<void>;
+  /** Pick a 3D model file (open dialog); null if cancelled. Remembered for lastModel(). */
+  openModel(): Promise<ModelPayload | null>;
+  /** The model file last picked with openModel(), read again; null if there is none or it is gone. */
+  lastModel(): Promise<ModelPayload | null>;
 }

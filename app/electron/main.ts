@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { AppConfig, DisplaysState, HelperStatus, PanoramaPayload, Prefs, SetupState } from '../shared/types';
 import { Displays } from './displays';
 import { HelperProcess } from './helper';
+import { registerModelIpc } from './models';
 
 // app/ in dev and `npm start`; the packaged (linked) app's loader points this at the repository.
 const APP_ROOT = process.env.VOW_APP_ROOT ?? app.getAppPath();
@@ -385,6 +386,7 @@ async function main() {
   ipcMain.handle('layout:save', (_e, layout: unknown) => writeJson(userFile('layout.json'), layout));
   ipcMain.handle('prefs:load', () => readJson<Partial<Prefs>>(userFile('prefs.json')));
   ipcMain.handle('prefs:save', (_e, prefs: Prefs) => writeJson(userFile('prefs.json'), prefs));
+  registerModelIpc(() => win, userFile('model.json'), readJson, writeJson);
 
   // Screen capture of mirrored displays and the camera (Hands): allow media requests from our own page only.
   const ownPage = (url: string) => (DEV_SERVER_URL ? url.startsWith(DEV_SERVER_URL) : url.startsWith('file://'));

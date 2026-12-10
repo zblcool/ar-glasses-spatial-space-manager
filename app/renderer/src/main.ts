@@ -1,8 +1,12 @@
-import { Euler, MathUtils, Quaternion, PerspectiveCamera, Scene, SRGBColorSpace, StereoCamera, Texture, Vector2, Vector3, WebGLRenderer } from 'three';
-import type { DisplaysState, HelperStatus, Prefs } from '../../shared/types';
+import { Euler, MathUtils, Object3D, PMREMGenerator, Quaternion, PerspectiveCamera, Scene, SRGBColorSpace, StereoCamera, Texture, Vector2, Vector3, WebGLRenderer } from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type { DisplaysState, HelperStatus, ModelPayload, Prefs } from '../../shared/types';
 import { HandTracker, type HandCamera, type HandState } from './interaction/HandTracker';
 import { Interaction } from './interaction/Interaction';
 import { HeadTracker } from './pose/HeadTracker';
+import { buildDemoModel } from './models/demoModel';
+import { loadModel, MODEL_EXTENSIONS, extOf } from './models/loadModel';
+import { ModelObject, type ToolbarItem } from './models/ModelObject';
 import { MockHead } from './pose/MockHead';
 import { Ambient } from './scene/Ambient';
 import { FLOOR_Y, Grid } from './scene/Grid';
@@ -18,7 +22,7 @@ import { Overlay } from './ui/Overlay';
 import { Setup } from './ui/Setup';
 import { vow } from './vow';
 
-const DEFAULT_PREFS: Prefs = { anchor: 'spatial', ambient: true, stereoPreview: false, smoothing: 0.2, ipd: 0.063, autoEnter: false, hands: false, handsCamera: 'mac', skybox: 'panorama', grid: true, seeThrough: false, seeThroughStyle: 'camera' };
+const DEFAULT_PREFS: Prefs = { anchor: 'spatial', ambient: true, stereoPreview: false, smoothing: 0.2, ipd: 0.063, autoEnter: false, hands: false, handsCamera: 'mac', skybox: 'panorama', grid: true, seeThrough: false, seeThroughStyle: 'camera', model: false, modelSource: 'demo' };
 /** Stereo convergence distance (m): roughly where the glasses' optics put the virtual image. */
 const CONVERGENCE = 4;
 /** Smooth Follow: start following past this yaw offset (deg), stop within this one. */
@@ -93,6 +97,13 @@ async function boot() {
   const screens = new ScreenManager();
   await screens.init();
   scene.add(screens.workspace);
+
+  // ---- 3D model: lives in the workspace like a screen ----
+  const model = new ModelObject(prefs.modelLayout, () => {
+    prefs.modelLayout = { ...model.layout };
+    savePrefs();
+  });
+  screens.workspace.add(model.group);
 
   const controlCenter = new ControlCenter();
   scene.add(controlCenter.mesh);
@@ -177,6 +188,9 @@ async function boot() {
       grid: prefs.grid,
       cinema: !!cinema,
       seeThrough: prefs.seeThrough,
+      model: prefs.model,
+      modelLine: prefs.model ? model.name || 'Loading…' : 'Off',
+      explode: model.layout.explode >= 0.5,
       seeThroughLine: !prefs.seeThrough ? 'Off' : seeState === 'on' ? `${prefs.seeThroughStyle === 'outline' ? 'Outline' : 'Camera'}${passthrough.camera === 'mac' ? ' (Mac)' : ''}` : 'Starting…',
       deviceLine: overlay.deviceLine(),
     });
@@ -259,6 +273,16 @@ async function boot() {
       case 'seeThrough':
         cycleSeeThrough();
         break;
+      case 'model':
+        void showModel(!prefs.model);
+        break;
+      case 'explode':
+        if (!prefs.model) void showModel(true);
+        model.toggleExplode();
+        break;
+      case 'openModel':
+        void openModelFile();
+        break;
       case 'close':
         controlCenter.hide();
         return;
@@ -266,7 +290,7 @@ async function boot() {
     pushControlState();
   };
 
-  const interaction = new Interaction(canvas, camera, screens, mock, cursor, controlCenter, () => stereo, {
+  const interaction = new Interaction(canvas, camera, screens, mock, cursor, controlCenter, model, () => stereo, {
     recenter,
     toggleDebug: () => {
       overlay.toggleDebug();
@@ -288,6 +312,134 @@ async function boot() {
     controlAction,
     toggleStereo,
     toggleCinema: () => toggleCinema(),
+    modelAction: (item) => modelAction(item),
+    openModel: (demo) => (demo ? void useDemoModel() : void openModelFile()),
+  });
+
+  // ---- 3D model: show / hide, demo or a file, exploded view ----
+  let environmentReady = false;
+  /** Image-based lighting for the model's PBR materials (screens and scenery are unlit, so unaffected). */
+  const ensureEnvironment = () => {
+    if (environmentReady) return;
+    environmentReady = true;
+    const pmrem = new PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = 0.8;
+    pmrem.dispose();
+  };
+  /** Put the model in front of where you look, the first time it appears. */
+  const placeModelInView = () => {
+    const inv = screens.workspace.getWorldQuaternion(new Quaternion()).invert();
+    const gaze = anglesFromDirection(camera.getWorldDirection(new Vector3()).applyQuaternion(inv));
+    model.layout.yaw = gaze.yaw;
+    model.layout.pitch = MathUtils.clamp(gaze.pitch - 8, -40, 20);
+    model.apply();
+    model.changed();
+  };
+  const presentModel = (root: Object3D, name: string) => {
+    ensureEnvironment();
+    model.setModel(root, name);
+    model.visible = true;
+    pushControlState();
+  };
+  async function loadPayload(payload: ModelPayload): Promise<boolean> {
+    overlay.toast(`Opening ${payload.files[0]?.name ?? 'model'}…`);
+    try {
+      const { root, name } = await loadModel(payload.files);
+      presentModel(root, name);
+      overlay.toast(model.partCount > 1 ? `${name}: ${model.partCount} parts — X or the toolbar to explode` : `${name} (one piece: nothing to explode)`);
+      return true;
+    } catch (err) {
+      overlay.toast(`Could not open the model: ${err instanceof Error ? err.message : err}`);
+      return false;
+    }
+  }
+  function useDemoModel() {
+    if (!model.visible && !prefs.modelLayout) placeModelInView();
+    presentModel(buildDemoModel(), 'Gear Pump (demo)');
+    prefs.model = true;
+    prefs.modelSource = 'demo';
+    savePrefs();
+    pushControlState();
+  }
+  async function openModelFile() {
+    if (controlCenter.open) controlCenter.hide();
+    let payload: ModelPayload | null;
+    try {
+      payload = await vow.openModel();
+    } catch (err) {
+      overlay.toast(`Could not read the model: ${err instanceof Error ? err.message : err}`);
+      return;
+    }
+    if (!payload) return;
+    if (!model.visible && !prefs.modelLayout) placeModelInView();
+    if (await loadPayload(payload)) {
+      prefs.model = true;
+      prefs.modelSource = 'file';
+      savePrefs();
+      pushControlState();
+    }
+  }
+  async function showModel(on: boolean) {
+    prefs.model = on;
+    savePrefs();
+    if (!on) {
+      model.visible = false;
+      pushControlState();
+      return;
+    }
+    if (!prefs.modelLayout) placeModelInView();
+    if (model.loaded) {
+      model.visible = true;
+      pushControlState();
+      return;
+    }
+    const last = prefs.modelSource === 'file' ? await vow.lastModel().catch(() => null) : null;
+    if (!last || !(await loadPayload(last))) useDemoModel();
+    pushControlState();
+  }
+  function modelAction(item: Exclude<ToolbarItem, 'slider'>) {
+    switch (item) {
+      case 'explode':
+        model.toggleExplode();
+        break;
+      case 'spin':
+        model.toggleSpin();
+        break;
+      case 'reset':
+        model.resetView();
+        break;
+      case 'close':
+        void showModel(false);
+        overlay.toast('3D model hidden — Control Center › 3D Model brings it back');
+        break;
+    }
+    pushControlState();
+  }
+  if (prefs.model) void showModel(true);
+
+  // Drop model files (plus their textures / .mtl) onto the window to open them.
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const files = [...(e.dataTransfer?.files ?? [])];
+    const main = files.find((f) => MODEL_EXTENSIONS.includes(extOf(f.name)));
+    if (!main) {
+      if (files.length) overlay.toast(`Drop a 3D model (${MODEL_EXTENSIONS.join(', ')})`);
+      return;
+    }
+    void (async () => {
+      const rest = files.filter((f) => f !== main);
+      const payload: ModelPayload = { files: await Promise.all([main, ...rest].map(async (f) => ({ name: f.name, data: await f.arrayBuffer() }))) };
+      if (!model.visible && !prefs.modelLayout) placeModelInView();
+      if (await loadPayload(payload)) {
+        // A dropped file can't be reopened next launch (no path): the demo comes back instead.
+        prefs.model = true;
+        prefs.modelSource = 'demo';
+        savePrefs();
+        pushControlState();
+      }
+    })();
   });
 
   // ---- cinema: send a screen far away and make it huge (keeps the far-away feel) ----
@@ -491,6 +643,7 @@ async function boot() {
     grid.update(now / 1000, screens.screens);
     updateCinema(dt);
     screens.update(Date.now());
+    model.update(dt);
     controlCenter.update();
 
     renderer.getSize(size);
@@ -516,7 +669,7 @@ async function boot() {
 
   (window as unknown as { __vowReady?: boolean }).__vowReady = true;
   // Dev-only handle for scripted UI tests (project screens to pixels, etc.).
-  if (import.meta.env.DEV) Object.assign(window, { __vow: { screens, camera, controlCenter, interaction, hands, passthrough } });
+  if (import.meta.env.DEV) Object.assign(window, { __vow: { screens, camera, controlCenter, interaction, hands, passthrough, model } });
 }
 
 function setAnisotropy(tex: Texture, n: number) {
