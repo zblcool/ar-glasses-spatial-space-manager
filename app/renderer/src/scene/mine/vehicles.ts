@@ -1,0 +1,351 @@
+import {
+  BufferGeometry,
+  CircleGeometry,
+  CylinderGeometry,
+  Group,
+  Mesh,
+  Object3D,
+  SphereGeometry,
+  Vector3,
+  type Material,
+} from 'three';
+import { Builder, prismX, xf, type V3 } from './build';
+import type { Kit } from './materials';
+import { Simplex } from './noise';
+
+/**
+ * The other machines in the pit, all generic: a rigid haul truck, a
+ * hydraulic excavator, a pickup with a whip flag, a light tower and a
+ * blasthole drill. Each is built in its own frame: ground at y = 0, facing -Z.
+ */
+
+export const TRUCK = {
+  /** Axle positions (z) and tyre radius. */
+  frontAxle: -3.3,
+  rearAxle: 3.3,
+  tyreR: 1.78,
+  /** Wheel centres: [x, z]. */
+  wheels: [
+    [-3.0, -3.3],
+    [3.0, -3.3],
+    [-3.15, 3.3],
+    [-2.05, 3.3],
+    [2.05, 3.3],
+    [3.15, 3.3],
+  ] as Array<[number, number]>,
+};
+
+/** Haul truck body without wheels (those are instanced and spin) or load. */
+export function truckBody(b: Builder, k: Kit): void {
+  // Chassis.
+  for (const s of [-1, 1]) b.box(k.darkSteel, [0.5, 0.9, 11], [s * 0.95, 1.75, -0.2]);
+  b.box(k.darkSteel, [4.8, 0.9, 1.1], [0, TRUCK.tyreR, TRUCK.rearAxle]);
+  b.box(k.darkSteel, [5.4, 0.5, 0.9], [0, TRUCK.tyreR + 0.2, TRUCK.frontAxle]);
+  for (const s of [-1, 1]) b.cyl(k.chrome, 0.22, 0.22, 1.3, [s * 2.2, 2.7, TRUCK.frontAxle - 0.2]);
+  b.box(k.darkSteel, [6.9, 0.7, 0.5], [0, 1.4, -6.15], [0, 0, 0], 0.05);
+  // Engine bay and grille under the deck.
+  b.box(k.truckYellow, [3.0, 2.3, 3.0], [0, 3.15, -4.7], [0, 0, 0], 0.05);
+  b.box(k.grille, [2.7, 2.0, 0.08], [0, 3.0, -6.22]);
+  b.box(k.truckYellow, [3.0, 0.15, 0.15], [0, 4.08, -6.22]);
+  // Deck with rails, cab on the left, air filters on the right.
+  b.box(k.tread, [7.3, 0.16, 2.9], [0, 4.35, -5.0]);
+  b.box(k.truckYellow, [7.3, 0.3, 0.12], [0, 4.2, -6.42]);
+  b.rod(k.truckYellow, [-3.6, 5.35, -6.38], [3.6, 5.35, -6.38], 0.04, 6);
+  for (const x of [-3.6, -1.2, 1.2, 3.6]) b.rod(k.truckYellow, [x, 4.4, -6.38], [x, 5.35, -6.38], 0.04, 6);
+  b.rod(k.truckYellow, [3.6, 5.35, -6.38], [3.6, 5.35, -3.7], 0.04, 6);
+  b.box(k.truckYellow, [1.95, 2.25, 2.35], [-2.4, 5.55, -5.05], [0, 0, 0], 0.08);
+  b.box(k.darkGlass, [1.65, 1.0, 0.04], [-2.4, 5.95, -6.23]);
+  for (const s of [-1, 1]) b.box(k.darkGlass, [0.04, 1.0, 1.7], [-2.4 + s * 0.98, 5.95, -5.0]);
+  b.cyl(k.amber, 0.1, 0.1, 0.18, [-2.9, 6.78, -4.4]);
+  for (const x of [1.4, 2.6]) b.cyl(k.black, 0.35, 0.35, 1.2, [x, 5.0, -5.2]);
+  for (const x of [-3.2, -1.6, 1.6, 3.2]) b.box(k.lens, [0.35, 0.22, 0.04], [x, 4.0, -6.46]);
+  // Stair across the front, bottom right to the deck.
+  b.beam(k.truckYellow, [3.3, 0.7, -6.62], [-0.2, 4.3, -6.62], 0.1, 0.12);
+  b.beam(k.truckYellow, [3.3, 1.7, -6.75], [-0.2, 5.3, -6.75], 0.06, 0.06);
+  for (let i = 1; i < 9; i++) {
+    const t = i / 9;
+    b.box(k.tread, [0.42, 0.04, 0.5], [3.3 - 3.5 * t, 0.7 + 3.6 * t, -6.4]);
+  }
+  // Mirrors.
+  for (const x of [-3.7, 3.7]) {
+    b.rod(k.black, [x * 0.95, 4.5, -6.2], [x * 1.05, 5.6, -6.6], 0.04, 6);
+    b.box(k.black, [0.4, 0.6, 0.06], [x * 1.05, 5.9, -6.6]);
+  }
+  // Dump body: floor sloping up to the tail, sides, headboard, canopy over the cab.
+  b.box(k.truckYellow, [7.0, 0.35, 10.4], [0, 3.55, 1.5], [-0.065, 0, 0]);
+  for (const s of [-1, 1]) {
+    const x0 = s < 0 ? -3.7 : 3.48;
+    b.add(
+      k.truckYellow,
+      prismX(
+        [
+          [-3.7, 3.25],
+          [6.7, 3.95],
+          [6.7, 4.5],
+          [5.8, 6.35],
+          [-3.7, 6.7],
+        ],
+        x0,
+        x0 + 0.22,
+      ),
+    );
+    for (const z of [-2.2, -0.2, 1.8, 3.8]) b.box(k.truckYellow, [0.14, 2.9, 0.32], [s * 3.76, 5.05, z]);
+    b.box(k.truckYellow, [0.3, 0.3, 9.8], [s * 3.7, 6.55, 1.0], [0.035, 0, 0]);
+    b.rod(k.chrome, [s * 1.1, 2.0, -1.6], [s * 1.1, 3.25, -0.6], 0.16, 10);
+  }
+  b.box(k.truckYellow, [7.4, 3.5, 0.28], [0, 5.0, -3.75]);
+  b.box(k.truckYellow, [7.4, 0.32, 3.4], [0, 6.85, -5.3], [0.04, 0, 0], 0.05);
+  for (const x of [-2.4, 0, 2.4]) b.box(k.truckYellow, [0.2, 0.3, 3.2], [x, 6.6, -5.2]);
+  b.box(k.darkSteel, [1.6, 0.4, 0.5], [0, 2.6, 6.0]);
+}
+
+/** One wheel (tread, sidewalls, rim, hub), axis along x, centred on the origin; one geometry per material. */
+export function wheelParts(k: Kit): Array<{ geo: BufferGeometry; mat: Material }> {
+  const r = TRUCK.tyreR;
+  const w = 1.05;
+  const tread = new CylinderGeometry(r, r, w, 44, 1, true).rotateZ(Math.PI / 2);
+  const b = new Builder(1);
+  b.add(k.tyre, tread, undefined, true);
+  for (const s of [-1, 1]) {
+    b.add(k.rubber, new CircleGeometry(r, 44), xf([s * w * 0.5, 0, 0], [0, (s * Math.PI) / 2, 0]));
+    b.add(k.truckYellow, new CircleGeometry(r * 0.56, 24), xf([s * (w * 0.5 + 0.03), 0, 0], [0, (s * Math.PI) / 2, 0]));
+    b.cyl(k.darkSteel, 0.42, 0.42, 0.2, [s * (w * 0.5 + 0.08), 0, 0], [0, 0, Math.PI / 2], 16);
+  }
+  const g = b.build('wheel');
+  return g.children.map((c) => ({ geo: (c as Mesh).geometry, mat: (c as Mesh).material as Material }));
+}
+
+/** A heaped load of blasted rock that sits in the dump body (scaled by fill). */
+export function loadGeometry(): BufferGeometry {
+  const g = new SphereGeometry(1, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+  const n = new Simplex(5);
+  const p = g.getAttribute('position');
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i);
+    const z = p.getZ(i);
+    const k = 1 + 0.18 * n.noise(x * 2.3, z * 2.3) + 0.08 * n.noise(x * 7, z * 7 + 3);
+    p.setXYZ(i, x * 3.35, y * 2.4 * k, z * 4.9);
+  }
+  g.computeVertexNormals();
+  g.translate(0, 4.0, 1.4);
+  return g;
+}
+
+/** Hydraulic excavator: undercarriage, upper (swings), boom, stick, bucket, with cylinders that follow. */
+export class Excavator {
+  readonly group = new Group();
+  readonly upper = new Object3D();
+  readonly boom = new Object3D();
+  readonly stick = new Object3D();
+  readonly bucket = new Object3D();
+  private readonly struts: Strut[] = [];
+
+  constructor(k: Kit) {
+    this.group.name = 'excavator';
+    const under = new Builder(1.5);
+    for (const s of [-1, 1]) {
+      under.box(k.darkSteel, [1.15, 1.25, 6.6], [s * 2.35, 0.7, 0], [0, 0, 0], 0.15);
+      under.box(k.wornSteel, [1.3, 0.16, 6.9], [s * 2.35, 0.08, 0]);
+      for (const z of [-3.1, 3.1]) under.cyl(k.darkSteel, 0.62, 0.62, 1.2, [s * 2.35, 0.72, z], [0, 0, Math.PI / 2], 18);
+    }
+    under.box(k.darkSteel, [3.6, 0.9, 2.6], [0, 1.15, 0]);
+    under.cyl(k.black, 1.5, 1.5, 0.4, [0, 1.75, 0], [0, 0, 0], 24);
+    this.group.add(under.build('excavator-under', false));
+
+    this.upper.position.y = 1.95;
+    const up = new Builder(1.5);
+    up.box(k.yellow, [5.6, 2.4, 6.2], [0, 1.25, 1.0], [0, 0, 0], 0.08);
+    up.box(k.black, [5.8, 1.7, 1.4], [0, 0.95, 4.5], [0, 0, 0], 0.12);
+    up.box(k.grille, [3.0, 0.04, 2.6], [0.9, 2.47, 1.9]);
+    up.box(k.yellow, [2.1, 2.3, 2.3], [-1.65, 3.6, -1.3], [0, 0, 0], 0.08);
+    up.box(k.darkGlass, [1.8, 1.4, 0.04], [-1.65, 3.85, -2.47]);
+    up.box(k.darkGlass, [0.04, 1.4, 1.9], [-2.71, 3.85, -1.3]);
+    up.cyl(k.rust, 0.12, 0.12, 1.4, [1.8, 3.1, 2.9]);
+    for (const z of [-1.8, 4.2]) up.rod(k.yellow, [2.8, 3.4, z], [2.8, 3.4, z + 0.01 + (z < 0 ? 5.9 : -5.9)], 0.04, 6);
+    up.cyl(k.amber, 0.1, 0.1, 0.18, [-2.2, 4.85, -0.8]);
+    this.upper.add(up.build('excavator-upper', false));
+    this.group.add(this.upper);
+
+    // Boom: foot on the front of the upper; a cranked "banana" to the tip.
+    this.boom.position.set(0.5, 2.0, -2.3);
+    const bm = new Builder(1.5);
+    bm.beam(k.yellow, [0, 0, 0], [0, 2.8, -5.2], 1.1, 1.35, 0.1);
+    bm.beam(k.yellow, [0, 2.8, -5.2], [0, 1.2, -10.5], 0.95, 1.1, 0.1);
+    bm.cyl(k.darkSteel, 0.4, 0.4, 1.3, [0, 0, 0], [0, 0, Math.PI / 2]);
+    bm.rod(k.hose, [0.5, 1.0, -1.5], [0.5, 3.1, -5.3], 0.07, 6);
+    bm.rod(k.hose, [0.5, 3.1, -5.3], [0.5, 1.4, -10.2], 0.07, 6);
+    this.boom.add(bm.build('excavator-boom', false));
+    this.upper.add(this.boom);
+
+    this.stick.position.set(0, 1.2, -10.5);
+    const st = new Builder(1.5);
+    st.beam(k.yellow, [0, 0.9, 0.55], [0, -4.9, -0.2], 0.8, 0.95, 0.08);
+    st.cyl(k.darkSteel, 0.32, 0.32, 1.0, [0, 0, 0], [0, 0, Math.PI / 2]);
+    this.stick.add(st.build('excavator-stick', false));
+    this.boom.add(this.stick);
+
+    // Bucket: opening faces -Z at angle 0.
+    this.bucket.position.set(0, -4.9, -0.2);
+    const bk = new Builder(1.5);
+    bk.add(
+      k.yellow,
+      prismX(
+        [
+          [0.3, 0.2],
+          [0.35, -1.6],
+          [-0.6, -2.2],
+          [-2.2, -2.0],
+          [-2.3, -1.75],
+          [-0.7, -1.85],
+          [-0.05, -1.35],
+          [-0.05, 0.05],
+        ],
+        -1.6,
+        1.6,
+        0.05,
+      ),
+    );
+    for (const s of [-1, 1]) bk.add(k.yellow, prismX([[0.3, 0.2], [0.35, -1.6], [-0.6, -2.2], [-2.3, -1.9], [-1.6, -0.6], [-0.4, 0.4]], s < 0 ? -1.7 : 1.6, s < 0 ? -1.6 : 1.7));
+    for (let i = 0; i < 5; i++) bk.box(k.wornSteel, [0.22, 0.18, 0.55], [-1.3 + i * 0.65, -1.9, -2.45], [0.15, 0, 0]);
+    bk.cyl(k.darkSteel, 0.3, 0.3, 1.0, [0, 0, 0], [0, 0, Math.PI / 2]);
+    this.bucket.add(bk.build('excavator-bucket', false));
+    this.stick.add(this.bucket);
+
+    // Hydraulic cylinders: barrel on one link, rod on the other.
+    const anchor = (parent: Object3D, p: V3) => {
+      const o = new Object3D();
+      o.position.set(...p);
+      parent.add(o);
+      return o;
+    };
+    for (const x of [-0.75, 0.75]) this.struts.push(new Strut(k, this.group, anchor(this.upper, [x, 0.9, -3.4]), anchor(this.boom, [x, 1.7, -3.6]), 0.24, 3.0));
+    this.struts.push(new Strut(k, this.group, anchor(this.boom, [0, 3.45, -4.6]), anchor(this.stick, [0, 1.1, 0.75]), 0.2, 3.2));
+    this.struts.push(new Strut(k, this.group, anchor(this.stick, [0, -0.6, 0.55]), anchor(this.bucket, [0, 0.35, 0.45]), 0.17, 2.3));
+    this.setPose(0, 0, 0, 0);
+  }
+
+  setPose(swing: number, boom: number, stick: number, bucket: number): void {
+    this.upper.rotation.y = swing;
+    this.boom.rotation.x = boom;
+    this.stick.rotation.x = stick;
+    this.bucket.rotation.x = bucket;
+    this.group.updateMatrixWorld(true);
+    for (const s of this.struts) s.update();
+  }
+
+  /** The bucket's mouth in the group's parent frame. */
+  bucketPoint(out = new Vector3()): Vector3 {
+    return out.set(0, -1.5, -1.2).applyMatrix4(this.bucket.matrixWorld);
+  }
+}
+
+/** A hydraulic cylinder between two anchors: barrel from a, rod from b, both on the a-b line. */
+class Strut {
+  private readonly barrel: Mesh;
+  private readonly rod: Mesh;
+  private readonly a = new Vector3();
+  private readonly b = new Vector3();
+  private readonly inv = new Vector3();
+
+  constructor(
+    k: Kit,
+    private readonly root: Object3D,
+    private readonly pa: Object3D,
+    private readonly pb: Object3D,
+    radius: number,
+    private readonly len: number,
+  ) {
+    this.barrel = new Mesh(new CylinderGeometry(radius, radius, 1, 12).translate(0, 0.5, 0), k.yellow);
+    this.rod = new Mesh(new CylinderGeometry(radius * 0.55, radius * 0.55, 1, 10).translate(0, 0.5, 0), k.chrome);
+    root.add(this.barrel, this.rod);
+  }
+
+  update(): void {
+    const toLocal = this.root.matrixWorld.clone().invert();
+    this.a.setFromMatrixPosition(this.pa.matrixWorld).applyMatrix4(toLocal);
+    this.b.setFromMatrixPosition(this.pb.matrixWorld).applyMatrix4(toLocal);
+    const d = this.inv.subVectors(this.b, this.a);
+    const dist = d.length();
+    d.normalize();
+    this.barrel.position.copy(this.a);
+    this.barrel.quaternion.setFromUnitVectors(UP, d);
+    this.barrel.scale.set(1, Math.min(this.len, dist * 0.92), 1);
+    this.rod.position.copy(this.b);
+    this.rod.quaternion.setFromUnitVectors(UP, d.clone().negate());
+    this.rod.scale.set(1, Math.max(0.1, dist * 0.6), 1);
+  }
+}
+const UP = new Vector3(0, 1, 0);
+
+/** Pickup (light vehicle) with a light bar and a tall whip flag. */
+export function pickup(b: Builder, k: Kit): void {
+  b.box(k.white, [1.95, 0.75, 5.3], [0, 0.85, 0], [0, 0, 0], 0.12);
+  b.box(k.white, [1.85, 0.78, 2.5], [0, 1.6, -0.35], [0, 0, 0], 0.1);
+  b.box(k.darkGlass, [1.6, 0.55, 0.04], [0, 1.65, -1.61], [0.35, 0, 0]);
+  for (const s of [-1, 1]) b.box(k.darkGlass, [0.04, 0.5, 2.1], [s * 0.93, 1.68, -0.35]);
+  b.box(k.steel, [1.95, 0.12, 2.0], [0, 1.27, 1.6]);
+  b.box(k.black, [1.6, 0.5, 0.5], [0, 1.55, 1.6]);
+  b.box(k.black, [2.0, 0.45, 0.2], [0, 0.75, -2.75]);
+  b.box(k.amber, [1.2, 0.08, 0.2], [0, 2.03, -0.6]);
+  for (const [x, z] of [
+    [-0.85, -1.75],
+    [0.85, -1.75],
+    [-0.85, 1.7],
+    [0.85, 1.7],
+  ]) {
+    b.cyl(k.rubber, 0.42, 0.42, 0.3, [x, 0.42, z], [0, 0, Math.PI / 2], 18);
+    b.cyl(k.steel, 0.24, 0.24, 0.32, [x, 0.42, z], [0, 0, Math.PI / 2], 12);
+  }
+  b.rod(k.black, [0.85, 1.3, 2.4], [0.85, 5.2, 2.45], 0.012, 5);
+  b.add(k.orange, new CircleGeometry(0.4, 3), xf([0.85, 4.95, 2.75], [0, Math.PI / 2, 0], [1, 0.55, 1]));
+}
+
+/** Diesel light tower: trailer, mast, four lamps, outriggers. */
+export function lightTower(b: Builder, k: Kit): void {
+  b.box(k.yellow, [1.5, 1.3, 3.0], [0, 1.05, 0], [0, 0, 0], 0.06);
+  for (const s of [-1, 1]) b.cyl(k.rubber, 0.35, 0.35, 0.25, [s * 0.85, 0.35, 0.4], [0, 0, Math.PI / 2], 14);
+  b.beam(k.darkSteel, [0, 0.5, -1.5], [0, 0.4, -2.6], 0.08, 0.08);
+  for (const [x, z] of [
+    [-1, -1.3],
+    [1, -1.3],
+    [-1, 1.3],
+    [1, 1.3],
+  ]) {
+    b.beam(k.yellow, [x * 0.7, 0.9, z], [x * 1.3, 0.05, z], 0.08, 0.08);
+  }
+  b.cyl(k.steel, 0.1, 0.14, 8.0, [0, 5.6, 0.9], [0, 0, 0], 8);
+  b.box(k.darkSteel, [2.0, 0.1, 0.12], [0, 9.6, 0.9]);
+  for (const x of [-0.75, -0.25, 0.25, 0.75]) {
+    b.box(k.black, [0.42, 0.42, 0.16], [x, 9.6, 0.78], [0.3, 0, 0]);
+    b.box(k.lens, [0.36, 0.36, 0.01], [x, 9.57, 0.69], [0.3, 0, 0]);
+  }
+}
+
+/** Blasthole drill: tracked base, house, and a tall lattice mast. */
+export function drillRig(b: Builder, k: Kit): void {
+  for (const s of [-1, 1]) b.box(k.darkSteel, [0.9, 1.1, 6.0], [s * 1.6, 0.6, 0], [0, 0, 0], 0.12);
+  b.box(k.yellow, [4.0, 2.7, 6.0], [0, 2.5, 0.6], [0, 0, 0], 0.08);
+  b.box(k.yellow, [1.8, 2.0, 1.9], [-1.2, 4.8, -1.6], [0, 0, 0], 0.06);
+  b.box(k.darkGlass, [1.6, 1.2, 0.04], [-1.2, 5.0, -2.56]);
+  // Mast: four chords with zigzag bracing, 17 m.
+  const H = 17;
+  const z0 = -2.8;
+  const cs: Array<[number, number]> = [
+    [-0.55, -0.45],
+    [0.55, -0.45],
+    [-0.55, 0.45],
+    [0.55, 0.45],
+  ];
+  for (const [x, z] of cs) b.rod(k.yellow, [x, 1.2, z0 + z], [x, 1.2 + H, z0 + z], 0.07, 6);
+  for (let i = 0; i < 14; i++) {
+    const y0 = 1.2 + (i * H) / 14;
+    const y1 = 1.2 + ((i + 1) * H) / 14;
+    b.rod(k.yellow, [-0.55, y0, z0 - 0.45], [0.55, y1, z0 - 0.45], 0.035, 5);
+    b.rod(k.yellow, [-0.55, y0, z0 + 0.45], [0.55, y1, z0 + 0.45], 0.035, 5);
+    b.rod(k.yellow, [-0.55, y1, z0 - 0.45], [-0.55, y0, z0 + 0.45], 0.035, 5);
+    b.rod(k.yellow, [0.55, y1, z0 - 0.45], [0.55, y0, z0 + 0.45], 0.035, 5);
+  }
+  b.box(k.darkSteel, [1.4, 0.6, 1.3], [0, 1.2 + H, z0]);
+  b.cyl(k.steel, 0.16, 0.16, H - 1, [0, 1.2 + H / 2, z0]);
+}

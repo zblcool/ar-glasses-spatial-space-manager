@@ -1,6 +1,7 @@
 import { Euler, MathUtils, PMREMGenerator, Quaternion, PerspectiveCamera, Scene, SRGBColorSpace, StereoCamera, Texture, Vector2, Vector3, WebGLRenderer } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { DisplaysState, HelperStatus, Prefs } from '../../shared/types';
+import type { MineScene } from './scene/mine/MineScene';
 import { HandTracker, type HandCamera, type HandState } from './interaction/HandTracker';
 import { Interaction } from './interaction/Interaction';
 import { HeadTracker } from './pose/HeadTracker';
@@ -50,6 +51,9 @@ async function boot() {
   let cinema: { screen: VirtualScreen; saved: ScreenLayout } | null = null;
   let tween: { screen: VirtualScreen; from: ScreenLayout; to: ScreenLayout; t: number } | null = null;
   let dim = 1;
+  /** Dozer Cab scene: built on first use (it takes a moment), then kept. */
+  let mine: MineScene | null = null;
+  let mineLoading = false;
 
   const canvas = document.getElementById('scene') as HTMLCanvasElement;
   const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -65,7 +69,7 @@ async function boot() {
 
   const panorama = new Panorama();
   scene.add(panorama.mesh);
-  panorama.mesh.visible = prefs.skybox !== 'off';
+  panorama.mesh.visible = prefs.skybox === 'panorama';
   const ambient = new Ambient();
   ambient.enabled = prefs.ambient;
   scene.add(ambient.group);
@@ -87,9 +91,36 @@ async function boot() {
   /** See-through replaces the sky, scenery and grid while its image is up (their own settings stay). */
   function applyBackground() {
     const see = prefs.seeThrough && seeState === 'on';
-    panorama.mesh.visible = !see && prefs.skybox !== 'off';
-    ambient.enabled = !see && prefs.ambient;
-    grid.enabled = !see && prefs.grid;
+    const dozer = prefs.skybox === 'dozer';
+    panorama.mesh.visible = !see && prefs.skybox === 'panorama';
+    // The mine is a whole world of its own: no floating scenery or floor grid in it.
+    ambient.enabled = !see && !dozer && prefs.ambient;
+    grid.enabled = !see && !dozer && prefs.grid;
+    if (dozer) ensureMine();
+  }
+  /** Is the mine drawn behind the workspace this frame? */
+  const mineShown = () => !!mine && prefs.skybox === 'dozer' && !(prefs.seeThrough && seeState === 'on');
+  function ensureMine() {
+    if (mine || mineLoading) return;
+    mineLoading = true;
+    overlay.toast('Dozer Cab: building the mine…');
+    import('./scene/mine/MineScene')
+      // Give the toast a frame to show: the build itself blocks for a moment.
+      .then(({ MineScene }) => new Promise<typeof MineScene>((r) => setTimeout(() => r(MineScene), 60)))
+      .then((Mine) => {
+        mine = new Mine(renderer);
+        mine.setBrightness(dim);
+        if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around — B again for the panorama');
+      })
+      .catch((err) => {
+        console.error(err);
+        overlay.toast(`Dozer Cab failed to build: ${err}`);
+        prefs.skybox = 'panorama';
+        applyBackground();
+        savePrefs();
+        pushControlState();
+      })
+      .finally(() => (mineLoading = false));
   }
 
   const screens = new ScreenManager();
@@ -249,7 +280,12 @@ async function boot() {
         }
         break;
       case 'skybox':
-        prefs.skybox = prefs.skybox === 'off' ? 'panorama' : 'off';
+        prefs.skybox = ({ panorama: 'dozer', dozer: 'off', off: 'panorama' } as const)[prefs.skybox];
+        applyBackground();
+        savePrefs();
+        break;
+      case 'dozer':
+        prefs.skybox = prefs.skybox === 'dozer' ? 'panorama' : 'dozer';
         applyBackground();
         savePrefs();
         break;
@@ -369,6 +405,7 @@ async function boot() {
       dim += (target - dim) * (1 - Math.exp(-dt * 2.5));
       panorama.mesh.material.color.setScalar(dim);
       passthrough.setBrightness(dim);
+      mine?.setBrightness(dim);
     }
     if (!tween) return;
     tween.t = Math.min(1, tween.t + dt / CINEMA_TWEEN_S);
@@ -522,6 +559,8 @@ async function boot() {
     }
   };
 
+  applyBackground(); // also starts building the mine if Dozer Cab was on last time
+
   let last = performance.now();
   renderer.setAnimationLoop((now: number) => {
     const dt = Math.min(0.1, (now - last) / 1000);
@@ -536,7 +575,18 @@ async function boot() {
     screens.update(Date.now());
     gallery.update(dt);
     controlCenter.update();
+    const withMine = mineShown();
+    if (withMine) mine!.update(camera, dt);
 
+    /** The mine (own clip planes, tone mapping, shadows) first, then the workspace over it. */
+    const draw = (eye: PerspectiveCamera) => {
+      if (!withMine) return renderer.render(scene, eye);
+      mine!.render(renderer, eye);
+      renderer.clearDepth(); // screens never hide behind the cab's pillars
+      renderer.autoClear = false;
+      renderer.render(scene, eye);
+      renderer.autoClear = true;
+    };
     renderer.getSize(size);
     if (stereo) {
       camera.updateMatrixWorld();
@@ -546,21 +596,21 @@ async function boot() {
       renderer.setScissorTest(true);
       renderer.setScissor(0, 0, half, size.y);
       renderer.setViewport(0, 0, half, size.y);
-      renderer.render(scene, stereoCam.cameraL);
+      draw(stereoCam.cameraL);
       renderer.setScissor(half, 0, half, size.y);
       renderer.setViewport(half, 0, half, size.y);
-      renderer.render(scene, stereoCam.cameraR);
+      draw(stereoCam.cameraR);
       renderer.setScissorTest(false);
     } else {
       renderer.setViewport(0, 0, size.x, size.y);
-      renderer.render(scene, camera);
+      draw(camera);
     }
     overlay.frame();
   });
 
   (window as unknown as { __vowReady?: boolean }).__vowReady = true;
   // Dev-only handle for scripted UI tests (project screens to pixels, etc.).
-  if (import.meta.env.DEV) Object.assign(window, { __vow: { screens, camera, controlCenter, interaction, hands, passthrough, gallery } });
+  if (import.meta.env.DEV) Object.assign(window, { __vow: { screens, camera, controlCenter, interaction, hands, passthrough, gallery, mock, get mine() { return mine; } } });
 }
 
 function setAnisotropy(tex: Texture, n: number) {

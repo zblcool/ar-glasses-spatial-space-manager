@@ -553,6 +553,10 @@ export class Interaction {
       case 'V':
         this.hooks.controlAction({ kind: 'seeThrough' });
         break;
+      case 'b':
+      case 'B':
+        this.hooks.controlAction({ kind: 'dozer' });
+        break;
       case 'x':
       case 'X':
         this.hooks.controlAction({ kind: 'explode' });
@@ -637,6 +641,7 @@ export const HELP: Array<[string, string]> = [
   ['pinch+push', 'hold a screen, push hand away / pull back: move it far / near'],
   ['T', 'cinema: send screen far away, huge'],
   ['V', 'see-through: camera → outlines only → off'],
+  ['B', 'Dozer Cab: sit in a dozer at an open-pit mine · B again: panorama'],
   ['O  ⇧O', '3D model: open a file · the demo model'],
   ['X', '3D model: explode / assemble'],
   ['model', 'drag / pinch: move (push / pull: far / near) · ring: turn · ⌥ drag: turn'],

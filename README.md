@@ -27,7 +27,8 @@ Click any screen to put the real mouse on that display and use its apps directly
 │   ├── renderer/           three.js scene
 │   │   └── src/
 │   │       ├── pose/       HeadTracker (smoothing, recenter, stats), MockHead
-│   │       ├── scene/      Panorama, Ambient (clouds, birds, motes)
+│   │       ├── scene/      Panorama, Ambient (clouds, birds, motes), Grid, Passthrough
+│   │       │   └── mine/   Dozer Cab: open-pit mine, dozer, trucks, excavator (all procedural)
 │   │       ├── screens/    ScreenSource (test pattern / display capture), VirtualScreen, ScreenManager
 │   │       ├── models/     3D model viewer: ModelGallery, ModelObject, Exploder (exploded view), loadModel, demoModel
 │   │       ├── interaction/ mouse + keyboard + hand pointer (HandTracker, OneEuro)
@@ -217,9 +218,10 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 
 | Input | Action |
 |---|---|
-| **C** / **Space** | control center (anchor mode, recenter, 3D, 6DoF, scenery, grid, cinema, see-through, 3D model, explode, open model, hands, debug) |
+| **C** / **Space** | control center (anchor mode, recenter, 3D, 6DoF, scenery, scene, grid, cinema, see-through, 3D model, explode, open model, hands, debug) |
 | **T** | Cinema on/off (selected screen, or the one you look at) |
 | **V** | See-through: camera → outlines only → off |
+| **B** | Dozer Cab: sit in a dozer at an open-pit mine · **B** again: back to the panorama |
 | **O** / **⇧O** | 3D model: open a file / show the built-in demo model |
 | **X** | 3D model: explode ↔ assemble |
 | drag the model (or its name pill) | move it around you, like a screen · pinch + push / pull with Hands: farther / nearer |
@@ -247,14 +249,25 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **⌃⌥Q** | leave the glasses view (global escape hatch) |
 | hand (Hands on) | point to move the dot · pinch thumb + index = click · pinch and move = drag · pinch a screen and push the hand away / pull it back = move it farther / nearer in space |
 
-### Depth: push / pull, Cinema, grid, sky
+### Depth: push / pull, Cinema, grid, scene
 
 - **Push / pull** (**⌥ wheel**, **, .**, or hand pinch + push) moves a screen through space along your line of sight. Its real size stays the same, so it looks smaller as it goes back, like an object in a room, and its footprint slides along the grid. Distance limit: 0.6–60 m.
 - A screen's chrome (name pill, corner arcs, rim) keeps a constant apparent size so it stays readable, but it never grows past a fraction of the screen itself. A far screen therefore looks like a small far object, not a small panel with a huge frame.
 - To get **far and huge**, a screen has to be both farther and bigger (size limit 40 m). **Cinema** does that in one step:
 - **Cinema** (**T** or the control-center tile) flies the selected screen, or the one you look at, to 30 m in front of you. It sizes it to fill about 85 % of the view's width (or 75 % of its height) and stands it just above the floor, so you look up at it a little. The scenery dims to about 40 %. **T** again flies it back to where it was.
 - **What sells the distance:** in 3D (SBS) mode, the stereo disparity at 30 m is almost zero, and your eyes read that directly. In 2D, the cues are the grid floor and each screen's footprint on it, birds and motes passing in front of it, and parallax in 6DoF.
-- **Sky** (control-center tile) turns the panorama off (black background), which leaves just the grid and the screens: the clearest way to judge the depth effect. It's saved as `skybox: 'panorama' | 'off'` in `prefs.json`, ready to become a skybox switcher.
+- **Scene** (control-center tile) cycles the background: **Panorama → Dozer Cab → Off**. Off is a black background with just the grid and the screens, the clearest way to judge the depth effect. It's saved as `skybox: 'panorama' | 'dozer' | 'off'` in `prefs.json`.
+
+### Dozer Cab (open-pit mine)
+
+**B**, or the **Scene** tile, puts you in the operator's seat of a crawler dozer parked on a working bench of an open-pit mine on a clear morning. Turn your head to look round the cab and out over the pit. The screens and the control center float in front as usual. It's for looking, not driving.
+
+- **The cab:** corner posts, glass with a film of dust (and a clean arc where the wiper reaches), mirrors, a suspension seat, joysticks on the armrest consoles, pedals, a dash cluster, and a live monitor (engine RPM, gear, fuel / coolant / hydraulic oil / DEF, blade pitch and tilt). Also a hard hat, logbook, extinguisher and flask. The engine idles: the cab shivers very slightly, the exhaust rain cap chatters and a thin haze leaves the stack.
+- **Outside:** the engine hood with the exhaust stack and precleaner, the blade with spoil against it, the tracks and the ripper. Beyond, the pit: 15 m benches with safety berms, rock strata, two haul ramps, a waste dump, a processing plant and power line on the far rim, and mountains in the haze.
+- **What moves:** six haul trucks come down a ramp to a loading point ahead on the left and wait under the excavator for three passes. Then they climb back out over the rim, slower uphill and when loaded, throwing up dust. A light tower, a pickup and a blasthole drill stand nearby.
+- **Everything is generated in code** (terrain, models, textures, sky): no downloads and no licences. The mine is built the first time you open it (a few seconds; a toast says so) and kept until the app quits. Its code is in `renderer/src/scene/mine/` and loads only when you open it.
+- **How it's drawn.** The mine is a separate pass with its own clip planes (0.1 m to 12 km), ACES tone mapping, sun shadows and haze. Then the depth buffer is cleared and the workspace is drawn on top, so a cab pillar never hides a screen. Sun shadows are rendered once per frame, not once per eye. Cinema dims the mine like the panorama, and see-through replaces it. The grid and the floating scenery are hidden while you're in the cab; their own settings are kept.
+- **Tuning:** sun angle and exposure are `SUN_ELEVATION`, `SUN_AZIMUTH` and `EXPOSURE` in `scene/mine/MineScene.ts`. The pit layout (bench widths, ramps, the loading pad) is in `terrain.ts` and the dozer's proportions are in `dozer.ts`. In dev builds, `__vow.mine.viewFrom({ x, y, z })` moves the viewpoint out of the seat to look at the models from outside, and `viewFrom(null)` puts you back.
 
 ### See-through
 
@@ -477,6 +490,7 @@ Behaviour observed on the real device:
 - Recenter happens in software and only affects yaw. The `R` key doesn't call `xr_device_provider_reset_origin_carina`.
 - Default FOV (29° vertical) is an **assumption** based on a ~52° diagonal FOV and a 16:10 panel. Adjust `FOV_Y` once you try it in the glasses.
 - Mono rendering only (no SBS stereo / 3D mode).
+- Dozer Cab's frame rate has not been measured on the glasses yet; it was only rendered in a software-GL browser. If it drops below 60 fps on an M-series Mac, lower `this.sun.shadow.mapSize` (4096) in `MineScene.ts` first.
 - The `.app` is for personal use on this Mac. Distributing it would mean redistributing `libglasses.dylib` + `libcarina_vio.dylib` (a licensing question for VITURE), plus proper signing and notarization.
 - Virtual displays rely on private `CGVirtualDisplay` API (see above).
 - **Verified with the glasses:** fullscreen on the glasses with live virtual displays, the main-display switch (switched once, restored at quit), the 3D mode switch via `set_display_mode` (0x44 → 0x42 → back), and the bandwidth fallback.

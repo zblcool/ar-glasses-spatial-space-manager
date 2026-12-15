@@ -19,6 +19,7 @@ export type ControlAction =
   | { kind: 'handsCamera' }
   | { kind: 'grid' }
   | { kind: 'skybox' }
+  | { kind: 'dozer' }
   | { kind: 'cinema' }
   | { kind: 'seeThrough' }
   | { kind: 'model' }
@@ -186,7 +187,7 @@ export class ControlCenter {
       ['3D', s.stereo ? (s.stereoOnGlasses ? 'On (glasses)' : 'Preview') : 'Off', 'stereo', { kind: 'stereo' }, s.stereo],
       ['6DoF', s.dof === 6 ? 'On' : 'Off (3DoF)', 'dof', { kind: 'dof' }, s.dof === 6],
       ['Scenery', s.ambient ? 'Animated' : 'Still', 'ambient', { kind: 'ambient' }, s.ambient],
-      ['Sky', s.skybox === 'off' ? 'Off' : 'Panorama', 'sky', { kind: 'skybox' }, s.skybox !== 'off'],
+      ['Scene', { panorama: 'Panorama', dozer: 'Dozer Cab', off: 'Off' }[s.skybox], s.skybox === 'dozer' ? 'dozer' : 'sky', { kind: 'skybox' }, s.skybox !== 'off'],
       ['Grid', s.grid ? 'On' : 'Off', 'grid', { kind: 'grid' }, s.grid],
       ['Cinema', s.cinema ? 'On' : 'Off', 'cinema', { kind: 'cinema' }, s.cinema],
       ['See-through', s.seeThroughLine, 'eye', { kind: 'seeThrough' }, s.seeThrough],

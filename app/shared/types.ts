@@ -158,10 +158,11 @@ export interface Prefs {
   /** Camera for Hands: the Mac's (default, more reliable) or the glasses' front camera. */
   handsCamera: 'mac' | 'glasses';
   /**
-   * Background: the panorama image, or none (black, so the grid and screens
-   * stand alone). A string so more skyboxes can be added later.
+   * Background: the panorama image, the Dozer Cab scene (you sit in a dozer
+   * on a bench of an open-pit mine), or none (black, so the grid and screens
+   * stand alone).
    */
-  skybox: 'panorama' | 'off';
+  skybox: 'panorama' | 'dozer' | 'off';
   /** Glowing wireframe floor to the horizon (depth cue). */
   grid: boolean;
   /** See-through: the glasses' camera image replaces the sky, scenery and grid. */

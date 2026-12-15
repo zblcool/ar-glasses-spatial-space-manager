@@ -1,0 +1,436 @@
+import {
+  CatmullRomCurve3,
+  DataTexture,
+  Group,
+  InstancedMesh,
+  LinearFilter,
+  Matrix4,
+  Mesh,
+  MeshBasicMaterial,
+  MeshStandardMaterial,
+  PlaneGeometry,
+  Quaternion,
+  RGBAFormat,
+  SphereGeometry,
+  Vector3,
+  type Texture,
+} from 'three';
+import { Builder } from './build';
+import { DUST_COLOUR, type Dust } from './dust';
+import type { Kit } from './materials';
+import { rng, Simplex } from './noise';
+import { PAD, type Terrain } from './terrain';
+import { Excavator, loadGeometry, truckBody, TRUCK, wheelParts } from './vehicles';
+
+const LANE = 4;
+const N_TRUCKS = 6;
+const SPACING = 22;
+/** Shadow offset for the trucks' blob shadows (sun from behind left, high). */
+const SHADOW_SHIFT = new Vector3(0.55, 0, -0.75).multiplyScalar(4.2);
+
+/** A polyline with arc length, sampled every ~2 m, on the ground. */
+class Route {
+  readonly pts: Vector3[];
+  readonly cum: Float32Array;
+  readonly length: number;
+
+  constructor(points: Vector3[]) {
+    this.pts = points;
+    this.cum = new Float32Array(points.length);
+    for (let i = 1; i < points.length; i++) this.cum[i] = this.cum[i - 1] + points[i].distanceTo(points[i - 1]);
+    this.length = this.cum[points.length - 1];
+  }
+
+  at(s: number, out: Vector3): Vector3 {
+    const c = this.cum;
+    if (s <= 0) return out.copy(this.pts[0]);
+    if (s >= this.length) return out.copy(this.pts[this.pts.length - 1]);
+    let lo = 0;
+    let hi = c.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (c[mid] < s) lo = mid;
+      else hi = mid;
+    }
+    const t = (s - c[lo]) / (c[hi] - c[lo] || 1);
+    return out.lerpVectors(this.pts[lo], this.pts[hi], t);
+  }
+
+  nearest(p: Vector3): number {
+    let best = 0;
+    let bd = Infinity;
+    for (let i = 0; i < this.pts.length; i++) {
+      const d = this.pts[i].distanceToSquared(p);
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    }
+    return this.cum[best];
+  }
+}
+
+interface Truck {
+  s: number;
+  v: number;
+  load: number;
+  state: 'drive' | 'loading' | 'away';
+  timer: number;
+  spin: number;
+  dustAcc: number;
+}
+
+/** Excavator loading cycle: [time, swing (0 = dig, 1 = truck), boom, stick, bucket]. */
+const CYCLE: Array<[number, number, number, number, number]> = [
+  [0, 0, -0.2, 1.35, -1.15],
+  [5, 0, -0.05, 0.05, 1.5],
+  [8, 0.15, 0.5, -0.1, 1.2],
+  [13, 1, 0.85, -0.15, 0.85],
+  [15, 1, 0.85, -0.05, -1.4],
+  [16.5, 1, 0.8, 0.0, -1.4],
+  [22, 0.05, 0.1, 0.9, -0.9],
+  [24, 0, -0.2, 1.35, -1.15],
+];
+const CYCLE_T = 24;
+const DUMP_T = 14.4;
+
+/**
+ * Haul trucks running the pit's road (down the ramp past the dozer's bench,
+ * along it behind the dozer, down to the loading pad, back up loaded), and the
+ * excavator loading them three passes a truck.
+ */
+export class Traffic {
+  readonly group = new Group();
+  private readonly route: Route;
+  private readonly loadS: number;
+  private readonly trucks: Truck[] = [];
+  private readonly bodies: InstancedMesh[] = [];
+  private readonly wheels: InstancedMesh[] = [];
+  private readonly loads: InstancedMesh;
+  private readonly shadows: InstancedMesh;
+  private readonly exc: Excavator;
+  private readonly swingToTruck: number;
+  private readonly swingIdle: number;
+  private excT = 0;
+  private excTruck: Truck | null = null;
+  private passes = 0;
+  private readonly m = new Matrix4();
+  private readonly tmp = { a: new Vector3(), b: new Vector3(), c: new Vector3(), d: new Vector3() };
+
+  constructor(
+    private readonly terrain: Terrain,
+    kit: Kit,
+    private readonly dust: Dust,
+  ) {
+    this.group.name = 'traffic';
+    const { route, loadPoint } = this.buildRoute();
+    this.route = route;
+    this.loadS = route.nearest(loadPoint);
+
+    // Fleet: one instanced mesh per material, shared by every truck.
+    const body = new Builder(1.5);
+    truckBody(body, kit);
+    for (const child of body.build('truck').children) {
+      const mesh = child as Mesh;
+      const im = new InstancedMesh(mesh.geometry, mesh.material, N_TRUCKS);
+      im.frustumCulled = false;
+      this.bodies.push(im);
+    }
+    for (const part of wheelParts(kit)) {
+      const im = new InstancedMesh(part.geo, part.mat, N_TRUCKS * TRUCK.wheels.length);
+      im.frustumCulled = false;
+      this.wheels.push(im);
+    }
+    const dirt = new MeshStandardMaterial({ color: '#a08a70', roughness: 0.95 });
+    this.loads = new InstancedMesh(loadGeometry(), dirt, N_TRUCKS);
+    this.loads.frustumCulled = false;
+    const shadowMat = new MeshBasicMaterial({ color: '#000000', map: blobTexture(), transparent: true, opacity: 0.5, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+    this.shadows = new InstancedMesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), shadowMat, N_TRUCKS);
+    this.shadows.frustumCulled = false;
+    this.group.add(...this.bodies, ...this.wheels, this.loads, this.shadows);
+
+    // Trucks spread along the road; one already at the excavator.
+    const r = rng(77);
+    for (let i = 0; i < N_TRUCKS; i++) {
+      const s = i === 0 ? this.loadS : (route.length * (i + 0.35 + r() * 0.3)) / N_TRUCKS;
+      this.trucks.push({ s, v: i === 0 ? 0 : 4, load: s > this.loadS ? 1 : 0, state: i === 0 ? 'loading' : 'drive', timer: 0, spin: r() * 6, dustAcc: 0 });
+    }
+
+    // Excavator on the pad, digging along the face (+theta), the truck to its side.
+    this.exc = new Excavator(kit);
+    const t = this.terrain;
+    const E = t.polarPoint(PAD.rho, PAD.theta);
+    const ahead = t.polarPoint(PAD.rho, PAD.theta + 0.01).sub(t.polarPoint(PAD.rho, PAD.theta - 0.01));
+    ahead.y = 0;
+    ahead.normalize();
+    const yaw = Math.atan2(-ahead.x, -ahead.z);
+    this.exc.group.position.copy(E);
+    this.exc.group.rotation.y = yaw;
+    this.group.add(this.exc.group);
+    const toTruck = route.at(this.loadS, new Vector3()).sub(E).applyAxisAngle(new Vector3(0, 1, 0), -yaw);
+    this.swingToTruck = Math.atan2(-toTruck.x, -toTruck.z);
+    this.swingIdle = this.swingToTruck * 0.35;
+    // The blasted rock it digs, heaped against the face in front of it.
+    const outward = t.polarPoint(PAD.rho + 1, PAD.theta).sub(t.polarPoint(PAD.rho - 1, PAD.theta)).setY(0).normalize();
+    const pileAt = E.clone().addScaledVector(ahead, 14).addScaledVector(outward, 4);
+    pileAt.y = t.height(pileAt.x, pileAt.z) - 0.6;
+    const pile = new Mesh(lumpyMound(9, 5.5, 8, 9), dirt);
+    pile.position.copy(pileAt);
+    pile.rotation.y = yaw;
+    pile.receiveShadow = true;
+    this.group.add(pile);
+  }
+
+  private buildRoute(): { route: Route; loadPoint: Vector3 } {
+    const t = this.terrain;
+    const P = (rho: number, th: number) => {
+      const [x, z] = t.polarToXZ(rho, th);
+      return new Vector3(x, 0, z);
+    };
+    const up = t.up;
+    const down = t.down;
+    const rim = t.rimRho;
+    const thUpEnd = up.th0 + up.dir * (up.n - 1) * up.step;
+    // Two-way road: from beyond the rim, down the up-ramp, along the bench behind the dozer, down to -15 m.
+    const centre: Vector3[] = [];
+    for (const r of [rim + 140, rim + 90, rim + 45, rim + 12]) centre.push(P(r, thUpEnd));
+    for (let i = up.n - 1; i >= 0; i -= 8) centre.push(P(up.rho[i], up.th0 + up.dir * i * up.step));
+    for (let k = 1; k < 24; k++) {
+      const f = k / 24;
+      centre.push(P(up.rho[0] + (down.rho[0] - up.rho[0]) * f, up.th0 + (down.th0 - up.th0) * f));
+    }
+    let th15 = down.th0;
+    for (let i = 0; i < down.n; i += 8) {
+      th15 = down.th0 + down.dir * i * down.step;
+      centre.push(P(down.rho[i], th15));
+      if (down.h[i] <= PAD.h) break;
+    }
+    const c = resample(centre, 2.5);
+    const inbound = offset(c, LANE);
+    const outbound = offset([...c].reverse(), LANE);
+    // On the -15 m bench: along to the excavator, load, a turning loop, back.
+    const pad: Vector3[] = [P(147, th15 + 0.07), P(146, PAD.theta - 0.12), P(145.5, PAD.theta - 0.04)];
+    const loadPoint = P(145, PAD.theta);
+    pad.push(loadPoint, P(145, PAD.theta + 0.06), P(145, PAD.theta + 0.11));
+    const last = pad[pad.length - 1];
+    const head = last.clone().sub(pad[pad.length - 2]).normalize();
+    const right = new Vector3(-head.z, 0, head.x);
+    const R = 7;
+    const ctr = last.clone().addScaledVector(right, R);
+    for (let k = 1; k < 8; k++) {
+      const phi = (k / 8) * Math.PI;
+      pad.push(ctr.clone().addScaledVector(right, -R * Math.cos(phi)).addScaledVector(head, R * Math.sin(phi)));
+    }
+    pad.push(P(131, PAD.theta + 0.08), P(131, PAD.theta - 0.12), P(132, th15 + 0.09));
+    const all = resample([...inbound, ...pad, ...outbound], 2);
+    for (const p of all) p.y = t.height(p.x, p.z);
+    // Soften bumps so the trucks don't twitch over every lump.
+    const ys = all.map((p) => p.y);
+    for (let i = 2; i < all.length - 2; i++) all[i].y = (ys[i - 2] + ys[i - 1] + ys[i] + ys[i + 1] + ys[i + 2]) / 5;
+    loadPoint.y = t.height(loadPoint.x, loadPoint.z);
+    return { route: new Route(all), loadPoint };
+  }
+
+  update(dt: number): void {
+    const route = this.route;
+    const { a, b, c, d } = this.tmp;
+    // Order by position along the road, for following distance.
+    const active = this.trucks.filter((t) => t.state !== 'away').sort((p, q) => p.s - q.s);
+    for (const tr of this.trucks) {
+      if (tr.state === 'away') {
+        tr.timer -= dt;
+        if (tr.timer <= 0 && !active.some((o) => o.s < SPACING * 1.5)) {
+          tr.state = 'drive';
+          tr.s = 0;
+          tr.v = 6;
+          tr.load = 0;
+        }
+        continue;
+      }
+      if (tr.state === 'loading') {
+        tr.v = 0;
+        continue;
+      }
+      const loaded = tr.load > 0.99;
+      const grade = (route.at(tr.s + 6, a).y - route.at(tr.s - 6, b).y) / 12;
+      let vmax = loaded ? 7 : 9.5;
+      if (grade > 0.04) vmax = loaded ? 3.4 : 5.5;
+      else if (grade < -0.04) vmax = loaded ? 4.5 : 6.5;
+      if (Math.abs(tr.s - this.loadS) < 70) vmax = Math.min(vmax, 3.6);
+      let stopAt = Infinity;
+      if (!loaded && tr.s < this.loadS) stopAt = this.loadS;
+      const idx = active.indexOf(tr);
+      const ahead = active[idx + 1];
+      if (ahead) stopAt = Math.min(stopAt, ahead.s - SPACING);
+      const allow = Math.sqrt(2 * 1.3 * Math.max(0, stopAt - tr.s));
+      const target = Math.min(vmax, allow);
+      tr.v += Math.max(-2 * dt, Math.min(0.9 * dt, target - tr.v));
+      tr.v = Math.max(0, tr.v);
+      tr.s += tr.v * dt;
+      tr.spin -= (tr.v * dt) / TRUCK.tyreR;
+      if (!loaded && tr.s >= this.loadS - 0.5 && tr.v < 0.25) {
+        tr.state = 'loading';
+        tr.s = this.loadS;
+      }
+      if (tr.s >= route.length) {
+        tr.state = 'away';
+        tr.timer = 15 + Math.random() * 25;
+      }
+    }
+    this.updateExcavator(dt);
+    this.place(dt, c, d);
+  }
+
+  private updateExcavator(dt: number): void {
+    if (!this.excTruck) {
+      const next = this.trucks.find((t) => t.state === 'loading' && t.load < 0.99);
+      if (next) {
+        this.excTruck = next;
+        this.passes = 0;
+      }
+    }
+    const before = this.excT;
+    this.excT += dt;
+    const truck = this.excTruck;
+    if (before < DUMP_T && this.excT >= DUMP_T) {
+      const at = this.exc.bucketPoint(new Vector3());
+      this.dust.burst(at, truck ? 10 : 6, 3, 3, 0.22);
+      if (truck) {
+        truck.load = Math.min(1, truck.load + 1 / 3 + 1e-3);
+        this.passes++;
+      }
+    }
+    if (this.excT >= CYCLE_T) {
+      this.excT -= CYCLE_T;
+      if (truck && truck.load >= 0.99) {
+        truck.state = 'drive';
+        truck.v = 0;
+        this.excTruck = null;
+      }
+    }
+    if (this.excT > 2 && this.excT < 5 && Math.random() < dt * 3) this.dust.burst(this.exc.bucketPoint(new Vector3()), 1, 2, 2.2, 0.16);
+    // Interpolate the pose.
+    const t = this.excT;
+    let i = 0;
+    while (i < CYCLE.length - 2 && CYCLE[i + 1][0] <= t) i++;
+    const k0 = CYCLE[i];
+    const k1 = CYCLE[i + 1];
+    const f = (t - k0[0]) / (k1[0] - k0[0]);
+    const e = f * f * (3 - 2 * f);
+    const L = (j: number) => k0[j] + (k1[j] - k0[j]) * e;
+    const swingTo = truck ? this.swingToTruck : this.swingIdle;
+    this.exc.setPose(L(1) * swingTo, L(2), L(3), L(4));
+  }
+
+  private place(dt: number, f: Vector3, r: Vector3): void {
+    const m = this.m;
+    const zero = new Matrix4().makeScale(0, 0, 0);
+    const up = new Vector3(0, 1, 0);
+    const q = new Quaternion();
+    const wheelM = new Matrix4();
+    const spinM = new Matrix4();
+    const centre = new Vector3();
+    const v = new Vector3();
+    this.trucks.forEach((tr, i) => {
+      if (tr.state === 'away') {
+        for (const im of this.bodies) im.setMatrixAt(i, zero);
+        for (const im of this.wheels) for (let w = 0; w < TRUCK.wheels.length; w++) im.setMatrixAt(i * TRUCK.wheels.length + w, zero);
+        this.loads.setMatrixAt(i, zero);
+        this.shadows.setMatrixAt(i, zero);
+        return;
+      }
+      this.route.at(tr.s + 3.3, f);
+      this.route.at(tr.s - 3.3, r);
+      centre.addVectors(f, r).multiplyScalar(0.5);
+      // +Z of the model points backward: look from the rear axle toward the front.
+      m.lookAt(r, f, up);
+      m.setPosition(centre);
+      for (const im of this.bodies) im.setMatrixAt(i, m);
+      TRUCK.wheels.forEach(([x, z], w) => {
+        spinM.makeRotationX(tr.spin + w * 0.7);
+        wheelM.makeTranslation(x, TRUCK.tyreR, z).multiply(spinM);
+        wheelM.premultiply(m);
+        for (const im of this.wheels) im.setMatrixAt(i * TRUCK.wheels.length + w, wheelM);
+      });
+      if (tr.load > 0.01) {
+        wheelM.makeScale(1, tr.load, 1).premultiply(m);
+        this.loads.setMatrixAt(i, wheelM);
+      } else this.loads.setMatrixAt(i, zero);
+      // Blob shadow on the ground, shifted away from the sun.
+      const sx = centre.x + SHADOW_SHIFT.x;
+      const sz = centre.z + SHADOW_SHIFT.z;
+      const yaw = Math.atan2(f.x - r.x, f.z - r.z);
+      q.setFromAxisAngle(up, yaw);
+      wheelM.compose(v.set(sx, this.terrain.height(sx, sz) + 0.06, sz), q, new Vector3(8.5, 1, 15));
+      this.shadows.setMatrixAt(i, wheelM);
+      // Dust off the rear wheels.
+      if (tr.v > 1.5) {
+        tr.dustAcc += dt * tr.v * 0.9;
+        while (tr.dustAcc >= 1) {
+          tr.dustAcc -= 1;
+          const side = Math.random() < 0.5 ? -2.7 : 2.7;
+          const p = new Vector3(side, 0.7, 4.8).applyMatrix4(m);
+          const vel = new Vector3((Math.random() - 0.5) * 1.2, 0.5 + Math.random() * 0.6, 1.5 + Math.random()).transformDirection(m).multiplyScalar(1.6);
+          this.dust.emit(p, vel, 6 + Math.random() * 4, 1.2, 6.5 + Math.random() * 3, 0.11 + Math.min(0.08, tr.v * 0.008), DUST_COLOUR, 0.12);
+        }
+      }
+    });
+    for (const im of [...this.bodies, ...this.wheels, this.loads, this.shadows]) im.instanceMatrix.needsUpdate = true;
+  }
+}
+
+/** Evenly spaced points along a smooth curve through `pts`. */
+function resample(pts: Vector3[], step: number): Vector3[] {
+  const curve = new CatmullRomCurve3(pts, false, 'centripetal');
+  const n = Math.max(2, Math.round(curve.getLength() / step));
+  return curve.getSpacedPoints(n);
+}
+
+/** Shift a polyline sideways (positive = to the right of travel), in x/z. */
+function offset(pts: Vector3[], d: number): Vector3[] {
+  return pts.map((p, i) => {
+    const a = pts[Math.max(0, i - 1)];
+    const b = pts[Math.min(pts.length - 1, i + 1)];
+    const hx = b.x - a.x;
+    const hz = b.z - a.z;
+    const l = Math.hypot(hx, hz) || 1;
+    return new Vector3(p.x + (-hz / l) * d, p.y, p.z + (hx / l) * d);
+  });
+}
+
+/** A heap of loose material: a lumpy half-ellipsoid. */
+export function lumpyMound(rx: number, ry: number, rz: number, seed: number): SphereGeometry {
+  const g = new SphereGeometry(1, 36, 14, 0, Math.PI * 2, 0, Math.PI / 2);
+  const n = new Simplex(seed);
+  const p = g.getAttribute('position');
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i);
+    const z = p.getZ(i);
+    const k = 1 + 0.16 * n.noise(x * 2.1, z * 2.1) + 0.09 * n.noise(x * 6 + 4, z * 6) + 0.05 * n.noise(x * 13, z * 13 - 2);
+    p.setXYZ(i, x * rx * (1 + 0.1 * n.noise(z * 3, 1)), Math.max(0, y * ry * k), z * rz);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Soft rounded-rectangle shadow. */
+function blobTexture(): Texture {
+  const S = 64;
+  const data = new Uint8Array(S * S * 4);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const u = Math.abs((x + 0.5) / S - 0.5) * 2;
+      const v = Math.abs((y + 0.5) / S - 0.5) * 2;
+      const d = Math.pow(Math.pow(u, 4) + Math.pow(v, 4), 0.25);
+      const a = Math.max(0, Math.min(1, (1 - d) / 0.35));
+      const i = (y * S + x) * 4;
+      data[i] = data[i + 1] = data[i + 2] = 255;
+      data[i + 3] = Math.round(a * a * 255);
+    }
+  }
+  const t = new DataTexture(data, S, S, RGBAFormat);
+  t.magFilter = t.minFilter = LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}

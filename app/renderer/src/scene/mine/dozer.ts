@@ -1,0 +1,735 @@
+import {
+  CanvasTexture,
+  CapsuleGeometry,
+  CylinderGeometry,
+  DoubleSide,
+  Group,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  MeshStandardMaterial,
+  Object3D,
+  PlaneGeometry,
+  Quaternion,
+  Shape,
+  ExtrudeGeometry,
+  SphereGeometry,
+  SRGBColorSpace,
+  Vector3,
+  BoxGeometry,
+} from 'three';
+import { Builder, prismX, quad, sweepX, xf, type V3 } from './build';
+import type { Kit } from './materials';
+
+/**
+ * A large crawler dozer (generic, no make), built for the view from its seat:
+ * a ROPS cab with glass all round, the operator's seat, joysticks, pedals and
+ * monitor inside; outside, the engine hood with exhaust stack and precleaner,
+ * the blade with lift cylinders, the tracks, the ripper behind.
+ *
+ * Frame: ground at y = 0, facing -Z, x to the right.
+ */
+export const CAB_FLOOR = 2.05;
+/** Seated operator's eye point. */
+export const EYE = new Vector3(0, CAB_FLOOR + 1.22, 0.12);
+
+const F = CAB_FLOOR;
+const ROOF = F + 1.83;
+const CZF = -0.98; // cab front, at the floor
+const CZF_TOP = -0.84; // cab front, at the roof (the front leans back)
+const CZR = 0.92; // cab rear
+const CX = 0.84; // cab half-width (glass line)
+/** z of the front pillar line at height y. */
+const zf = (y: number) => CZF + ((y - F) / (ROOF - F)) * (CZF_TOP - CZF);
+/** Engine hood top height along z (it slopes down toward the radiator). */
+const hoodTop = (z: number) => 2.6 + ((z + 0.96) / (-3.95 + 0.96)) * (2.38 - 2.6);
+/** Exhaust stack (right of centre) and precleaner (left), well forward on the hood. */
+const STACK_X = 0.44;
+const STACK_Z = -3.05;
+const STACK_TOP = hoodTop(STACK_Z) + 1.3;
+const PRE_X = -0.46;
+const PRE_Z = -3.45;
+
+export interface Dozer {
+  group: Group;
+  /** Stack tip in the dozer frame, for exhaust puffs. */
+  exhaust: Vector3;
+  update(t: number, dt: number): void;
+}
+
+export function buildDozer(kit: Kit): Dozer {
+  const group = new Group();
+  group.name = 'dozer';
+  const b = new Builder(1.2);
+  const glass = new Builder(1);
+
+  cabShell(b, glass, kit);
+  cabInterior(b, kit);
+  body(b, kit);
+  hood(b, kit);
+  blade(b, kit);
+  ripper(b, kit);
+  group.add(b.build('dozer'));
+  const panes = glass.build('glass', false, false);
+  panes.renderOrder = 2;
+  group.add(panes);
+  group.add(...tracks(kit));
+
+  // Monitor on the right front pillar, turned to the operator.
+  const display = new CabDisplay();
+  const screenAt = new Vector3(0.56, F + 0.93, -0.56);
+  const look = new Matrix4().lookAt(EYE, screenAt, new Vector3(0, 1, 0));
+  const q = new Quaternion().setFromRotationMatrix(look);
+  const bezel = new Mesh(new BoxGeometry(0.29, 0.21, 0.045), kit.plastic);
+  bezel.position.copy(screenAt).add(new Vector3(0, 0, -0.025).applyQuaternion(q));
+  bezel.quaternion.copy(q);
+  bezel.castShadow = bezel.receiveShadow = true;
+  const screen = new Mesh(new PlaneGeometry(0.25, 0.165), display.material);
+  screen.position.copy(screenAt);
+  screen.quaternion.copy(q);
+  screen.receiveShadow = true;
+  const arm = new Builder(1);
+  arm.rod(kit.darkSteel, [0.56, F + 0.84, -0.6], [0.74, F + 0.78, -0.8], 0.018);
+  group.add(bezel, screen, arm.build('monitor-arm'));
+
+  // Instrument cluster on the dash and a safety sticker on the left pillar.
+  const clusterTex = clusterTexture();
+  const cluster = new Mesh(new PlaneGeometry(0.44, 0.15), new MeshStandardMaterial({ map: clusterTex, emissive: '#ffffff', emissiveMap: clusterTex, emissiveIntensity: 0.35, roughness: 0.35 }));
+  const clusterAt = new Vector3(0, F + 0.61, -0.71);
+  cluster.position.copy(clusterAt);
+  cluster.quaternion.setFromRotationMatrix(new Matrix4().lookAt(EYE, clusterAt, new Vector3(0, 1, 0)));
+  cluster.receiveShadow = true;
+  group.add(cluster);
+  const sticker = new Mesh(new PlaneGeometry(0.09, 0.14), new MeshStandardMaterial({ map: stickerTexture(), roughness: 0.5 }));
+  sticker.position.set(-0.745, F + 1.05, zf(F + 1.05) + 0.12);
+  sticker.rotation.y = Math.PI / 2 - 0.35;
+  sticker.receiveShadow = true;
+  group.add(sticker);
+
+  // Fleet number on the back of the blade, where the operator sees it.
+  for (const x of [-1.7, 1.7]) {
+    const num = new Mesh(new PlaneGeometry(0.62, 0.36), new MeshStandardMaterial({ map: numberTexture('07'), transparent: true, roughness: 0.6, depthWrite: false }));
+    num.position.set(x, 1.62, -4.495);
+    num.receiveShadow = true;
+    group.add(num);
+  }
+
+  // Exhaust rain cap: a flap on a hinge that chatters at idle.
+  const stack = new Vector3(STACK_X, STACK_TOP, STACK_Z);
+  const capPivot = new Object3D();
+  capPivot.position.set(stack.x, stack.y, stack.z + 0.09);
+  const cap = new Mesh(new CylinderGeometry(0.1, 0.1, 0.012, 20), kit.darkSteel);
+  cap.position.set(0, 0, -0.09);
+  cap.castShadow = true;
+  capPivot.add(cap);
+  group.add(capPivot);
+
+  let nextDraw = 0;
+  return {
+    group,
+    exhaust: stack.clone().add(new Vector3(0, 0.05, 0)),
+    update(t: number) {
+      capPivot.rotation.x = -(0.22 + 0.08 * Math.sin(t * 31) * Math.sin(t * 7.3) + 0.04 * Math.sin(t * 53));
+      if (t >= nextDraw) {
+        nextDraw = t + 0.1;
+        display.draw(t);
+      }
+    },
+  };
+}
+
+/** The cab: corner posts, roof, panels, glass, mirrors, lights. */
+function cabShell(b: Builder, glass: Builder, k: Kit): void {
+  // Floor plate and the platform under it.
+  b.box(k.darkSteel, [1.78, 0.08, 1.98], [0, F - 0.04, -0.03]);
+  // Corner posts (ROPS): front pair leans back with the windscreen.
+  for (const s of [-1, 1]) {
+    b.beam(k.yellow, [s * 0.8, F - 0.02, zf(F) + 0.04], [s * 0.8, ROOF, zf(ROOF) + 0.04], 0.1, 0.12, 0.015);
+    b.beam(k.yellow, [s * 0.8, F - 0.02, CZR - 0.03], [s * 0.8, ROOF, CZR - 0.03], 0.12, 0.12, 0.015);
+    b.beam(k.yellow, [s * 0.82, F, 0.36], [s * 0.82, ROOF, 0.36], 0.06, 0.07, 0.01); // door post
+    // Lower side panel and header rail.
+    b.box(k.yellow, [0.05, 0.31, 1.86], [s * 0.83, F + 0.155, -0.03]);
+    b.beam(k.yellow, [s * 0.83, F + 0.31, zf(F + 0.31) + 0.04], [s * 0.83, F + 0.31, CZR], 0.06, 0.05);
+    b.beam(k.yellow, [s * 0.82, ROOF - 0.04, zf(ROOF) + 0.04], [s * 0.82, ROOF - 0.04, CZR], 0.07, 0.08);
+  }
+  // Front: lower panel under the windscreen, header.
+  b.box(k.yellow, [1.62, 0.6, 0.05], [0, F + 0.3, zf(F + 0.3) + 0.02], [0.075, 0, 0]);
+  b.beam(k.yellow, [-0.8, ROOF - 0.04, zf(ROOF) + 0.04], [0.8, ROOF - 0.04, zf(ROOF) + 0.04], 0.08, 0.09);
+  b.beam(k.yellow, [-0.8, F + 0.6, zf(F + 0.6) + 0.02], [0.8, F + 0.6, zf(F + 0.6) + 0.02], 0.06, 0.06);
+  // Rear: lower panel, header.
+  b.box(k.yellow, [1.62, 0.5, 0.05], [0, F + 0.25, CZR - 0.01]);
+  b.beam(k.yellow, [-0.8, F + 0.5, CZR - 0.02], [0.8, F + 0.5, CZR - 0.02], 0.06, 0.05);
+  b.beam(k.yellow, [-0.8, ROOF - 0.04, CZR - 0.03], [0.8, ROOF - 0.04, CZR - 0.03], 0.08, 0.08);
+  // Roof with a visor lip, a roof A/C unit, work lights, beacon, antenna.
+  b.box(k.yellow, [1.86, 0.12, 2.02], [0, ROOF + 0.06, -0.03], [0, 0, 0], 0.04);
+  b.box(k.yellow, [1.86, 0.04, 0.2], [0, ROOF + 0.04, zf(ROOF) - 0.1], [-0.12, 0, 0]);
+  b.box(k.yellow, [0.95, 0.2, 0.62], [0, ROOF + 0.22, 0.42], [0, 0, 0], 0.03);
+  b.box(k.grille, [0.8, 0.012, 0.48], [0, ROOF + 0.326, 0.42]);
+  for (const x of [-0.72, -0.32, 0.32, 0.72]) {
+    b.box(k.black, [0.16, 0.11, 0.09], [x, ROOF + 0.18, zf(ROOF) - 0.05], [0, 0, 0], 0.01);
+    b.box(k.lens, [0.13, 0.08, 0.01], [x, ROOF + 0.18, zf(ROOF) - 0.1]);
+    b.rod(k.black, [x, ROOF + 0.12, zf(ROOF) - 0.04], [x, ROOF + 0.06, zf(ROOF) - 0.02], 0.015);
+  }
+  for (const x of [-0.6, 0.6]) {
+    b.box(k.black, [0.16, 0.11, 0.09], [x, ROOF + 0.18, CZR + 0.06], [0, 0, 0], 0.01);
+    b.box(k.lens, [0.13, 0.08, 0.01], [x, ROOF + 0.18, CZR + 0.11]);
+  }
+  b.cyl(k.amber, 0.07, 0.07, 0.14, [-0.65, ROOF + 0.19, 0.75]);
+  b.cyl(k.black, 0.08, 0.08, 0.04, [-0.65, ROOF + 0.13, 0.75]);
+  b.rod(k.black, [0.7, ROOF + 0.12, 0.8], [0.7, ROOF + 1.1, 0.83], 0.006, 6);
+
+  // Glass: windscreen with a wiped arc, doors and quarter lights, rear.
+  const yb = F + 0.6;
+  const yt = ROOF - 0.07;
+  glass.add(k.windscreen, quad([-0.75, yb, zf(yb) + 0.03], [0.75, yb, zf(yb) + 0.03], [0.75, yt, zf(yt) + 0.03], [-0.75, yt, zf(yt) + 0.03]), undefined, true);
+  const ys = F + 0.32;
+  for (const s of [-1, 1]) {
+    const x = s * CX;
+    glass.add(k.glass, quad([x, ys, 0.33], [x, ys, zf(ys) + 0.1], [x, yt, zf(yt) + 0.1], [x, yt, 0.33]), undefined, true);
+    glass.add(k.glass, quad([x, ys, CZR - 0.1], [x, ys, 0.39], [x, yt, 0.39], [x, yt, CZR - 0.1]), undefined, true);
+  }
+  glass.add(k.glass, quad([0.75, F + 0.52, CZR], [-0.75, F + 0.52, CZR], [-0.75, yt, CZR], [0.75, yt, CZR]), undefined, true);
+  // Rubber seals round the windscreen.
+  const seal = (a: V3, c: V3) => b.rod(k.rubber, a, c, 0.014, 6);
+  seal([-0.75, yb, zf(yb) + 0.03], [0.75, yb, zf(yb) + 0.03]);
+  seal([-0.75, yt, zf(yt) + 0.03], [0.75, yt, zf(yt) + 0.03]);
+  // Wiper parked along the bottom of the windscreen, outside: arm and blade side by side.
+  const pivot: V3 = [0.0, yb + 0.04, zf(yb) - 0.01];
+  b.rod(k.black, pivot, [-0.56, yb + 0.075, zf(yb + 0.075) - 0.012], 0.007, 6);
+  b.rod(k.rubber, [-0.74, yb + 0.06, zf(yb + 0.06) - 0.022], [-0.14, yb + 0.095, zf(yb + 0.095) - 0.022], 0.009, 6);
+  b.cyl(k.black, 0.025, 0.025, 0.05, pivot, [Math.PI / 2 - 0.075, 0, 0]);
+
+  // Mirrors on arms off the front posts.
+  for (const s of [-1, 1]) {
+    const mount: V3 = [s * 0.86, F + 1.2, zf(F + 1.2) + 0.05];
+    const head: V3 = [s * 1.12, F + 1.28, zf(F + 1.2) - 0.06];
+    b.rod(k.black, mount, head, 0.014, 6);
+    b.box(k.black, [0.2, 0.3, 0.04], head, [0, s * 0.35, 0], 0.012);
+    const face = new Vector3(0, 0, 0.022).applyAxisAngle(new Vector3(0, 1, 0), s * 0.35);
+    b.add(k.mirror, new PlaneGeometry(0.17, 0.27), xf([head[0] + face.x, head[1], head[2] + face.z], [0, s * 0.35, 0]), true);
+  }
+  // Grab handles beside the door (outside), steps below it.
+  b.rod(k.yellow, [-0.9, F + 0.1, 0.62], [-0.9, F + 1.3, 0.62], 0.02, 8);
+  b.rod(k.yellow, [-0.9, F + 0.1, 0.62], [-0.85, F + 0.1, 0.62], 0.02, 8);
+}
+
+/** Inside the cab: seat, consoles, joysticks, pedals, dash, headliner and the clutter of a working cab. */
+function cabInterior(b: Builder, k: Kit): void {
+  // Floor mat and footrest.
+  b.box(k.mat, [1.58, 0.02, 1.8], [0, F + 0.01, -0.03]);
+  b.box(k.tread, [0.95, 0.025, 0.24], [0, F + 0.07, -0.74], [-0.35, 0, 0]);
+  // Seat on its suspension.
+  b.box(k.darkSteel, [0.42, 0.24, 0.42], [0, F + 0.12, 0.44], [0, 0, 0], 0.02);
+  b.box(k.rubber, [0.38, 0.1, 0.38], [0, F + 0.29, 0.44], [0, 0, 0], 0.03);
+  b.box(k.fabric, [0.53, 0.12, 0.5], [0, F + 0.41, 0.4], [0, 0, 0], 0.045);
+  for (const s of [-1, 1]) b.box(k.fabric, [0.08, 0.07, 0.44], [s * 0.245, F + 0.49, 0.4], [0, 0, s * 0.25], 0.03);
+  b.box(k.fabric, [0.5, 0.56, 0.12], [0, F + 0.76, 0.68], [0.17, 0, 0], 0.045);
+  b.box(k.plastic, [0.52, 0.56, 0.05], [0, F + 0.755, 0.75], [0.17, 0, 0], 0.02);
+  for (const s of [-1, 1]) b.box(k.fabric, [0.07, 0.4, 0.1], [s * 0.24, F + 0.74, 0.665], [0.17, 0, -s * 0.3], 0.03);
+  // Seat belt, unbuckled, hanging off the right side; buckle on the left.
+  b.box(k.orange, [0.045, 0.004, 0.3], [0.29, F + 0.44, 0.42], [0.2, 0, Math.PI / 2 - 0.2]);
+  b.box(k.orange, [0.045, 0.3, 0.004], [0.3, F + 0.32, 0.58], [0, 0, 0.1]);
+  b.box(k.chrome, [0.05, 0.07, 0.02], [0.3, F + 0.16, 0.58]);
+  b.box(k.black, [0.04, 0.09, 0.03], [-0.29, F + 0.46, 0.5], [0, 0, -0.3]);
+
+  // Armrest consoles, carried on the seat frame.
+  for (const s of [-1, 1]) {
+    const x = s * 0.37;
+    b.box(k.plastic, [0.17, 0.3, 0.6], [x, F + 0.48, 0.27], [0, 0, 0], 0.025);
+    b.box(k.darkSteel, [0.05, 0.3, 0.05], [s * 0.3, F + 0.25, 0.42]);
+    b.box(k.fabric, [0.13, 0.06, 0.32], [x, F + 0.66, 0.38], [0, 0, 0], 0.025);
+    // Joystick: rubber boot, shaft, contoured grip with buttons.
+    const jx = x;
+    const jz = 0.03;
+    b.cyl(k.rubber, 0.03, 0.055, 0.07, [jx, F + 0.665, jz]);
+    b.cyl(k.chrome, 0.011, 0.011, 0.06, [jx, F + 0.72, jz]);
+    b.add(k.plastic, new CapsuleGeometry(0.03, 0.075, 4, 12), xf([jx + s * 0.005, F + 0.79, jz - 0.005], [-0.12, 0, -s * 0.12]));
+    b.cyl(s < 0 ? k.amber : k.red, 0.009, 0.009, 0.012, [jx - s * 0.012, F + 0.84, jz - 0.015], [-0.4, 0, 0]);
+    b.cyl(k.black, 0.007, 0.007, 0.01, [jx + s * 0.012, F + 0.842, jz - 0.012], [-0.4, 0, 0]);
+    b.box(k.black, [0.012, 0.03, 0.03], [jx + s * 0.028, F + 0.8, jz - 0.012]);
+  }
+  // Right console: switch panel (a few lit), throttle dial.
+  b.box(k.plastic, [0.15, 0.012, 0.17], [0.37, F + 0.636, 0.17], [-0.12, 0, 0]);
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      const lit = (r * 3 + c) % 4 === 1;
+      b.box(lit ? k.amber : k.black, [0.026, 0.012, 0.026], [0.33 + c * 0.04, F + 0.648 + r * 0.005, 0.12 + r * 0.045], [-0.12, 0, 0]);
+    }
+  }
+  b.cyl(k.black, 0.028, 0.028, 0.025, [0.42, F + 0.66, 0.29]);
+  b.cyl(k.chrome, 0.031, 0.031, 0.006, [0.42, F + 0.648, 0.29]);
+  // Ripper lever outboard of the right console.
+  b.rod(k.darkSteel, [0.56, F + 0.3, 0.32], [0.56, F + 0.64, 0.24], 0.012, 8);
+  b.add(k.black, new SphereGeometry(0.032, 12, 8), xf([0.56, F + 0.66, 0.235]));
+  b.box(k.plastic, [0.12, 0.3, 0.16], [0.58, F + 0.15, 0.32], [0, 0, 0], 0.02);
+
+  // Pedals: brake (left), decelerator (right), on arms from the front.
+  for (const [x, w] of [
+    [-0.15, 0.14],
+    [0.17, 0.12],
+  ]) {
+    b.box(k.tread, [w, 0.2, 0.025], [x, F + 0.17, -0.55], [-0.85, 0, 0], 0.008);
+    b.rod(k.darkSteel, [x, F + 0.1, -0.6], [x, F + 0.32, -0.78], 0.012, 6);
+  }
+
+  // Dash under the windscreen with vents and the instrument cluster hood.
+  b.box(k.plastic, [1.46, 0.5, 0.24], [0, F + 0.31, zf(F + 0.31) + 0.16], [0.075, 0, 0], 0.03);
+  b.box(k.plastic, [0.52, 0.2, 0.12], [0, F + 0.56, -0.76], [-0.6, 0, 0], 0.02);
+  for (const s of [-1, 1]) {
+    b.box(k.grille, [0.16, 0.06, 0.012], [s * 0.52, F + 0.5, zf(F + 0.5) + 0.29], [-0.3, 0, 0]);
+  }
+  // A hard hat left on the dash, and a logbook.
+  b.add(k.white, new SphereGeometry(0.15, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), xf([-0.5, F + 0.575, -0.82], [0, 0.6, 0], [1, 0.85, 1.12]));
+  b.cyl(k.white, 0.19, 0.19, 0.012, [-0.5, F + 0.575, -0.82], [0, 0, 0], 20);
+  b.box(k.red, [0.17, 0.025, 0.24], [0.4, F + 0.575, -0.84], [0, 0.4, 0]);
+
+  // Headliner, overhead console, dome light, speakers, vents, mirror, sunshade.
+  b.box(k.plasticLight, [1.6, 0.05, 1.76], [0, ROOF - 0.045, -0.02]);
+  b.box(k.plastic, [0.9, 0.09, 0.24], [0, ROOF - 0.11, zf(ROOF) + 0.26]);
+  b.box(k.darkGlass, [0.22, 0.04, 0.005], [-0.2, ROOF - 0.11, zf(ROOF) + 0.38]);
+  for (let i = 0; i < 4; i++) b.box(k.black, [0.03, 0.02, 0.01], [0.08 + i * 0.06, ROOF - 0.11, zf(ROOF) + 0.38]);
+  b.box(k.lens, [0.18, 0.02, 0.09], [0, ROOF - 0.075, 0.25]);
+  for (const s of [-1, 1]) {
+    b.cyl(k.grille, 0.07, 0.07, 0.02, [s * 0.56, ROOF - 0.075, 0.66]);
+    b.box(k.grille, [0.13, 0.016, 0.05], [s * 0.36, ROOF - 0.075, -0.28]);
+  }
+  b.rod(k.black, [0, ROOF - 0.07, zf(ROOF) + 0.12], [0, ROOF - 0.13, zf(ROOF) + 0.14], 0.008, 6);
+  b.box(k.black, [0.24, 0.075, 0.025], [0, ROOF - 0.165, zf(ROOF) + 0.15], [0.2, 0, 0], 0.01);
+  b.add(k.mirror, new PlaneGeometry(0.22, 0.06), xf([0, ROOF - 0.165, zf(ROOF) + 0.165], [0.2, 0, 0]), true);
+  b.cyl(k.plasticLight, 0.025, 0.025, 1.3, [0, ROOF - 0.1, zf(ROOF - 0.1) + 0.09], [0, 0, Math.PI / 2]);
+
+  // Door side (left): panel, handle, grab bar. Right: breaker panel. Rear: trim.
+  b.box(k.plastic, [0.03, 0.3, 1.08], [-0.8, F + 0.16, -0.32]);
+  b.box(k.chrome, [0.025, 0.035, 0.17], [-0.79, F + 0.84, 0.24], [0, 0, 0], 0.01);
+  b.rod(k.black, [-0.74, F + 0.72, zf(F + 0.72) + 0.13], [-0.74, F + 1.36, zf(F + 1.36) + 0.13], 0.016, 8);
+  b.box(k.plastic, [0.03, 0.26, 0.42], [0.8, F + 0.46, 0.5]);
+  for (let i = 0; i < 6; i++) b.box(k.black, [0.012, 0.03, 0.04], [0.785, F + 0.5, 0.35 + i * 0.06]);
+  b.box(k.plastic, [1.58, 0.5, 0.03], [0, F + 0.25, CZR - 0.04]);
+  // Fire extinguisher (rear right), lunch cooler and flask (rear left).
+  b.cyl(k.red, 0.07, 0.07, 0.42, [0.64, F + 0.23, 0.78]);
+  b.add(k.red, new SphereGeometry(0.07, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), xf([0.64, F + 0.44, 0.78]));
+  b.cyl(k.chrome, 0.025, 0.025, 0.08, [0.64, F + 0.52, 0.78]);
+  b.box(k.black, [0.12, 0.015, 0.03], [0.67, F + 0.56, 0.78], [0, 0, -0.2]);
+  b.rod(k.hose, [0.6, F + 0.53, 0.78], [0.58, F + 0.3, 0.72], 0.01, 6);
+  b.box(k.darkSteel, [0.18, 0.03, 0.04], [0.64, F + 0.3, 0.85]);
+  b.box(k.red, [0.34, 0.21, 0.23], [-0.56, F + 0.115, 0.62], [0, 0.3, 0], 0.02);
+  b.box(k.white, [0.35, 0.045, 0.24], [-0.56, F + 0.24, 0.62], [0, 0.3, 0], 0.015);
+  b.cyl(k.steel, 0.045, 0.045, 0.3, [-0.68, F + 0.17, 0.32]);
+  b.cyl(k.black, 0.048, 0.048, 0.06, [-0.68, F + 0.35, 0.32]);
+}
+
+/** Main frame, fenders, platform, fuel tank, rails and steps. */
+function body(b: Builder, k: Kit): void {
+  b.box(k.darkSteel, [1.84, 0.9, 4.3], [0, 0.85, -0.4]);
+  b.box(k.yellow, [1.8, 0.7, 2.02], [0, 1.64, -0.02]);
+  b.box(k.yellow, [1.84, 0.84, 0.98], [0, 1.72, 1.46], [0, 0, 0], 0.06);
+  b.cyl(k.black, 0.08, 0.08, 0.06, [0.55, 2.16, 1.5]);
+  b.box(k.darkSteel, [1.3, 0.8, 0.4], [0, 0.95, 2.05]);
+  for (const s of [-1, 1]) {
+    // Fender / walkway over the track.
+    b.box(k.tread, [0.78, 0.05, 4.2], [s * 1.31, 1.33, -0.16]);
+    b.box(k.yellow, [0.78, 0.05, 0.62], [s * 1.31, 1.16, -2.52], [-0.5, 0, 0]);
+    b.box(k.yellow, [0.05, 0.14, 4.2], [s * 1.7, 1.29, -0.16]);
+    // Handrail along the rear half.
+    for (const z of [-0.2, 0.85, 1.85]) b.rod(k.yellow, [s * 1.62, 1.35, z], [s * 1.62, 2.25, z], 0.022, 8);
+    b.rod(k.yellow, [s * 1.62, 2.25, -0.2], [s * 1.62, 2.25, 1.85], 0.022, 8);
+    b.rod(k.yellow, [s * 1.62, 1.8, -0.2], [s * 1.62, 1.8, 1.85], 0.018, 8);
+    // Rear lights.
+    b.box(k.black, [0.16, 0.12, 0.08], [s * 0.6, 1.9, 1.98]);
+    b.box(k.lens, [0.13, 0.09, 0.01], [s * 0.6, 1.9, 2.025]);
+  }
+  // Steps up the left side, behind the track.
+  b.box(k.tread, [0.32, 0.03, 0.26], [-1.8, 0.55, 1.75]);
+  b.box(k.tread, [0.32, 0.03, 0.26], [-1.8, 0.95, 1.75]);
+  b.rod(k.black, [-1.95, 0.4, 1.75], [-1.95, 1.33, 1.75], 0.025, 6);
+}
+
+/** Engine hood with louvres, radiator guard, stack, precleaner and lift cylinders. */
+function hood(b: Builder, k: Kit): void {
+  const top = hoodTop;
+  b.add(
+    k.yellow,
+    prismX(
+      [
+        [-0.95, 1.3],
+        [-0.95, 2.6],
+        [-3.95, 2.38],
+        [-4.12, 2.2],
+        [-4.12, 1.3],
+      ],
+      -0.78,
+      0.78,
+      0.035,
+    ),
+  );
+  for (const s of [-1, 1]) {
+    b.box(k.grille, [0.012, 0.55, 2.1], [s * 0.787, 1.95, -2.65]);
+    b.box(k.yellow, [0.03, 0.06, 2.2], [s * 0.79, 2.26, -2.65]);
+    b.box(k.yellow, [0.03, 0.06, 2.2], [s * 0.79, 1.64, -2.65]);
+  }
+  // Hood seams and lifting eyes.
+  b.box(k.black, [1.5, 0.006, 0.012], [0, top(-2.0) + 0.006, -2.0], [Math.atan2(0.22, 3.0), 0, 0]);
+  for (const z of [-1.6, -3.6]) b.add(k.darkSteel, new CylinderGeometry(0.05, 0.05, 0.02, 12, 1, true), xf([0.55, top(z) + 0.04, z], [0, 0, Math.PI / 2]));
+  // Radiator guard and front frame.
+  b.box(k.grille, [1.42, 0.82, 0.05], [0, 1.78, -4.15]);
+  b.box(k.yellow, [1.56, 0.08, 0.08], [0, 2.21, -4.15]);
+  b.box(k.darkSteel, [1.6, 0.55, 0.45], [0, 0.98, -4.2]);
+  for (const s of [-1, 1]) {
+    b.box(k.black, [0.16, 0.12, 0.1], [s * 0.6, 2.32, -4.05], [0, 0, 0], 0.01);
+    b.box(k.lens, [0.13, 0.09, 0.01], [s * 0.6, 2.32, -4.11]);
+  }
+  // Exhaust: muffler on the hood, stack (the rain cap is animated separately).
+  b.box(k.darkSteel, [0.3, 0.12, 0.55], [STACK_X, top(STACK_Z) + 0.06, STACK_Z], [0, 0, 0], 0.03);
+  b.cyl(k.black, 0.085, 0.085, 1.3, [STACK_X, top(STACK_Z) + 0.65, STACK_Z], [0, 0, 0], 16, true);
+  b.cyl(k.rust, 0.088, 0.088, 0.22, [STACK_X, STACK_TOP - 0.11, STACK_Z], [0, 0, 0], 16, true);
+  b.cyl(k.darkSteel, 0.1, 0.1, 0.06, [STACK_X, STACK_TOP - 0.3, STACK_Z], [0, 0, 0], 16, true);
+  // Precleaner: pipe, bowl, cap.
+  b.cyl(k.black, 0.075, 0.075, 0.5, [PRE_X, top(PRE_Z) + 0.25, PRE_Z]);
+  b.cyl(k.black, 0.165, 0.14, 0.22, [PRE_X, top(PRE_Z) + 0.6, PRE_Z], [0, 0, 0], 20);
+  b.cyl(k.black, 0.18, 0.18, 0.04, [PRE_X, top(PRE_Z) + 0.73, PRE_Z], [0, 0, 0], 20);
+  b.add(k.black, new SphereGeometry(0.165, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), xf([PRE_X, top(PRE_Z) + 0.75, PRE_Z], [0, 0, 0], [1, 0.4, 1]));
+  // Lift cylinders: barrel (yellow) from the hood sides, rod (chrome) down to the blade.
+  for (const s of [-1, 1]) {
+    const a: V3 = [s * 0.9, 2.12, -3.42];
+    const c: V3 = [s * 0.95, 1.45, -4.6];
+    const m: V3 = [a[0] + (c[0] - a[0]) * 0.58, a[1] + (c[1] - a[1]) * 0.58, a[2] + (c[2] - a[2]) * 0.58];
+    b.rod(k.yellow, a, m, 0.105, 14);
+    b.rod(k.chrome, m, c, 0.055, 12);
+    b.box(k.darkSteel, [0.16, 0.24, 0.24], [s * 0.86, 2.12, -3.42]);
+    b.rod(k.hose, [s * 0.82, 2.25, -3.2], [s * 0.95, 2.18, -3.75], 0.022, 6);
+    b.rod(k.hose, [s * 0.95, 2.18, -3.75], [m[0] + s * 0.06, m[1] + 0.1, m[2]], 0.022, 6);
+  }
+}
+
+/** The blade: curved moldboard (worn bare in front), end bits, cutting edge, push arms, tilt cylinder. */
+function blade(b: Builder, k: Kit): void {
+  const W = 2.45;
+  const front: Array<[number, number]> = [];
+  for (let i = 0; i <= 12; i++) {
+    const t = 1 - i / 12; // top to bottom, so the surface faces forward
+    front.push([-5.3 + 0.32 * Math.sin(Math.PI * t), 0.04 + 1.92 * t]);
+  }
+  // Solid moldboard: the curved face plus a box-section back.
+  b.add(k.yellow, prismX([...front, [-4.98, 0.25], [-4.72, 0.42], [-4.72, 1.82], [-4.95, 1.98]], -W, W));
+  // Worn, bare face just in front of the paint.
+  const worn = front.map(([z, y]) => [z - 0.006, y] as [number, number]);
+  b.add(k.bladeSteel, sweepX(worn, -W + 0.02, W - 0.02, 1));
+  b.box(k.wornSteel, [2 * W, 0.2, 0.07], [0, 0.12, -5.3]);
+  b.box(k.yellow, [2 * W + 0.1, 0.07, 0.3], [0, 2.0, -5.22], [0.25, 0, 0]);
+  for (const s of [-1, 1]) {
+    b.box(k.yellow, [0.06, 1.98, 0.62], [s * (W + 0.03), 1.0, -5.05], [0, 0, 0], 0.01);
+    b.box(k.wornSteel, [0.09, 0.36, 0.5], [s * (W + 0.02), 0.2, -5.15]);
+    // Push arm to the trunnion behind, outside the track.
+    b.beam(k.yellow, [s * 1.86, 0.5, -4.72], [s * 1.86, 0.6, -0.55], 0.22, 0.32, 0.02);
+    b.beam(k.yellow, [s * 1.86, 0.62, -4.0], [s * 1.25, 1.15, -4.72], 0.12, 0.14);
+    b.cyl(k.darkSteel, 0.16, 0.16, 0.3, [s * 1.86, 0.6, -0.55], [0, 0, Math.PI / 2]);
+  }
+  for (const x of [-1.8, -0.95, 0.95, 1.8]) b.box(k.yellow, [0.05, 1.5, 0.3], [x, 1.07, -4.6]);
+  b.box(k.yellow, [2 * W - 0.4, 0.24, 0.3], [0, 1.52, -4.6]);
+  b.box(k.yellow, [2 * W - 0.4, 0.2, 0.3], [0, 0.55, -4.62]);
+  for (const s of [-1, 1]) b.box(k.darkSteel, [0.2, 0.3, 0.25], [s * 0.95, 1.45, -4.55]);
+  // Tilt cylinder on the right.
+  b.rod(k.yellow, [1.8, 0.82, -3.3], [1.76, 1.22, -3.9], 0.08, 12);
+  b.rod(k.chrome, [1.76, 1.22, -3.9], [1.72, 1.72, -4.58], 0.045, 10);
+}
+
+/** Single-shank ripper at the back, raised. */
+function ripper(b: Builder, k: Kit): void {
+  b.box(k.darkSteel, [1.4, 0.65, 0.3], [0, 1.1, 2.3]);
+  for (const s of [-1, 1]) {
+    b.beam(k.yellow, [s * 0.5, 0.78, 2.35], [s * 0.5, 0.72, 3.0], 0.1, 0.18);
+    b.beam(k.yellow, [s * 0.5, 1.32, 2.35], [s * 0.5, 1.38, 3.0], 0.1, 0.18);
+    b.rod(k.yellow, [s * 0.36, 1.55, 2.3], [s * 0.36, 1.32, 2.72], 0.07, 10);
+    b.rod(k.chrome, [s * 0.36, 1.32, 2.72], [s * 0.36, 1.18, 2.98], 0.04, 8);
+  }
+  b.box(k.yellow, [1.3, 0.8, 0.32], [0, 1.05, 3.1], [0, 0, 0], 0.03);
+  b.box(k.yellow, [0.14, 1.4, 0.34], [0, 1.0, 3.2], [-0.15, 0, 0], 0.02);
+  b.box(k.wornSteel, [0.12, 0.3, 0.16], [0, 0.3, 3.1], [-0.55, 0, 0], 0.01);
+}
+
+/** Tracks: idler, sprocket, rollers, and a loop of shoes (instanced). */
+function tracks(k: Kit): Object3D[] {
+  const out: Object3D[] = [];
+  const idler = { z: -2.05, y: 0.58, r: 0.545 };
+  const sprocket = { z: 1.62, y: 0.62, r: 0.585 };
+  const shoeT = 0.06;
+  // Loop through the shoes' centre line.
+  const path: Array<{ z: number; y: number; a: number }> = [];
+  const push = (z: number, y: number, a: number) => path.push({ z, y, a });
+  const loop: Array<[number, number]> = [];
+  // Bottom run (front to back), round the sprocket, top run (back to front), round the idler.
+  const ri = idler.r + shoeT / 2;
+  const rs = sprocket.r + shoeT / 2;
+  for (let i = 0; i <= 40; i++) loop.push([idler.z + ((sprocket.z - idler.z) * i) / 40, idler.y - ri + ((sprocket.y - rs - (idler.y - ri)) * i) / 40]);
+  for (let i = 1; i < 40; i++) {
+    const a = -Math.PI / 2 + (Math.PI * i) / 40;
+    loop.push([sprocket.z + Math.cos(a) * rs, sprocket.y + Math.sin(a) * rs]);
+  }
+  for (let i = 0; i <= 40; i++) loop.push([sprocket.z + ((idler.z - sprocket.z) * i) / 40, sprocket.y + rs + ((idler.y + ri - (sprocket.y + rs)) * i) / 40]);
+  for (let i = 1; i < 40; i++) {
+    const a = Math.PI / 2 + (Math.PI * i) / 40;
+    loop.push([idler.z + Math.cos(a) * ri, idler.y + Math.sin(a) * ri]);
+  }
+  // Resample evenly by arc length.
+  const seg: number[] = [0];
+  for (let i = 1; i <= loop.length; i++) {
+    const p = loop[i % loop.length];
+    const q = loop[i - 1];
+    seg.push(seg[i - 1] + Math.hypot(p[0] - q[0], p[1] - q[1]));
+  }
+  const total = seg[seg.length - 1];
+  const pitch = 0.26;
+  const count = Math.round(total / pitch);
+  for (let n = 0; n < count; n++) {
+    const s = (n / count) * total;
+    let i = 1;
+    while (seg[i] < s) i++;
+    const t = (s - seg[i - 1]) / (seg[i] - seg[i - 1]);
+    const p = loop[i - 1];
+    const q = loop[i % loop.length];
+    const z = p[0] + (q[0] - p[0]) * t;
+    const y = p[1] + (q[1] - p[1]) * t;
+    push(z, y, Math.atan2(q[1] - p[1], q[0] - p[0]));
+  }
+  // Shoe: plate + grouser on the outside (-y in shoe space).
+  const shoe = new Builder(1);
+  shoe.box(k.wornSteel, [0.71, shoeT, pitch - 0.012], [0, 0, 0]);
+  shoe.box(k.wornSteel, [0.71, 0.065, 0.035], [0, -shoeT / 2 - 0.03, 0.02]);
+  const shoeGeo = (shoe.build('shoe').children[0] as Mesh).geometry;
+  const link = new BoxGeometry(0.42, 0.12, pitch - 0.02);
+  const shoes = new InstancedMesh(shoeGeo, k.wornSteel, path.length * 2);
+  const links = new InstancedMesh(link, k.darkSteel, path.length * 2);
+  const m = new Matrix4();
+  const q = new Quaternion();
+  const one = new Vector3(1, 1, 1);
+  let n = 0;
+  for (const s of [-1, 1]) {
+    for (const p of path) {
+      // Shoe space: z along the track, -y outward. In the (z, y) plane the travel angle is p.a.
+      q.setFromAxisAngle(new Vector3(1, 0, 0), -p.a);
+      m.compose(new Vector3(s * 1.275, p.y, p.z), q, one);
+      shoes.setMatrixAt(n, m);
+      const inward = new Vector3(0, 0.08, 0).applyQuaternion(q);
+      m.compose(new Vector3(s * 1.275, p.y + inward.y, p.z + inward.z), q, one);
+      links.setMatrixAt(n, m);
+      n++;
+    }
+  }
+  for (const im of [shoes, links]) {
+    im.castShadow = im.receiveShadow = true;
+    im.instanceMatrix.needsUpdate = true;
+    im.computeBoundingSphere();
+    out.push(im);
+  }
+  // Running gear inside the loop.
+  const g = new Builder(1);
+  for (const s of [-1, 1]) {
+    const x = s * 1.275;
+    g.box(k.darkSteel, [0.4, 0.5, 3.3], [x, 0.52, -0.25]);
+    g.box(k.yellow, [0.44, 0.1, 3.0], [x, 0.84, -0.25]);
+    g.cyl(k.darkSteel, idler.r - 0.03, idler.r - 0.03, 0.34, [x, idler.y, idler.z], [0, 0, Math.PI / 2], 24);
+    g.cyl(k.steel, 0.18, 0.18, 0.4, [x, idler.y, idler.z], [0, 0, Math.PI / 2], 16);
+    g.add(k.darkSteel, sprocketGeo(sprocket.r - 0.02, 0.22), xf([x - 0.11, sprocket.y, sprocket.z]));
+    g.cyl(k.yellow, 0.32, 0.32, 0.3, [x - s * 0.25, sprocket.y, sprocket.z], [0, 0, Math.PI / 2], 20);
+    for (let i = 0; i < 6; i++) g.cyl(k.darkSteel, 0.13, 0.13, 0.46, [x, 0.21, -1.42 + i * 0.5], [0, 0, Math.PI / 2], 14);
+    for (const z of [-0.7, 0.55]) g.cyl(k.darkSteel, 0.1, 0.1, 0.3, [x, 1.08, z], [0, 0, Math.PI / 2], 12);
+  }
+  out.push(g.build('running-gear'));
+  return out;
+}
+
+/** A toothed sprocket wheel, axis along x. */
+function sprocketGeo(r: number, width: number): ExtrudeGeometry {
+  const teeth = 13;
+  const shape = new Shape();
+  for (let i = 0; i <= teeth * 4; i++) {
+    const a = (i / (teeth * 4)) * Math.PI * 2;
+    const rr = i % 4 === 1 || i % 4 === 2 ? r : r - 0.09;
+    const x = Math.cos(a) * rr;
+    const y = Math.sin(a) * rr;
+    if (i === 0) shape.moveTo(x, y);
+    else shape.lineTo(x, y);
+  }
+  const g = new ExtrudeGeometry(shape, { depth: width, bevelEnabled: false });
+  // Shape is in the (z, y) plane; extrude along +x.
+  g.applyMatrix4(new Matrix4().makeBasis(new Vector3(0, 0, -1), new Vector3(0, 1, 0), new Vector3(1, 0, 0)));
+  return g;
+}
+
+/** The operator monitor: live gauges drawn into a canvas, glowing. */
+class CabDisplay {
+  readonly material: MeshStandardMaterial;
+  private readonly canvas = document.createElement('canvas');
+  private readonly g: CanvasRenderingContext2D;
+  private readonly tex: CanvasTexture;
+  private rpm = 760;
+
+  constructor() {
+    this.canvas.width = 600;
+    this.canvas.height = 396;
+    this.g = this.canvas.getContext('2d')!;
+    this.tex = new CanvasTexture(this.canvas);
+    this.tex.colorSpace = SRGBColorSpace;
+    this.material = new MeshStandardMaterial({ color: '#000000', emissive: '#ffffff', emissiveMap: this.tex, emissiveIntensity: 1.1, roughness: 0.25, metalness: 0, side: DoubleSide });
+    this.draw(0);
+  }
+
+  draw(t: number): void {
+    const g = this.g;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    this.rpm += (752 + Math.sin(t * 0.7) * 6 + (Math.random() - 0.5) * 14 - this.rpm) * 0.4;
+    const bg = g.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#0d1a24');
+    bg.addColorStop(1, '#05090d');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, W, H);
+    const font = (px: number, w = 600) => `${w} ${px}px system-ui, sans-serif`;
+    // Header.
+    g.fillStyle = '#16303f';
+    g.fillRect(0, 0, W, 44);
+    g.fillStyle = '#ffffff';
+    g.font = font(24);
+    g.textBaseline = 'middle';
+    g.fillText('DZ-07', 14, 23);
+    g.fillStyle = '#7fd4ff';
+    g.fillText('AUTO', 120, 23);
+    const now = new Date();
+    g.fillStyle = '#ffffff';
+    g.textAlign = 'right';
+    g.fillText(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }), W - 14, 23);
+    g.textAlign = 'left';
+    // RPM arc.
+    const cx = 150;
+    const cy = 215;
+    const R = 110;
+    const a0 = Math.PI * 0.75;
+    const a1 = Math.PI * 2.25;
+    g.lineWidth = 16;
+    g.strokeStyle = '#1e3644';
+    g.beginPath();
+    g.arc(cx, cy, R, a0, a1);
+    g.stroke();
+    g.strokeStyle = '#ff5040';
+    g.beginPath();
+    g.arc(cx, cy, R, a0 + (a1 - a0) * 0.86, a1);
+    g.stroke();
+    const frac = this.rpm / 2400;
+    g.strokeStyle = '#ffb21a';
+    g.beginPath();
+    g.arc(cx, cy, R, a0, a0 + (a1 - a0) * frac);
+    g.stroke();
+    g.fillStyle = '#ffffff';
+    g.font = font(52, 700);
+    g.textAlign = 'center';
+    g.fillText(String(Math.round(this.rpm / 5) * 5), cx, cy - 6);
+    g.font = font(20);
+    g.fillStyle = '#9fb7c4';
+    g.fillText('rpm', cx, cy + 34);
+    // Gear.
+    g.fillStyle = '#ffffff';
+    g.font = font(64, 800);
+    g.fillText('1F', cx, cy + 112);
+    g.textAlign = 'left';
+    // Bars: fuel, coolant, hydraulic oil, DEF.
+    const bars: Array<[string, number, string, string]> = [
+      ['FUEL', 0.68, '#3ddc84', '68%'],
+      ['COOLANT', 0.52, '#7fd4ff', '88°C'],
+      ['HYD OIL', 0.41, '#7fd4ff', '61°C'],
+      ['DEF', 0.74, '#3ddc84', '74%'],
+    ];
+    bars.forEach(([label, v, col, val], i) => {
+      const y = 78 + i * 62;
+      g.fillStyle = '#9fb7c4';
+      g.font = font(18);
+      g.fillText(label, 310, y);
+      g.textAlign = 'right';
+      g.fillStyle = '#ffffff';
+      g.fillText(val, W - 18, y);
+      g.textAlign = 'left';
+      g.fillStyle = '#1e3644';
+      g.fillRect(310, y + 14, W - 328, 14);
+      g.fillStyle = col;
+      g.fillRect(310, y + 14, (W - 328) * v, 14);
+    });
+    // Blade pitch / tilt readout.
+    g.fillStyle = '#16303f';
+    g.fillRect(0, H - 48, W, 48);
+    g.fillStyle = '#ffffff';
+    g.font = font(20);
+    g.fillText(`BLADE  pitch ${(-1.5 + Math.sin(t * 0.05) * 0.1).toFixed(1)}°   tilt 0.0°`, 14, H - 24);
+    g.textAlign = 'right';
+    g.fillStyle = '#3ddc84';
+    g.fillText('● ENG OK', W - 14, H - 24);
+    g.textAlign = 'left';
+    this.tex.needsUpdate = true;
+  }
+}
+
+function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void): CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  draw(c.getContext('2d')!);
+  const t = new CanvasTexture(c);
+  t.colorSpace = SRGBColorSpace;
+  return t;
+}
+
+/** Warning lamps and two small dials on the dash. */
+function clusterTexture(): CanvasTexture {
+  return canvasTex(512, 176, (g) => {
+    g.fillStyle = '#0b0d0f';
+    g.fillRect(0, 0, 512, 176);
+    const lamps = ['#3ddc84', '#3a2a10', '#ff9a1a', '#2a1010', '#2a1010', '#3ddc84', '#3a2a10', '#10202a'];
+    lamps.forEach((c, i) => {
+      g.fillStyle = c;
+      g.beginPath();
+      g.arc(40 + i * 62, 140, 14, 0, Math.PI * 2);
+      g.fill();
+    });
+    for (const [cx, v] of [
+      [128, 0.62],
+      [384, 0.48],
+    ]) {
+      g.strokeStyle = '#4a5560';
+      g.lineWidth = 6;
+      g.beginPath();
+      g.arc(cx, 70, 52, Math.PI * 0.8, Math.PI * 2.2);
+      g.stroke();
+      const a = Math.PI * 0.8 + Math.PI * 1.4 * v;
+      g.strokeStyle = '#ff7a1a';
+      g.lineWidth = 5;
+      g.beginPath();
+      g.moveTo(cx, 70);
+      g.lineTo(cx + Math.cos(a) * 46, 70 + Math.sin(a) * 46);
+      g.stroke();
+    }
+  });
+}
+
+function stickerTexture(): CanvasTexture {
+  return canvasTex(128, 200, (g) => {
+    g.fillStyle = '#f2c200';
+    g.fillRect(0, 0, 128, 200);
+    g.fillStyle = '#111';
+    g.fillRect(6, 6, 116, 50);
+    g.fillStyle = '#f2c200';
+    g.font = '800 26px system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('WARNING', 64, 40);
+    g.fillStyle = '#111';
+    g.font = '700 19px system-ui, sans-serif';
+    ['FASTEN', 'SEAT', 'BELT', 'BEFORE', 'OPERATING'].forEach((w, i) => g.fillText(w, 64, 84 + i * 24));
+  });
+}
+
+function numberTexture(text: string): CanvasTexture {
+  return canvasTex(256, 148, (g) => {
+    g.fillStyle = '#111111';
+    g.font = '900 130px system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, 128, 80);
+  });
+}
