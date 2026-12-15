@@ -28,7 +28,7 @@ Click any screen to put the real mouse on that display and use its apps directly
 │   │   └── src/
 │   │       ├── pose/       HeadTracker (smoothing, recenter, stats), MockHead
 │   │       ├── scene/      Panorama, Ambient (clouds, birds, motes), Grid, Passthrough
-│   │       │   └── mine/   Dozer Cab: open-pit mine, dozer, trucks, excavator (all procedural)
+│   │       │   └── mine/   Dozer Cab: open-pit mine, drivable dozer, deformable ground, trucks, excavator (all procedural)
 │   │       ├── screens/    ScreenSource (test pattern / display capture), VirtualScreen, ScreenManager
 │   │       ├── models/     3D model viewer: ModelGallery, ModelObject, Exploder (exploded view), loadModel, demoModel
 │   │       ├── interaction/ mouse + keyboard + hand pointer (HandTracker, OneEuro)
@@ -222,6 +222,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **T** | Cinema on/off (selected screen, or the one you look at) |
 | **V** | See-through: camera → outlines only → off |
 | **B** | Dozer Cab: sit in a dozer at an open-pit mine · **B** again: back to the panorama |
+| **Enter** (in the Dozer Cab) | drive the dozer: **W/S** go · **A/D** steer · **↑↓** blade · **←→** tilt · **Q/E** gear · **⌫** back to the start · **N** sound · **Esc** park (or a gamepad) |
 | **O** / **⇧O** | 3D model: open a file / show the built-in demo model |
 | **X** | 3D model: explode ↔ assemble |
 | drag the model (or its name pill) | move it around you, like a screen · pinch + push / pull with Hands: farther / nearer |
@@ -260,14 +261,37 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 
 ### Dozer Cab (open-pit mine)
 
-**B**, or the **Scene** tile, puts you in the operator's seat of a crawler dozer parked on a working bench of an open-pit mine on a clear morning. Turn your head to look round the cab and out over the pit. The screens and the control center float in front as usual. It's for looking, not driving.
+**B**, or the **Scene** tile, puts you in the operator's seat of a crawler dozer on a working bench of an open-pit mine on a clear morning. Turn your head to look round the cab and out over the pit. The screens and the control center float in front as usual. Press **Enter** (or move a gamepad stick) to take the controls and drive it anywhere in the pit.
 
 - **The cab:** corner posts, glass with a film of dust (and a clean arc where the wiper reaches), mirrors, a suspension seat, joysticks on the armrest consoles, pedals, a dash cluster, and a live monitor (engine RPM, gear, fuel / coolant / hydraulic oil / DEF, blade pitch and tilt). Also a hard hat, logbook, extinguisher and flask. The engine idles: the cab shivers very slightly, the exhaust rain cap chatters and a thin haze leaves the stack.
 - **Outside:** the engine hood with the exhaust stack and precleaner, the blade with spoil against it, the tracks and the ripper. Beyond, the pit: 15 m benches with safety berms, rock strata, two haul ramps, a waste dump, a processing plant and power line on the far rim, and mountains in the haze.
 - **What moves:** six haul trucks come down a ramp to a loading point ahead on the left and wait under the excavator for three passes. Then they climb back out over the rim, slower uphill and when loaded, throwing up dust. A light tower, a pickup and a blasthole drill stand nearby.
+
+**Driving.** The look-around still works while you drive: the camera rides with the cab, so you can turn your head to watch the blade or check behind.
+
+| Keyboard | Gamepad (standard layout, e.g. a Bluetooth Xbox or PlayStation pad) | |
+|---|---|---|
+| **Enter** | **Start**, or just move a stick | take the controls (the monitor shows **KEYS** or **PAD**) |
+| **W** / **S** | left stick up / down | forward / reverse (hold; let go to stop) |
+| **A** / **D** | left stick left / right | steer: one track slows and the other speeds up; at a standstill the dozer turns on the spot |
+| **↑** / **↓** | right stick pull back / push forward | raise / lower the blade (−0.45 m into the ground to +1.3 m) |
+| **←** / **→** | right stick left / right | tilt the blade (one corner lower to cut a slope or a ditch) |
+| **Q** / **E** | **LB** / **RB** | gear down / up: 1st to 3rd, about 3.6 / 6.5 / 11.5 km/h forward, a bit more in reverse |
+| **⌫** | **Back** | start over: the dozer goes back to where it started (the soil you moved stays moved) |
+| **N** | **Y** | engine sound on / off |
+| **Esc** or **Enter** | **Start** | park: the keys go back to their usual jobs |
+
+While you drive, W A S D, Q E N, the arrow keys, ⌫ and Esc steer the dozer instead of doing their VOW job (moving screens, the aspect toggle, debug); everything else, **B**, **C** and **T** included, works as usual. Taking the panorama back with **B** parks the dozer.
+
+- **The machine answers.** The joysticks in the cab move with your input; the blade rises, lowers and tilts on its push arms with the lift cylinders sliding; the tracks roll, with the sprockets turning; the rpm, gear, speed, blade height and tilt and a **BLADE LOAD** bar are on the monitor. The engine note climbs with the throttle and drops under load; the exhaust darkens and puffs harder when you push.
+- **The ground answers.** The dozer sits on its tracks: it pitches and rolls over bumps, windrows, berms and its own spoil, follows the haul ramps down and up every bench, and leaves track prints behind it and dust in the air.
+- **Pushing soil.** Lower the blade a little and drive: the edge cuts the ground, the soil heaps up against the moldboard, spills off the ends into windrows, falls back over the top when the pile is too high, and stays where you leave it. Back up and the pile is still there; drive into it again to push it further, or over a bench edge. Loose soil slumps to its angle of repose (about 34°). The amount of soil is kept exactly. A full blade slows the dozer; an overload stalls it with the tracks slipping. Cut too deep into hard ground and the blade stops it the same way: raise it a little. Small rocks in front of the blade get pushed and roll; marker stakes get knocked flat.
+- **What stops you.** Big boulders, the trucks, the excavator, the pickup, the light towers, the drill and the power poles: you bump into them and stop. Too steep a slope (more than about 32° nose up or down, 30° sideways) and the dozer won't climb it. At the edge of a bench it stops with the tracks at the brink, as an operator would, and from there only lets you back away (the blade can still reach over the edge). The boundary is a little beyond the pit's rim.
+- **The trucks give way.** A truck with the dozer in its lane stops short and waits; one in the other lane passes. The excavator holds its swing while the dozer works within 16 m of it.
 - **Everything is generated in code** (terrain, models, textures, sky): no downloads and no licences. The mine is built the first time you open it (a few seconds; a toast says so) and kept until the app quits. Its code is in `renderer/src/scene/mine/` and loads only when you open it.
 - **How it's drawn.** The mine is a separate pass with its own clip planes (0.1 m to 12 km), ACES tone mapping, sun shadows and haze. Then the depth buffer is cleared and the workspace is drawn on top, so a cab pillar never hides a screen. Sun shadows are rendered once per frame, not once per eye. Cinema dims the mine like the panorama, and see-through replaces it. The grid and the floating scenery are hidden while you're in the cab; their own settings are kept.
-- **Tuning:** sun angle and exposure are `SUN_ELEVATION`, `SUN_AZIMUTH` and `EXPOSURE` in `scene/mine/MineScene.ts`. The pit layout (bench widths, ramps, the loading pad) is in `terrain.ts` and the dozer's proportions are in `dozer.ts`. In dev builds, `__vow.mine.viewFrom({ x, y, z })` moves the viewpoint out of the seat to look at the models from outside, and `viewFrom(null)` puts you back.
+- **How the ground works.** Within 48 m of the dozer the ground is a fine 0.5 m mesh (`ground.ts`) that the blade reshapes; it follows the dozer, and what you've pushed is copied into the coarse pit mesh as it moves on. The soil step runs at a steady 30 Hz, so it behaves the same at any frame rate. The driving (`vehicle.ts`) runs in steps of at most 1/60 s.
+- **Tuning:** sun angle and exposure are `SUN_ELEVATION`, `SUN_AZIMUTH` and `EXPOSURE` in `scene/mine/MineScene.ts`. The pit layout (bench widths, ramps, the loading pad) is in `terrain.ts` and the dozer's proportions are in `dozer.ts`. Speeds, turning, slope limits and blade capacity are at the top of `vehicle.ts`; how soil cuts, spills and slumps is in `ground.ts` (`REPOSE` and the push steps); stick deadzone and key ramps are in `input.ts`. In dev builds, `__vow.mine.viewFrom({ x, y, z })` moves the viewpoint out of the cab (in the dozer's frame) to look at the models from outside, and `viewFrom(null)` puts you back. `__vow.mine.drive({ throttle, steer, lift, tilt })` drives it from the console (`drive(null)` hands back), `teleport(x, z, yaw)` moves it and `state()` reports it.
 
 ### See-through
 
@@ -490,7 +514,8 @@ Behaviour observed on the real device:
 - Recenter happens in software and only affects yaw. The `R` key doesn't call `xr_device_provider_reset_origin_carina`.
 - Default FOV (29° vertical) is an **assumption** based on a ~52° diagonal FOV and a 16:10 panel. Adjust `FOV_Y` once you try it in the glasses.
 - Mono rendering only (no SBS stereo / 3D mode).
-- Dozer Cab's frame rate has not been measured on the glasses yet; it was only rendered in a software-GL browser. If it drops below 60 fps on an M-series Mac, lower `this.sun.shadow.mapSize` (4096) in `MineScene.ts` first.
+- Dozer Cab's frame rate has not been measured on the glasses yet; it was only rendered in a software-GL browser. The driving and soil add about 0.3 ms of CPU a frame there. If it drops below 60 fps on an M-series Mac, lower `this.sun.shadow.mapSize` (4096) in `MineScene.ts` first.
+- Dozer Cab driving was tested with the keyboard and a simulated gamepad, not yet with a real Bluetooth pad. Pads that don't report the standard layout (`mapping: 'standard'`) may have their sticks or buttons swapped.
 - The `.app` is for personal use on this Mac. Distributing it would mean redistributing `libglasses.dylib` + `libcarina_vio.dylib` (a licensing question for VITURE), plus proper signing and notarization.
 - Virtual displays rely on private `CGVirtualDisplay` API (see above).
 - **Verified with the glasses:** fullscreen on the glasses with live virtual displays, the main-display switch (switched once, restored at quit), the 3D mode switch via `set_display_mode` (0x44 → 0x42 → back), and the bandwidth fallback.

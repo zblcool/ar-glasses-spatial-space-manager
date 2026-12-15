@@ -10,86 +10,264 @@ import {
   LineBasicMaterial,
   LineSegments,
   Matrix4,
-  Mesh,
   MeshStandardMaterial,
+  Object3D,
   PlaneGeometry,
   Quaternion,
   Vector3,
   type Texture,
 } from 'three';
 import { Builder, xf } from './build';
+import type { Blade, Ground } from './ground';
 import type { Kit } from './materials';
 import { rng, Simplex } from './noise';
 import { DOZER_CREST, PAD, RHO_D, type Terrain } from './terrain';
-import { trackMarkTexture } from './textures';
-import { lumpyMound } from './traffic';
+import { overlaps, type Obstacle } from './vehicle';
 import { drillRig, lightTower, pickup } from './vehicles';
 
-/** Everything that stands still: spoil in front of the blade, rocks, parked gear, the plant on the far rim. */
-export function buildProps(t: Terrain, k: Kit, gravel: Texture, rock: Texture): Group {
-  const group = new Group();
-  group.name = 'props';
-  // Loose spoil: same hue as the bench, a shade darker (fresh, not sun-bleached).
-  const dirt = new MeshStandardMaterial({ color: '#b08860', map: gravel, roughness: 1, envMapIntensity: 0.6 });
+interface Rock {
+  x: number;
+  z: number;
+  y: number;
+  /** Size class (the scale it was made at) and its scale per axis. */
+  s: number;
+  scale: Vector3;
+  q: Quaternion;
+  /** Footprint radius. */
+  r: number;
+  mesh: InstancedMesh;
+  i: number;
+  /** Too big to push: an obstacle. */
+  fixed: boolean;
+}
 
-  // Spoil the blade has been pushing: a heap against it, and windrows off its corners.
-  const heap = new Mesh(boxUV(lumpyMound(2.75, 1.3, 1.55, 3), 2.5), dirt);
-  heap.position.set(0, -0.08, -6.6);
-  heap.castShadow = heap.receiveShadow = true;
-  group.add(heap);
-  for (const s of [-1, 1]) {
-    const w = new Mesh(boxUV(lumpyMound(0.7, 0.45, 1.6, 4 + s), 2.5), dirt);
-    w.position.set(s * 2.75, -0.05, -6.0);
-    w.rotation.y = s * 0.25;
-    w.castShadow = w.receiveShadow = true;
-    group.add(w);
+interface Stake {
+  pivot: Object3D;
+  x: number;
+  z: number;
+  /** 0 standing .. 1 flat. */
+  fall: number;
+  falling: boolean;
+  axis: Vector3;
+}
+
+/**
+ * Everything else on the ground: spoil the blade was pushing (as loose soil
+ * in the ground), boulders (small ones get pushed and rolled, big ones stop
+ * the dozer), survey stakes that go down when run over, parked machines,
+ * light towers and the plant on the far rim.
+ */
+export class Props {
+  readonly group = new Group();
+  /** Things the dozer cannot drive through. */
+  readonly obstacles: Obstacle[] = [];
+  private readonly rocks: Rock[] = [];
+  private near: Rock[] = [];
+  private readonly nearAt = new Vector3(Infinity, 0, Infinity);
+  private readonly stakes: Stake[] = [];
+  private readonly m = new Matrix4();
+  private readonly turn = new Quaternion();
+  private readonly axis = new Vector3();
+
+  constructor(
+    t: Terrain,
+    private readonly ground: Ground,
+    k: Kit,
+    gravel: Texture,
+    rock: Texture,
+  ) {
+    const group = this.group;
+    group.name = 'props';
+    const dirt = new MeshStandardMaterial({ color: '#b08860', map: gravel, roughness: 1, envMapIntensity: 0.6 });
+
+    // Spoil the blade has been pushing: a heap just in front of it, windrows off its corners.
+    ground.addMound(0, -6.95, 2.75, 1.55, 1.3, 0, 3, 0.08);
+    for (const s of [-1, 1]) ground.addMound(s * 3.15, -6.1, 0.7, 1.6, 0.45, s * 0.25, 4 + s, 0.05);
+
+    this.makeRocks(t, rock);
+
+    const b = new Builder(1.2);
+    const place = (x: number, z: number, yaw: number, fn: () => void) => b.at(xf([x, t.height(x, z), z], [0, yaw, 0]), fn);
+    /** A box obstacle: centre (lz along the machine), half sizes, height. */
+    const block = (x: number, z: number, yaw: number, lz: number, hx: number, hz: number, h: number, name: string) => {
+      const y = t.height(x, z);
+      this.obstacles.push({ x: x + lz * Math.sin(yaw), z: z + lz * Math.cos(yaw), hx, hz, yaw, y0: y - 0.5, y1: y + h, name });
+    };
+    // A pickup parked behind on the right, light towers about the benches.
+    {
+      const [x, z] = t.polarToXZ(RHO_D + 9, Math.PI / 2 - 0.08);
+      const yaw = Math.PI / 2 + 0.35;
+      place(x, z, yaw, () => pickup(b, k));
+      block(x, z, yaw, 0, 1.0, 2.75, 2.2, 'pickup');
+    }
+    const towers: Array<[number, number, number]> = [[-13, 7, 0.5]];
+    {
+      const [x, z] = t.polarToXZ(PAD.rho - 6, PAD.theta - 0.16);
+      towers.push([x, z, 1.2]);
+    }
+    {
+      const [x, z] = t.polarToXZ(t.faces[5].crest + 7, Math.PI * 1.5 + 0.1);
+      towers.push([x, z, Math.PI]);
+    }
+    for (const [x, z, yaw] of towers) {
+      place(x, z, yaw, () => lightTower(b, k));
+      block(x, z, yaw, -0.5, 1.35, 2.1, 10, 'light tower');
+    }
+    // Blasthole drill on the bench above, behind left: its mast shows over the edge.
+    {
+      const [x, z] = t.polarToXZ(t.faces[5].crest + 7, Math.PI / 2 + 0.12);
+      place(x, z, 0.1, () => drillRig(b, k));
+      block(x, z, 0.1, 0.2, 2.1, 3.45, 18, 'drill');
+    }
+    // Survey stakes with flagging tape near the edge.
+    const wood = new MeshStandardMaterial({ color: '#b39066', roughness: 0.9 });
+    const tape = new MeshStandardMaterial({ color: '#ff3d8b', roughness: 0.7, side: DoubleSide });
+    for (const [x, z] of [
+      [-3.6, -10.2],
+      [3.2, -10.8],
+      [7.5, -9.8],
+      [-8.2, -10.4],
+    ]) {
+      const sb = new Builder(1.2);
+      sb.box(wood, [0.045, 1.3, 0.02], [0, 0.6, 0], [0.05, x, 0.04]);
+      sb.add(tape, new PlaneGeometry(0.05, 0.35), xf([0.08, 1.15, 0], [0, x, 0.9]), true);
+      const pivot = new Object3D();
+      pivot.position.set(x, ground.height(x, z), z);
+      pivot.add(sb.build('stake'));
+      group.add(pivot);
+      this.stakes.push({ pivot, x, z, fall: 0, falling: false, axis: new Vector3(1, 0, 0) });
+    }
+    plant(b, t, k, dirt);
+    group.add(b.build('props'));
+    group.add(powerLine(t, this.obstacles));
   }
 
-  // Track marks: the way the dozer came in, backwards across the bench.
-  const marks = new MeshStandardMaterial({ map: trackMarkTexture(), transparent: true, depthWrite: false, roughness: 1, polygonOffset: true, polygonOffsetFactor: -2 });
-  marks.map!.repeat.set(1, 34 / 6);
-  for (const x of [-1.275, 1.275]) group.add(groundStrip(t, x, 2.2, 36, 0.74, marks));
+  /** Top of any rock under (x, z), or -Infinity. */
+  supportAt(x: number, z: number): number {
+    let top = -Infinity;
+    for (const r of this.near) {
+      const dx = x - r.x;
+      const dz = z - r.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= r.r * r.r) continue;
+      top = Math.max(top, r.y + r.scale.y * Math.sqrt(1 - d2 / (r.r * r.r)));
+    }
+    return top;
+  }
 
-  group.add(rocks(t, rock));
+  /** Rocks in front of the blade get shoved (and roll); stakes in the dozer's path go down. */
+  update(dt: number, v: Vector3, yaw: number, y: number, blade: Blade): void {
+    if (this.nearAt.distanceToSquared(v) > 9) {
+      this.nearAt.copy(v);
+      this.near = this.rocks.filter((r) => !r.fixed && Math.hypot(r.x - v.x, r.z - v.z) < 32);
+    }
+    const touched = new Set<InstancedMesh>();
+    const e = (u: number) => blade.yL + (blade.yR - blade.yL) * Math.max(0, Math.min(1, (u + blade.halfW) / (2 * blade.halfW)));
+    for (const r of this.near) {
+      const px = r.x - blade.cx;
+      const pz = r.z - blade.cz;
+      const u = px * blade.ux + pz * blade.uz;
+      const w = px * blade.vx + pz * blade.vz;
+      let moved = false;
+      const front = r.r * 0.85 + 0.05;
+      if (Math.abs(u) < blade.halfW + r.r * 0.5 && w > -0.6 && w < front) {
+        const edge = e(u);
+        if (r.y + r.scale.y > edge + 0.05 && r.y < edge + blade.top) {
+          const d = front - w;
+          r.x += blade.vx * d;
+          r.z += blade.vz * d;
+          // Roll forward about the blade's line.
+          this.turn.setFromAxisAngle(this.axis.set(blade.ux, 0, blade.uz), -d / Math.max(0.2, r.r));
+          r.q.premultiply(this.turn);
+          moved = true;
+        }
+      }
+      // Ride the ground as the soil changes under it.
+      const gy = this.ground.height(r.x, r.z) - r.s * 0.25;
+      if (moved || Math.abs(gy - r.y) > 0.005) {
+        r.y = gy;
+        r.mesh.setMatrixAt(r.i, this.m.compose(this.axis.set(r.x, r.y, r.z), r.q, r.scale));
+        touched.add(r.mesh);
+      }
+    }
+    for (const im of touched) {
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+    }
+    // Stakes: knocked flat by anything the dozer touches them with.
+    for (const st of this.stakes) {
+      if (!st.falling && overlaps(v.x, v.z, yaw, y, { x: st.x, z: st.z, r: 0.25, y0: -1e3, y1: 1e3 })) {
+        st.falling = true;
+        // Down the way the dozer was heading.
+        st.axis.set(-Math.cos(yaw), 0, Math.sin(yaw));
+      }
+      if (st.falling && st.fall < 1) {
+        st.fall = Math.min(1, st.fall + dt * 2.2);
+        const a = (Math.PI / 2 - 0.08) * st.fall * st.fall;
+        st.pivot.quaternion.setFromAxisAngle(st.axis, a);
+        st.pivot.position.y = this.ground.height(st.x, st.z);
+      }
+    }
+  }
 
-  const b = new Builder(1.2);
-  const place = (x: number, z: number, yaw: number, fn: () => void) => b.at(xf([x, t.height(x, z), z], [0, yaw, 0]), fn);
-  // A pickup parked behind on the right, a light tower behind on the left.
-  {
-    const [x, z] = t.polarToXZ(RHO_D + 9, Math.PI / 2 - 0.08);
-    place(x, z, Math.PI / 2 + 0.35, () => pickup(b, k));
+  /** Boulders: one instanced mesh per shape, each rock movable. */
+  private makeRocks(t: Terrain, rockTex: Texture): void {
+    const r = rng(404);
+    const mat = new MeshStandardMaterial({ vertexColors: true, map: rockTex, roughness: 0.92 });
+    const geos = [boulder(1), boulder(2)];
+    const list: Array<Omit<Rock, 'mesh' | 'i'>> = [];
+    const add = (x: number, z: number, s: number) => {
+      const y = this.ground.height(x, z);
+      const q = new Quaternion().setFromAxisAngle(new Vector3(r() - 0.5, 1, r() - 0.5).normalize(), r() * 6.28);
+      const scale = new Vector3(s * (0.8 + r() * 0.5), s * (0.55 + r() * 0.3), s * (0.8 + r() * 0.5));
+      const rad = Math.max(scale.x, scale.z) * 0.9;
+      // Keep the haul roads clear: graders would have.
+      const [rho, th] = t.toPolar(x, z);
+      if (t.sample(rho, th, x, z).road > 0.2) return;
+      list.push({ x, z, y: y - s * 0.25, s, scale, q, r: rad, fixed: rad > 1.5 });
+    };
+    // On the dozer's bench round it (not under it, not on the road).
+    for (let i = 0; i < 70; i++) {
+      const x = (r() - 0.5) * 70;
+      const z = -12 + r() * 24;
+      if (Math.abs(x) < 4 && z > -9 && z < 5) continue;
+      add(x, z, 0.2 + Math.pow(r(), 3) * 0.9);
+    }
+    // Along the berm in front and at the foot of the face behind (rockfall).
+    for (let i = 0; i < 60; i++) {
+      const th = Math.PI / 2 + (r() - 0.5) * 0.5;
+      const [x, z] = t.polarToXZ(DOZER_CREST + 1 + r() * 3, th);
+      add(x, z, 0.4 + r() * 0.9);
+    }
+    for (let i = 0; i < 70; i++) {
+      const th = Math.PI / 2 + (r() - 0.5) * 0.9;
+      const [x, z] = t.polarToXZ(t.faces[5].toe - 1 - r() * 5, th);
+      add(x, z, 0.6 + Math.pow(r(), 2) * 2.2);
+    }
+    // Big blocks across the other benches.
+    for (let i = 0; i < 90; i++) {
+      const k = Math.floor(r() * 7);
+      const th = r() * Math.PI * 2;
+      const f = t.faces[k];
+      const [x, z] = t.polarToXZ(f.crest + 4 + r() * 6, th);
+      add(x, z, 1 + r() * 2.5);
+    }
+    geos.forEach((geo, gi) => {
+      const mine = list.filter((_, i) => i % 2 === gi);
+      const im = new InstancedMesh(geo, mat, mine.length);
+      im.name = 'rocks';
+      im.castShadow = true;
+      im.receiveShadow = true;
+      mine.forEach((rk, i) => {
+        im.setMatrixAt(i, this.m.compose(new Vector3(rk.x, rk.y, rk.z), rk.q, rk.scale));
+        const rock: Rock = { ...rk, mesh: im, i };
+        this.rocks.push(rock);
+        if (rock.fixed) this.obstacles.push({ x: rk.x, z: rk.z, r: rk.r * 0.85, y0: rk.y, y1: rk.y + rk.scale.y, name: 'boulder' });
+      });
+      im.computeBoundingSphere();
+      this.group.add(im);
+    });
   }
-  place(-13, 7, 0.5, () => lightTower(b, k));
-  {
-    const [x, z] = t.polarToXZ(PAD.rho - 6, PAD.theta - 0.16);
-    place(x, z, 1.2, () => lightTower(b, k));
-  }
-  {
-    const [x, z] = t.polarToXZ(t.faces[5].crest + 7, Math.PI * 1.5 + 0.1);
-    place(x, z, Math.PI, () => lightTower(b, k));
-  }
-  // Blasthole drill on the bench above, behind left: its mast shows over the edge.
-  {
-    const [x, z] = t.polarToXZ(t.faces[5].crest + 7, Math.PI / 2 + 0.12);
-    place(x, z, 0.1, () => drillRig(b, k));
-  }
-  // Survey stakes with flagging tape near the edge.
-  const wood = new MeshStandardMaterial({ color: '#b39066', roughness: 0.9 });
-  const tape = new MeshStandardMaterial({ color: '#ff3d8b', roughness: 0.7, side: DoubleSide });
-  for (const [x, z] of [
-    [-3.6, -10.2],
-    [3.2, -10.8],
-    [7.5, -9.8],
-    [-8.2, -10.4],
-  ]) {
-    const y = t.height(x, z);
-    b.box(wood, [0.045, 1.3, 0.02], [x, y + 0.6, z], [0.05, x, 0.04]);
-    b.add(tape, new PlaneGeometry(0.05, 0.35), xf([x + 0.08, y + 1.15, z], [0, x, 0.9]), true);
-  }
-  plant(b, t, k, dirt);
-  group.add(b.build('props'));
-  group.add(powerLine(t));
-  return group;
 }
 
 /** Processing plant beyond the far rim: mill, crusher, conveyor, silos, stack, stockpile. */
@@ -133,7 +311,7 @@ function plant(b: Builder, t: Terrain, k: Kit, dirt: MeshStandardMaterial): void
 }
 
 /** Power poles and sagging lines along the far rim. */
-function powerLine(t: Terrain): Group {
+function powerLine(t: Terrain, obstacles: Obstacle[]): Group {
   const g = new Group();
   const b = new Builder(1);
   const poleMat = new MeshStandardMaterial({ color: '#6b5a48', roughness: 0.9 });
@@ -143,6 +321,7 @@ function powerLine(t: Terrain): Group {
     const [x, z] = t.polarToXZ(rho, th);
     const y = t.height(x, z);
     b.cyl(poleMat, 0.18, 0.25, 15, [x, y + 7.5, z], [0, 0, 0], 6);
+    obstacles.push({ x, z, r: 0.35, y0: y - 1, y1: y + 15, name: 'power pole' });
     b.box(poleMat, [3.4, 0.2, 0.2], [x, y + 14, z], [0, -th, 0]);
     const across = new Vector3(Math.cos(-th), 0, -Math.sin(-th));
     tops.push([-1.5, 0, 1.5].map((o) => new Vector3(x, y + 14.2, z).addScaledVector(across, o)));
@@ -168,62 +347,6 @@ function powerLine(t: Terrain): Group {
   return g;
 }
 
-/** Boulders: near ones cast shadows; the rest are scattered over benches and the berm. */
-function rocks(t: Terrain, rockTex: Texture): Group {
-  const g = new Group();
-  const r = rng(404);
-  const mat = new MeshStandardMaterial({ vertexColors: true, map: rockTex, roughness: 0.92 });
-  const geos = [boulder(1), boulder(2)];
-  const near: Matrix4[] = [];
-  const far: Matrix4[] = [];
-  const add = (x: number, z: number, s: number, list: Matrix4[]) => {
-    const y = t.height(x, z);
-    const q = new Quaternion().setFromAxisAngle(new Vector3(r() - 0.5, 1, r() - 0.5).normalize(), r() * 6.28);
-    list.push(new Matrix4().compose(new Vector3(x, y - s * 0.25, z), q, new Vector3(s * (0.8 + r() * 0.5), s * (0.55 + r() * 0.3), s * (0.8 + r() * 0.5))));
-  };
-  // On the dozer's bench round it (not under it, not on the road).
-  for (let i = 0; i < 70; i++) {
-    const x = (r() - 0.5) * 70;
-    const z = -12 + r() * 24;
-    if (Math.abs(x) < 4 && z > -9 && z < 5) continue;
-    const d = Math.hypot(x, z);
-    add(x, z, 0.2 + Math.pow(r(), 3) * 0.9, d < 14 ? near : far);
-  }
-  // Along the berm in front and at the foot of the face behind (rockfall).
-  for (let i = 0; i < 60; i++) {
-    const th = Math.PI / 2 + (r() - 0.5) * 0.5;
-    const [x, z] = t.polarToXZ(DOZER_CREST + 1 + r() * 3, th);
-    add(x, z, 0.4 + r() * 0.9, Math.hypot(x, z) < 14 ? near : far);
-  }
-  for (let i = 0; i < 70; i++) {
-    const th = Math.PI / 2 + (r() - 0.5) * 0.9;
-    const [x, z] = t.polarToXZ(t.faces[5].toe - 1 - r() * 5, th);
-    add(x, z, 0.6 + Math.pow(r(), 2) * 2.2, far);
-  }
-  // Big blocks across the other benches.
-  for (let i = 0; i < 90; i++) {
-    const k = Math.floor(r() * 7);
-    const th = r() * Math.PI * 2;
-    const f = t.faces[k];
-    const [x, z] = t.polarToXZ(f.crest + 4 + r() * 6, th);
-    add(x, z, 1 + r() * 2.5, far);
-  }
-  const split = (list: Matrix4[], cast: boolean) => {
-    geos.forEach((geo, gi) => {
-      const mine = list.filter((_, i) => i % 2 === gi);
-      const im = new InstancedMesh(geo, mat, mine.length);
-      mine.forEach((m, i) => im.setMatrixAt(i, m));
-      im.castShadow = cast;
-      im.receiveShadow = true;
-      im.computeBoundingSphere();
-      g.add(im);
-    });
-  };
-  split(near, true);
-  split(far, false);
-  return g;
-}
-
 /** A craggy boulder with darker crevices (vertex colour) and rock-texture UVs. */
 function boulder(seed: number): BufferGeometry {
   const g = new IcosahedronGeometry(1, 2);
@@ -245,46 +368,5 @@ function boulder(seed: number): BufferGeometry {
   }
   g.setAttribute('color', new BufferAttribute(col, 3));
   g.computeVertexNormals();
-  return g;
-}
-
-/** A strip lying on the ground along -z..+z at x (decal), following the terrain. */
-function groundStrip(t: Terrain, x: number, z0: number, len: number, w: number, mat: MeshStandardMaterial): Mesh {
-  const seg = Math.round(len / 0.5);
-  const pos = new Float32Array((seg + 1) * 2 * 3);
-  const uv = new Float32Array((seg + 1) * 2 * 2);
-  const idx: number[] = [];
-  for (let i = 0; i <= seg; i++) {
-    const z = z0 + (len * i) / seg;
-    for (let j = 0; j < 2; j++) {
-      const xx = x + (j - 0.5) * w;
-      const k = i * 2 + j;
-      pos[k * 3] = xx;
-      pos[k * 3 + 1] = t.height(xx, z) + 0.02;
-      pos[k * 3 + 2] = z;
-      uv[k * 2] = j;
-      uv[k * 2 + 1] = i / seg;
-    }
-    if (i < seg) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
-  }
-  const g = new BufferGeometry();
-  g.setAttribute('position', new BufferAttribute(pos, 3));
-  g.setAttribute('uv', new BufferAttribute(uv, 2));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  const m = new Mesh(g, mat);
-  m.receiveShadow = true;
-  return m;
-}
-
-/** World-space planar UVs (from above) for a mound, so the gravel texture tiles at a sane size. */
-function boxUV<T extends BufferGeometry>(g: T, scale: number): T {
-  const p = g.getAttribute('position');
-  const uv = new Float32Array(p.count * 2);
-  for (let i = 0; i < p.count; i++) {
-    uv[i * 2] = p.getX(i) / scale;
-    uv[i * 2 + 1] = p.getZ(i) / scale;
-  }
-  g.setAttribute('uv', new BufferAttribute(uv, 2));
   return g;
 }

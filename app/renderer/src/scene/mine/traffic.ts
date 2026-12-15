@@ -17,9 +17,11 @@ import {
 } from 'three';
 import { Builder } from './build';
 import { DUST_COLOUR, type Dust } from './dust';
+import type { Ground } from './ground';
 import type { Kit } from './materials';
 import { rng, Simplex } from './noise';
 import { PAD, type Terrain } from './terrain';
+import { boxesOverlap, type Obstacle } from './vehicle';
 import { Excavator, loadGeometry, truckBody, TRUCK, wheelParts } from './vehicles';
 
 const LANE = 4;
@@ -78,6 +80,25 @@ interface Truck {
   timer: number;
   spin: number;
   dustAcc: number;
+  /** Where it was drawn last: centre and heading (for collisions). */
+  cx: number;
+  cy: number;
+  cz: number;
+  yaw: number;
+}
+
+/** A haul truck's footprint half sizes (m). */
+const TRUCK_HX = 3.75;
+const TRUCK_HZ = 6.8;
+
+/** Where the dozer is, for the trucks to keep clear of it: its footprint box (centre, half sizes, yaw). */
+export interface Dozer {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hx: number;
+  hz: number;
 }
 
 /** Excavator loading cycle: [time, swing (0 = dig, 1 = truck), boom, stick, bucket]. */
@@ -119,6 +140,7 @@ export class Traffic {
 
   constructor(
     private readonly terrain: Terrain,
+    ground: Ground,
     kit: Kit,
     private readonly dust: Dust,
   ) {
@@ -153,7 +175,7 @@ export class Traffic {
     const r = rng(77);
     for (let i = 0; i < N_TRUCKS; i++) {
       const s = i === 0 ? this.loadS : (route.length * (i + 0.35 + r() * 0.3)) / N_TRUCKS;
-      this.trucks.push({ s, v: i === 0 ? 0 : 4, load: s > this.loadS ? 1 : 0, state: i === 0 ? 'loading' : 'drive', timer: 0, spin: r() * 6, dustAcc: 0 });
+      this.trucks.push({ s, v: i === 0 ? 0 : 4, load: s > this.loadS ? 1 : 0, state: i === 0 ? 'loading' : 'drive', timer: 0, spin: r() * 6, dustAcc: 0, cx: 0, cy: 0, cz: 0, yaw: 0 });
     }
 
     // Excavator on the pad, digging along the face (+theta), the truck to its side.
@@ -172,13 +194,19 @@ export class Traffic {
     this.swingIdle = this.swingToTruck * 0.35;
     // The blasted rock it digs, heaped against the face in front of it.
     const outward = t.polarPoint(PAD.rho + 1, PAD.theta).sub(t.polarPoint(PAD.rho - 1, PAD.theta)).setY(0).normalize();
+    // It is loose soil in the ground: the dozer can push it too.
     const pileAt = E.clone().addScaledVector(ahead, 14).addScaledVector(outward, 4);
-    pileAt.y = t.height(pileAt.x, pileAt.z) - 0.6;
-    const pile = new Mesh(lumpyMound(9, 5.5, 8, 9), dirt);
-    pile.position.copy(pileAt);
-    pile.rotation.y = yaw;
-    pile.receiveShadow = true;
-    this.group.add(pile);
+    ground.addMound(pileAt.x, pileAt.z, 9, 8, 5.5, yaw, 9, 0.6);
+  }
+
+  /** Trucks on the road and the excavator, as obstacles for the dozer. */
+  obstacles(out: Obstacle[]): void {
+    for (const tr of this.trucks) {
+      if (tr.state === 'away') continue;
+      out.push({ x: tr.cx, z: tr.cz, hx: TRUCK_HX, hz: TRUCK_HZ, yaw: tr.yaw, y0: tr.cy - 1, y1: tr.cy + 7, name: 'haul truck' });
+    }
+    const p = this.exc.group.position;
+    out.push({ x: p.x, z: p.z, r: 5.0, y0: p.y - 1, y1: p.y + 8, name: 'excavator' });
   }
 
   private buildRoute(): { route: Route; loadPoint: Vector3 } {
@@ -231,7 +259,8 @@ export class Traffic {
     return { route: new Route(all), loadPoint };
   }
 
-  update(dt: number): void {
+  /** Advance the trucks and the excavator; both keep clear of the dozer. */
+  update(dt: number, dozer: Dozer | null = null): void {
     const route = this.route;
     const { a, b, c, d } = this.tmp;
     // Order by position along the road, for following distance.
@@ -262,9 +291,27 @@ export class Traffic {
       const idx = active.indexOf(tr);
       const ahead = active[idx + 1];
       if (ahead) stopAt = Math.min(stopAt, ahead.s - SPACING);
+      // The dozer in the truck's path ahead (not just beside the road): stop short of it and wait.
+      let brake = 2;
+      if (dozer) {
+        for (let d = 0; d <= 36; d += 2) {
+          route.at(tr.s + d, a);
+          const dx = dozer.x - a.x;
+          const dz = dozer.z - a.z;
+          if (Math.abs(a.y - dozer.y) > 6 || dx * dx + dz * dz > 22 * 22) continue;
+          route.at(tr.s + d + 2, b);
+          const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+          // The truck's box, with room to spare.
+          if (boxesOverlap(dx, dz, yaw, TRUCK_HX + 1.2, TRUCK_HZ + 4, dozer.yaw, dozer.hx, dozer.hz)) {
+            stopAt = Math.min(stopAt, tr.s + d - 2);
+            brake = 4;
+            break;
+          }
+        }
+      }
       const allow = Math.sqrt(2 * 1.3 * Math.max(0, stopAt - tr.s));
       const target = Math.min(vmax, allow);
-      tr.v += Math.max(-2 * dt, Math.min(0.9 * dt, target - tr.v));
+      tr.v += Math.max(-brake * dt, Math.min(0.9 * dt, target - tr.v));
       tr.v = Math.max(0, tr.v);
       tr.s += tr.v * dt;
       tr.spin -= (tr.v * dt) / TRUCK.tyreR;
@@ -277,7 +324,10 @@ export class Traffic {
         tr.timer = 15 + Math.random() * 25;
       }
     }
-    this.updateExcavator(dt);
+    // The excavator holds still while the dozer works close to it.
+    const ep = this.exc.group.position;
+    const near = dozer && Math.hypot(dozer.x - ep.x, dozer.z - ep.z) < 16 && Math.abs(dozer.y - ep.y) < 6;
+    if (!near) this.updateExcavator(dt);
     this.place(dt, c, d);
   }
 
@@ -345,6 +395,10 @@ export class Traffic {
       // +Z of the model points backward: look from the rear axle toward the front.
       m.lookAt(r, f, up);
       m.setPosition(centre);
+      tr.cx = centre.x;
+      tr.cy = centre.y;
+      tr.cz = centre.z;
+      tr.yaw = Math.atan2(f.x - r.x, f.z - r.z);
       for (const im of this.bodies) im.setMatrixAt(i, m);
       TRUCK.wheels.forEach(([x, z], w) => {
         spinM.makeRotationX(tr.spin + w * 0.7);

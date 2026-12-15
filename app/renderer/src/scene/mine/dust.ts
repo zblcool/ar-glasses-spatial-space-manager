@@ -143,14 +143,16 @@ export class Dust {
     }
   }
 
-  /** The dozer idling: thin grey puffs from the stack. */
-  emitExhaust(tip: Vector3, dt: number): void {
-    this.exhaustAcc += dt * 7;
+  /** The dozer's stack: thin grey puffs at idle, black and thick under power (0..1). */
+  emitExhaust(tip: Vector3, dt: number, power = 0): void {
+    this.exhaustAcc += dt * (7 + 26 * power);
     const v = new Vector3();
+    const k = 1 - 0.55 * power;
+    const colour: [number, number, number] = [EXHAUST_COLOUR[0] * k, EXHAUST_COLOUR[1] * k, EXHAUST_COLOUR[2] * k];
     while (this.exhaustAcc >= 1) {
       this.exhaustAcc -= 1;
-      v.set((Math.random() - 0.5) * 0.25, 1.5 + Math.random() * 0.5, (Math.random() - 0.5) * 0.25);
-      this.emit(tip, v, 2.2 + Math.random(), 0.1, 0.75, 0.16, EXHAUST_COLOUR, 0.25);
+      v.set((Math.random() - 0.5) * 0.25, 1.5 + Math.random() * 0.5 + power * 2.5, (Math.random() - 0.5) * 0.25);
+      this.emit(tip, v, 2.2 + Math.random() + power * 1.5, 0.1, 0.75 + power * 1.4, 0.16 + power * 0.22, colour, 0.25);
     }
   }
 

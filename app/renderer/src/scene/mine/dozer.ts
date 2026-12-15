@@ -20,6 +20,7 @@ import {
 } from 'three';
 import { Builder, prismX, quad, sweepX, xf, type V3 } from './build';
 import type { Kit } from './materials';
+import { Strut } from './vehicles';
 
 /**
  * A large crawler dozer (generic, no make), built for the view from its seat:
@@ -50,16 +51,76 @@ const STACK_TOP = hoodTop(STACK_Z) + 1.3;
 const PRE_X = -0.46;
 const PRE_Z = -3.45;
 
+/** The blade's push arms pivot on trunnions here (x axis through it). */
+export const BLADE_PIVOT = new Vector3(0, 0.6, -0.55);
+/** The blade tilts (side to side) about a fore-aft axis through here. */
+export const BLADE_CENTRE = new Vector3(0, 0.9, -4.9);
+export const BLADE_HALF_W = 2.45;
+/** Cutting edge at rest: its bottom (y) and front (z). */
+export const EDGE_Y = 0.02;
+export const EDGE_Z = -5.335;
+/** Moldboard height above the cutting edge. */
+export const BLADE_TOP = 1.95;
+/** Blade lift range: cutting edge height over the ground under the tracks (m). */
+export const LIFT_MIN = -0.45;
+export const LIFT_MAX = 1.3;
+export const TILT_MAX = 0.15;
+
+const LIFT_R = Math.hypot(EDGE_Y - BLADE_PIVOT.y, EDGE_Z - BLADE_PIVOT.z);
+
+/** Blade frame (moldboard parts) in the dozer frame, for a lift and a tilt. */
+export function bladeMatrix(lift: number, tilt: number, out = new Matrix4()): Matrix4 {
+  const a = armAngle(lift);
+  const m = new Matrix4();
+  out.makeTranslation(BLADE_PIVOT.x, BLADE_PIVOT.y, BLADE_PIVOT.z);
+  out.multiply(m.makeRotationX(a));
+  out.multiply(m.makeTranslation(BLADE_CENTRE.x - BLADE_PIVOT.x, BLADE_CENTRE.y - BLADE_PIVOT.y, BLADE_CENTRE.z - BLADE_PIVOT.z));
+  out.multiply(m.makeRotationZ(tilt));
+  out.multiply(m.makeTranslation(-BLADE_CENTRE.x, -BLADE_CENTRE.y, -BLADE_CENTRE.z));
+  return out;
+}
+
+/** Rotation of the push arms about the trunnions for a cutting-edge lift (m). */
+export function armAngle(lift: number): number {
+  // Edge relative to the pivot: (y, z) = (EDGE_Y - py, EDGE_Z - pz); after a turn a about x its height is R sin(a - b0).
+  const y0 = EDGE_Y - BLADE_PIVOT.y;
+  const z0 = EDGE_Z - BLADE_PIVOT.z;
+  const b0 = Math.atan2(-y0, -z0);
+  const target = y0 + lift;
+  return Math.asin(Math.max(-1, Math.min(1, target / LIFT_R))) + b0;
+}
+
+/** What the dozer's moving parts show this frame. */
+export interface DozerState {
+  /** Cutting edge lift (m) and blade tilt (rad). */
+  lift: number;
+  tilt: number;
+  /** Joysticks: left = travel (x steer, y forward), right = blade (x tilt, y forward = lower). -1..1. */
+  stickL: [number, number];
+  stickR: [number, number];
+  /** Distance each track belt has run (m). */
+  beltL: number;
+  beltR: number;
+  /** For the cab monitor. */
+  rpm: number;
+  gear: string;
+  speed: number;
+  load: number;
+  mode: string;
+}
+
 export interface Dozer {
   group: Group;
   /** Stack tip in the dozer frame, for exhaust puffs. */
   exhaust: Vector3;
-  update(t: number, dt: number): void;
+  update(t: number, dt: number, s: DozerState): void;
 }
 
 export function buildDozer(kit: Kit): Dozer {
   const group = new Group();
   group.name = 'dozer';
+  // Placed each frame by the driving (ground, pitch, roll, heading).
+  group.matrixAutoUpdate = false;
   const b = new Builder(1.2);
   const glass = new Builder(1);
 
@@ -67,13 +128,64 @@ export function buildDozer(kit: Kit): Dozer {
   cabInterior(b, kit);
   body(b, kit);
   hood(b, kit);
-  blade(b, kit);
   ripper(b, kit);
   group.add(b.build('dozer'));
   const panes = glass.build('glass', false, false);
   panes.renderOrder = 2;
   group.add(panes);
-  group.add(...tracks(kit));
+  const running = tracks(kit);
+  group.add(...running.objects);
+
+  // Blade: the push arms swing on their trunnions (lift); the moldboard tilts on them.
+  const lift = new Object3D();
+  lift.position.copy(BLADE_PIVOT);
+  const ab = new Builder(1.2);
+  bladeArms(ab, kit);
+  const arms = ab.build('blade-arms');
+  arms.position.copy(BLADE_PIVOT).negate();
+  lift.add(arms);
+  const tilt = new Object3D();
+  tilt.position.copy(BLADE_CENTRE).sub(BLADE_PIVOT);
+  lift.add(tilt);
+  const bb = new Builder(1.2);
+  blade(bb, kit);
+  const moldboard = bb.build('blade');
+  moldboard.position.copy(BLADE_CENTRE).negate();
+  tilt.add(moldboard);
+  group.add(lift);
+  // Fleet number on the back of the blade, where the operator sees it.
+  for (const x of [-1.7, 1.7]) {
+    const num = new Mesh(new PlaneGeometry(0.62, 0.36), new MeshStandardMaterial({ map: numberTexture('07'), transparent: true, roughness: 0.6, depthWrite: false }));
+    num.position.set(x, 1.62, -4.495);
+    num.receiveShadow = true;
+    moldboard.add(num);
+  }
+  // Lift cylinders: barrel hung off the hood, rod pinned to the back of the blade.
+  const struts: Strut[] = [];
+  for (const s of [-1, 1]) {
+    const top = new Object3D();
+    top.position.set(s * 0.9, 2.12, -3.42);
+    group.add(top);
+    const pin = new Object3D();
+    pin.position.set(s * 0.95, 1.45, -4.6);
+    moldboard.add(pin);
+    struts.push(new Strut(kit, group, top, pin, 0.105, 0.85));
+  }
+
+  // Joysticks: left drives and steers, right works the blade.
+  const sticks: Object3D[] = [];
+  for (const s of [-1, 1]) {
+    const p = new Vector3(s * 0.37, F + 0.665, 0.03);
+    const jb = new Builder(1);
+    joystick(jb, kit, s, p);
+    const pivot = new Object3D();
+    pivot.position.copy(p);
+    const stick = jb.build(s < 0 ? 'joystick-left' : 'joystick-right');
+    stick.position.copy(p).negate();
+    pivot.add(stick);
+    group.add(pivot);
+    sticks.push(pivot);
+  }
 
   // Monitor on the right front pillar, turned to the operator.
   const display = new CabDisplay();
@@ -106,15 +218,7 @@ export function buildDozer(kit: Kit): Dozer {
   sticker.receiveShadow = true;
   group.add(sticker);
 
-  // Fleet number on the back of the blade, where the operator sees it.
-  for (const x of [-1.7, 1.7]) {
-    const num = new Mesh(new PlaneGeometry(0.62, 0.36), new MeshStandardMaterial({ map: numberTexture('07'), transparent: true, roughness: 0.6, depthWrite: false }));
-    num.position.set(x, 1.62, -4.495);
-    num.receiveShadow = true;
-    group.add(num);
-  }
-
-  // Exhaust rain cap: a flap on a hinge that chatters at idle.
+  // Exhaust rain cap: a flap on a hinge that chatters at idle and lifts under power.
   const stack = new Vector3(STACK_X, STACK_TOP, STACK_Z);
   const capPivot = new Object3D();
   capPivot.position.set(stack.x, stack.y, stack.z + 0.09);
@@ -125,14 +229,24 @@ export function buildDozer(kit: Kit): Dozer {
   group.add(capPivot);
 
   let nextDraw = 0;
+  let open = 0;
   return {
     group,
     exhaust: stack.clone().add(new Vector3(0, 0.05, 0)),
-    update(t: number) {
-      capPivot.rotation.x = -(0.22 + 0.08 * Math.sin(t * 31) * Math.sin(t * 7.3) + 0.04 * Math.sin(t * 53));
+    update(t: number, dt: number, st: DozerState) {
+      const power = Math.max(0, Math.min(1, (st.rpm - 760) / 1100));
+      open += (power - open) * Math.min(1, dt * 4);
+      capPivot.rotation.x = -(0.22 + 0.5 * open + (0.08 + 0.1 * open) * Math.sin(t * (31 + 30 * open)) * Math.sin(t * 7.3) + 0.04 * Math.sin(t * 53));
+      lift.rotation.x = armAngle(st.lift);
+      tilt.rotation.z = st.tilt;
+      sticks[0].rotation.set(-st.stickL[1] * 0.3, 0, -st.stickL[0] * 0.3);
+      sticks[1].rotation.set(-st.stickR[1] * 0.3, 0, -st.stickR[0] * 0.3);
+      running.update(st.beltL, st.beltR);
+      group.updateMatrixWorld(true);
+      for (const s of struts) s.update();
       if (t >= nextDraw) {
         nextDraw = t + 0.1;
-        display.draw(t);
+        display.draw(t, st);
       }
     },
   };
@@ -238,15 +352,8 @@ function cabInterior(b: Builder, k: Kit): void {
     b.box(k.plastic, [0.17, 0.3, 0.6], [x, F + 0.48, 0.27], [0, 0, 0], 0.025);
     b.box(k.darkSteel, [0.05, 0.3, 0.05], [s * 0.3, F + 0.25, 0.42]);
     b.box(k.fabric, [0.13, 0.06, 0.32], [x, F + 0.66, 0.38], [0, 0, 0], 0.025);
-    // Joystick: rubber boot, shaft, contoured grip with buttons.
-    const jx = x;
-    const jz = 0.03;
-    b.cyl(k.rubber, 0.03, 0.055, 0.07, [jx, F + 0.665, jz]);
-    b.cyl(k.chrome, 0.011, 0.011, 0.06, [jx, F + 0.72, jz]);
-    b.add(k.plastic, new CapsuleGeometry(0.03, 0.075, 4, 12), xf([jx + s * 0.005, F + 0.79, jz - 0.005], [-0.12, 0, -s * 0.12]));
-    b.cyl(s < 0 ? k.amber : k.red, 0.009, 0.009, 0.012, [jx - s * 0.012, F + 0.84, jz - 0.015], [-0.4, 0, 0]);
-    b.cyl(k.black, 0.007, 0.007, 0.01, [jx + s * 0.012, F + 0.842, jz - 0.012], [-0.4, 0, 0]);
-    b.box(k.black, [0.012, 0.03, 0.03], [jx + s * 0.028, F + 0.8, jz - 0.012]);
+    // Joystick boot (the stick itself moves: see joystick()).
+    b.cyl(k.rubber, 0.03, 0.055, 0.07, [x, F + 0.665, 0.03]);
   }
   // Right console: switch panel (a few lit), throttle dial.
   b.box(k.plastic, [0.15, 0.012, 0.17], [0.37, F + 0.636, 0.17], [-0.12, 0, 0]);
@@ -316,6 +423,16 @@ function cabInterior(b: Builder, k: Kit): void {
   b.box(k.white, [0.35, 0.045, 0.24], [-0.56, F + 0.24, 0.62], [0, 0.3, 0], 0.015);
   b.cyl(k.steel, 0.045, 0.045, 0.3, [-0.68, F + 0.17, 0.32]);
   b.cyl(k.black, 0.048, 0.048, 0.06, [-0.68, F + 0.35, 0.32]);
+}
+
+/** A joystick above its boot at p: shaft and contoured grip with buttons (s: -1 left, 1 right). */
+function joystick(b: Builder, k: Kit, s: number, p: Vector3): void {
+  const { x: jx, z: jz } = p;
+  b.cyl(k.chrome, 0.011, 0.011, 0.06, [jx, F + 0.72, jz]);
+  b.add(k.plastic, new CapsuleGeometry(0.03, 0.075, 4, 12), xf([jx + s * 0.005, F + 0.79, jz - 0.005], [-0.12, 0, -s * 0.12]));
+  b.cyl(s < 0 ? k.amber : k.red, 0.009, 0.009, 0.012, [jx - s * 0.012, F + 0.84, jz - 0.015], [-0.4, 0, 0]);
+  b.cyl(k.black, 0.007, 0.007, 0.01, [jx + s * 0.012, F + 0.842, jz - 0.012], [-0.4, 0, 0]);
+  b.box(k.black, [0.012, 0.03, 0.03], [jx + s * 0.028, F + 0.8, jz - 0.012]);
 }
 
 /** Main frame, fenders, platform, fuel tank, rails and steps. */
@@ -388,16 +505,10 @@ function hood(b: Builder, k: Kit): void {
   b.cyl(k.black, 0.165, 0.14, 0.22, [PRE_X, top(PRE_Z) + 0.6, PRE_Z], [0, 0, 0], 20);
   b.cyl(k.black, 0.18, 0.18, 0.04, [PRE_X, top(PRE_Z) + 0.73, PRE_Z], [0, 0, 0], 20);
   b.add(k.black, new SphereGeometry(0.165, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), xf([PRE_X, top(PRE_Z) + 0.75, PRE_Z], [0, 0, 0], [1, 0.4, 1]));
-  // Lift cylinders: barrel (yellow) from the hood sides, rod (chrome) down to the blade.
+  // Lift cylinder mounts on the hood sides (the cylinders move with the blade) and their hoses.
   for (const s of [-1, 1]) {
-    const a: V3 = [s * 0.9, 2.12, -3.42];
-    const c: V3 = [s * 0.95, 1.45, -4.6];
-    const m: V3 = [a[0] + (c[0] - a[0]) * 0.58, a[1] + (c[1] - a[1]) * 0.58, a[2] + (c[2] - a[2]) * 0.58];
-    b.rod(k.yellow, a, m, 0.105, 14);
-    b.rod(k.chrome, m, c, 0.055, 12);
     b.box(k.darkSteel, [0.16, 0.24, 0.24], [s * 0.86, 2.12, -3.42]);
-    b.rod(k.hose, [s * 0.82, 2.25, -3.2], [s * 0.95, 2.18, -3.75], 0.022, 6);
-    b.rod(k.hose, [s * 0.95, 2.18, -3.75], [m[0] + s * 0.06, m[1] + 0.1, m[2]], 0.022, 6);
+    b.rod(k.hose, [s * 0.82, 2.25, -3.2], [s * 0.95, 2.18, -3.6], 0.022, 6);
   }
 }
 
@@ -419,16 +530,20 @@ function blade(b: Builder, k: Kit): void {
   for (const s of [-1, 1]) {
     b.box(k.yellow, [0.06, 1.98, 0.62], [s * (W + 0.03), 1.0, -5.05], [0, 0, 0], 0.01);
     b.box(k.wornSteel, [0.09, 0.36, 0.5], [s * (W + 0.02), 0.2, -5.15]);
-    // Push arm to the trunnion behind, outside the track.
-    b.beam(k.yellow, [s * 1.86, 0.5, -4.72], [s * 1.86, 0.6, -0.55], 0.22, 0.32, 0.02);
-    b.beam(k.yellow, [s * 1.86, 0.62, -4.0], [s * 1.25, 1.15, -4.72], 0.12, 0.14);
-    b.cyl(k.darkSteel, 0.16, 0.16, 0.3, [s * 1.86, 0.6, -0.55], [0, 0, Math.PI / 2]);
   }
   for (const x of [-1.8, -0.95, 0.95, 1.8]) b.box(k.yellow, [0.05, 1.5, 0.3], [x, 1.07, -4.6]);
   b.box(k.yellow, [2 * W - 0.4, 0.24, 0.3], [0, 1.52, -4.6]);
   b.box(k.yellow, [2 * W - 0.4, 0.2, 0.3], [0, 0.55, -4.62]);
   for (const s of [-1, 1]) b.box(k.darkSteel, [0.2, 0.3, 0.25], [s * 0.95, 1.45, -4.55]);
-  // Tilt cylinder on the right.
+}
+
+/** Push arms from the blade back to their trunnions outside the tracks, braces, tilt cylinder. */
+function bladeArms(b: Builder, k: Kit): void {
+  for (const s of [-1, 1]) {
+    b.beam(k.yellow, [s * 1.86, 0.5, -4.72], [s * 1.86, 0.6, -0.55], 0.22, 0.32, 0.02);
+    b.beam(k.yellow, [s * 1.86, 0.62, -4.0], [s * 1.25, 1.15, -4.72], 0.12, 0.14);
+    b.cyl(k.darkSteel, 0.16, 0.16, 0.3, [s * 1.86, 0.6, -0.55], [0, 0, Math.PI / 2]);
+  }
   b.rod(k.yellow, [1.8, 0.82, -3.3], [1.76, 1.22, -3.9], 0.08, 12);
   b.rod(k.chrome, [1.76, 1.22, -3.9], [1.72, 1.72, -4.58], 0.045, 10);
 }
@@ -447,17 +562,14 @@ function ripper(b: Builder, k: Kit): void {
   b.box(k.wornSteel, [0.12, 0.3, 0.16], [0, 0.3, 3.1], [-0.55, 0, 0], 0.01);
 }
 
-/** Tracks: idler, sprocket, rollers, and a loop of shoes (instanced). */
-function tracks(k: Kit): Object3D[] {
+/** Tracks: idler, sprocket, rollers, and a loop of shoes (instanced) that runs round as the belt moves. */
+function tracks(k: Kit): { objects: Object3D[]; update(beltL: number, beltR: number): void } {
   const out: Object3D[] = [];
   const idler = { z: -2.05, y: 0.58, r: 0.545 };
   const sprocket = { z: 1.62, y: 0.62, r: 0.585 };
   const shoeT = 0.06;
-  // Loop through the shoes' centre line.
-  const path: Array<{ z: number; y: number; a: number }> = [];
-  const push = (z: number, y: number, a: number) => path.push({ z, y, a });
+  // Loop through the shoes' centre line: bottom run (front to back), round the sprocket, top run, round the idler.
   const loop: Array<[number, number]> = [];
-  // Bottom run (front to back), round the sprocket, top run (back to front), round the idler.
   const ri = idler.r + shoeT / 2;
   const rs = sprocket.r + shoeT / 2;
   for (let i = 0; i <= 40; i++) loop.push([idler.z + ((sprocket.z - idler.z) * i) / 40, idler.y - ri + ((sprocket.y - rs - (idler.y - ri)) * i) / 40]);
@@ -470,7 +582,7 @@ function tracks(k: Kit): Object3D[] {
     const a = Math.PI / 2 + (Math.PI * i) / 40;
     loop.push([idler.z + Math.cos(a) * ri, idler.y + Math.sin(a) * ri]);
   }
-  // Resample evenly by arc length.
+  // Arc length round the loop.
   const seg: number[] = [0];
   for (let i = 1; i <= loop.length; i++) {
     const p = loop[i % loop.length];
@@ -478,64 +590,92 @@ function tracks(k: Kit): Object3D[] {
     seg.push(seg[i - 1] + Math.hypot(p[0] - q[0], p[1] - q[1]));
   }
   const total = seg[seg.length - 1];
-  const pitch = 0.26;
-  const count = Math.round(total / pitch);
-  for (let n = 0; n < count; n++) {
-    const s = (n / count) * total;
-    let i = 1;
-    while (seg[i] < s) i++;
-    const t = (s - seg[i - 1]) / (seg[i] - seg[i - 1]);
-    const p = loop[i - 1];
-    const q = loop[i % loop.length];
-    const z = p[0] + (q[0] - p[0]) * t;
-    const y = p[1] + (q[1] - p[1]) * t;
-    push(z, y, Math.atan2(q[1] - p[1], q[0] - p[0]));
-  }
+  const count = Math.round(total / 0.26);
+  const pitch = total / count;
+  /** Point and travel angle at arc length s (any s: it wraps). */
+  const at = (s: number, o: { z: number; y: number; a: number }) => {
+    s = ((s % total) + total) % total;
+    let lo = 0;
+    let hi = seg.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (seg[mid] <= s) lo = mid;
+      else hi = mid;
+    }
+    const t = (s - seg[lo]) / (seg[lo + 1] - seg[lo]);
+    const p = loop[lo];
+    const q = loop[(lo + 1) % loop.length];
+    o.z = p[0] + (q[0] - p[0]) * t;
+    o.y = p[1] + (q[1] - p[1]) * t;
+    o.a = Math.atan2(q[1] - p[1], q[0] - p[0]);
+  };
   // Shoe: plate + grouser on the outside (-y in shoe space).
   const shoe = new Builder(1);
   shoe.box(k.wornSteel, [0.71, shoeT, pitch - 0.012], [0, 0, 0]);
   shoe.box(k.wornSteel, [0.71, 0.065, 0.035], [0, -shoeT / 2 - 0.03, 0.02]);
   const shoeGeo = (shoe.build('shoe').children[0] as Mesh).geometry;
   const link = new BoxGeometry(0.42, 0.12, pitch - 0.02);
-  const shoes = new InstancedMesh(shoeGeo, k.wornSteel, path.length * 2);
-  const links = new InstancedMesh(link, k.darkSteel, path.length * 2);
-  const m = new Matrix4();
-  const q = new Quaternion();
-  const one = new Vector3(1, 1, 1);
-  let n = 0;
-  for (const s of [-1, 1]) {
-    for (const p of path) {
-      // Shoe space: z along the track, -y outward. In the (z, y) plane the travel angle is p.a.
-      q.setFromAxisAngle(new Vector3(1, 0, 0), -p.a);
-      m.compose(new Vector3(s * 1.275, p.y, p.z), q, one);
-      shoes.setMatrixAt(n, m);
-      const inward = new Vector3(0, 0.08, 0).applyQuaternion(q);
-      m.compose(new Vector3(s * 1.275, p.y + inward.y, p.z + inward.z), q, one);
-      links.setMatrixAt(n, m);
-      n++;
-    }
-  }
+  const shoes = new InstancedMesh(shoeGeo, k.wornSteel, count * 2);
+  const links = new InstancedMesh(link, k.darkSteel, count * 2);
   for (const im of [shoes, links]) {
     im.castShadow = im.receiveShadow = true;
-    im.instanceMatrix.needsUpdate = true;
-    im.computeBoundingSphere();
+    im.frustumCulled = false;
     out.push(im);
   }
   // Running gear inside the loop.
   const g = new Builder(1);
+  const sprockets: Mesh[] = [];
+  const sprGeo = sprocketGeo(sprocket.r - 0.02, 0.22);
   for (const s of [-1, 1]) {
     const x = s * 1.275;
     g.box(k.darkSteel, [0.4, 0.5, 3.3], [x, 0.52, -0.25]);
     g.box(k.yellow, [0.44, 0.1, 3.0], [x, 0.84, -0.25]);
     g.cyl(k.darkSteel, idler.r - 0.03, idler.r - 0.03, 0.34, [x, idler.y, idler.z], [0, 0, Math.PI / 2], 24);
     g.cyl(k.steel, 0.18, 0.18, 0.4, [x, idler.y, idler.z], [0, 0, Math.PI / 2], 16);
-    g.add(k.darkSteel, sprocketGeo(sprocket.r - 0.02, 0.22), xf([x - 0.11, sprocket.y, sprocket.z]));
+    const spr = new Mesh(sprGeo, k.darkSteel);
+    spr.position.set(x - 0.11, sprocket.y, sprocket.z);
+    spr.castShadow = spr.receiveShadow = true;
+    sprockets.push(spr);
+    out.push(spr);
     g.cyl(k.yellow, 0.32, 0.32, 0.3, [x - s * 0.25, sprocket.y, sprocket.z], [0, 0, Math.PI / 2], 20);
     for (let i = 0; i < 6; i++) g.cyl(k.darkSteel, 0.13, 0.13, 0.46, [x, 0.21, -1.42 + i * 0.5], [0, 0, Math.PI / 2], 14);
     for (const z of [-0.7, 0.55]) g.cyl(k.darkSteel, 0.1, 0.1, 0.3, [x, 1.08, z], [0, 0, Math.PI / 2], 12);
   }
   out.push(g.build('running-gear'));
-  return out;
+
+  const m = new Matrix4();
+  const q = new Quaternion();
+  const one = new Vector3(1, 1, 1);
+  const X = new Vector3(1, 0, 0);
+  const p = { z: 0, y: 0, a: 0 };
+  const v = new Vector3();
+  const update = (beltL: number, beltR: number) => {
+    let n = 0;
+    for (const [side, belt] of [
+      [-1, beltL],
+      [1, beltR],
+    ]) {
+      for (let i = 0; i < count; i++) {
+        at(i * pitch + belt, p);
+        // Shoe space: z along the track, -y outward; in the (z, y) plane the travel angle is p.a.
+        q.setFromAxisAngle(X, -p.a);
+        m.compose(v.set(side * 1.275, p.y, p.z), q, one);
+        shoes.setMatrixAt(n, m);
+        const iy = 0.08 * Math.cos(p.a);
+        const iz = -0.08 * Math.sin(p.a);
+        m.compose(v.set(side * 1.275, p.y + iy, p.z + iz), q, one);
+        links.setMatrixAt(n, m);
+        n++;
+      }
+    }
+    shoes.instanceMatrix.needsUpdate = true;
+    links.instanceMatrix.needsUpdate = true;
+    // The sprocket drives the belt: its rim turns with it.
+    sprockets[0].rotation.x = -beltL / rs;
+    sprockets[1].rotation.x = -beltR / rs;
+  };
+  update(0, 0);
+  return { objects: out, update };
 }
 
 /** A toothed sprocket wheel, axis along x. */
@@ -571,14 +711,13 @@ class CabDisplay {
     this.tex = new CanvasTexture(this.canvas);
     this.tex.colorSpace = SRGBColorSpace;
     this.material = new MeshStandardMaterial({ color: '#000000', emissive: '#ffffff', emissiveMap: this.tex, emissiveIntensity: 1.1, roughness: 0.25, metalness: 0, side: DoubleSide });
-    this.draw(0);
   }
 
-  draw(t: number): void {
+  draw(t: number, st: DozerState): void {
     const g = this.g;
     const W = this.canvas.width;
     const H = this.canvas.height;
-    this.rpm += (752 + Math.sin(t * 0.7) * 6 + (Math.random() - 0.5) * 14 - this.rpm) * 0.4;
+    this.rpm += (st.rpm + Math.sin(t * 0.7) * 6 + (Math.random() - 0.5) * 14 - this.rpm) * 0.4;
     const bg = g.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, '#0d1a24');
     bg.addColorStop(1, '#05090d');
@@ -592,8 +731,10 @@ class CabDisplay {
     g.font = font(24);
     g.textBaseline = 'middle';
     g.fillText('DZ-07', 14, 23);
-    g.fillStyle = '#7fd4ff';
-    g.fillText('AUTO', 120, 23);
+    g.fillStyle = st.mode === 'PARK' ? '#ffb21a' : '#7fd4ff';
+    g.fillText(st.mode, 120, 23);
+    g.fillStyle = '#ffffff';
+    g.fillText(`${(st.speed * 3.6).toFixed(1)} km/h`, 250, 23);
     const now = new Date();
     g.fillStyle = '#ffffff';
     g.textAlign = 'right';
@@ -629,14 +770,14 @@ class CabDisplay {
     // Gear.
     g.fillStyle = '#ffffff';
     g.font = font(64, 800);
-    g.fillText('1F', cx, cy + 112);
+    g.fillText(st.gear, cx, cy + 112);
     g.textAlign = 'left';
     // Bars: fuel, coolant, hydraulic oil, DEF.
     const bars: Array<[string, number, string, string]> = [
       ['FUEL', 0.68, '#3ddc84', '68%'],
       ['COOLANT', 0.52, '#7fd4ff', '88°C'],
       ['HYD OIL', 0.41, '#7fd4ff', '61°C'],
-      ['DEF', 0.74, '#3ddc84', '74%'],
+      ['BLADE LOAD', Math.min(1, st.load / 12), st.load > 14 ? '#ff5040' : '#ffb21a', `${st.load.toFixed(1)} m³`],
     ];
     bars.forEach(([label, v, col, val], i) => {
       const y = 78 + i * 62;
@@ -657,7 +798,8 @@ class CabDisplay {
     g.fillRect(0, H - 48, W, 48);
     g.fillStyle = '#ffffff';
     g.font = font(20);
-    g.fillText(`BLADE  pitch ${(-1.5 + Math.sin(t * 0.05) * 0.1).toFixed(1)}°   tilt 0.0°`, 14, H - 24);
+    const deg = (st.tilt * 180) / Math.PI;
+    g.fillText(`BLADE  ${st.lift >= 0 ? '+' : '−'}${Math.abs(st.lift).toFixed(2)} m   tilt ${deg >= 0 ? '' : '−'}${Math.abs(deg).toFixed(1)}°`, 14, H - 24);
     g.textAlign = 'right';
     g.fillStyle = '#3ddc84';
     g.fillText('● ENG OK', W - 14, H - 24);

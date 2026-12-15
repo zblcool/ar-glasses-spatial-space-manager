@@ -110,7 +110,8 @@ async function boot() {
       .then((Mine) => {
         mine = new Mine(renderer);
         mine.setBrightness(dim);
-        if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around — B again for the panorama');
+        mine.onToast = (msg) => overlay.toast(msg);
+        if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · B: panorama');
       })
       .catch((err) => {
         console.error(err);
@@ -576,6 +577,7 @@ async function boot() {
     gallery.update(dt);
     controlCenter.update();
     const withMine = mineShown();
+    mine?.setShown(withMine);
     if (withMine) mine!.update(camera, dt);
 
     /** The mine (own clip planes, tone mapping, shadows) first, then the workspace over it. */

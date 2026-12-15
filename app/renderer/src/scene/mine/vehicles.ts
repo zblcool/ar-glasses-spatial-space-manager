@@ -241,7 +241,7 @@ export class Excavator {
 }
 
 /** A hydraulic cylinder between two anchors: barrel from a, rod from b, both on the a-b line. */
-class Strut {
+export class Strut {
   private readonly barrel: Mesh;
   private readonly rod: Mesh;
   private readonly a = new Vector3();
@@ -258,6 +258,7 @@ class Strut {
   ) {
     this.barrel = new Mesh(new CylinderGeometry(radius, radius, 1, 12).translate(0, 0.5, 0), k.yellow);
     this.rod = new Mesh(new CylinderGeometry(radius * 0.55, radius * 0.55, 1, 10).translate(0, 0.5, 0), k.chrome);
+    for (const m of [this.barrel, this.rod]) m.castShadow = m.receiveShadow = true;
     root.add(this.barrel, this.rod);
   }
 

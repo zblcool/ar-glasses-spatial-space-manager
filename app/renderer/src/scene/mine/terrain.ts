@@ -8,6 +8,7 @@ import {
   MeshStandardMaterial,
   ShaderChunk,
   Vector3,
+  Vector4,
   type Texture,
 } from 'three';
 import { clamp01, lerp, Simplex, smoothstep } from './noise';
@@ -100,6 +101,14 @@ export class Terrain {
   readonly dump = { x: -430, z: -660 };
   readonly plant = { x: 70, z: -470 };
   private readonly tmp: GroundSample = { h: 0, road: 0, face: 0, ao: 1 };
+  /** Baked sun visibility (set by build). */
+  sun!: SunBaker;
+  /** The pit's polar grid as built, kept so pushed soil can be copied into it. */
+  private coarse!: Coarse;
+  /** Where the fine ground patch is drawn instead of this mesh: (x0, z0, x1, z1). */
+  private readonly hole = { value: new Vector4(1, 1, -1, -1) };
+  /** Material for the fine patch: the same shading, without the hole. */
+  patchMaterial!: MeshStandardMaterial;
 
   constructor() {
     this.faces.push(...FACES);
@@ -222,6 +231,12 @@ export class Terrain {
         out.h = f.low + (f.high - f.low) * shape + rough * Math.sin(t * Math.PI);
         out.face = Math.sin(t * Math.PI) * 0.6 + 0.4;
         out.ao = 0.82 + 0.18 * t;
+        // The scree apron at its foot lies against the face (no notch where they meet).
+        const scree = f.low + (k === 0 ? 2 : 2.2) + 0.7 * (rho - toe);
+        if (scree > out.h) {
+          out.h = scree;
+          out.face = 0.3;
+        }
         return;
       }
     }
@@ -313,12 +328,156 @@ export class Terrain {
     return out;
   }
 
+  /** Hide the pit mesh over (x0, z0)-(x1, z1), where the fine ground patch is drawn. */
+  setHole(x0: number, z0: number, x1: number, z1: number): void {
+    this.hole.value.set(x0, z0, x1, z1);
+  }
+
+  /** Height of the pit mesh as drawn (its triangles, pushed soil included) at (x, z). */
+  coarseHeight(x: number, z: number): number {
+    const c = this.coarse;
+    const [rho, th0] = this.toPolar(x, z);
+    const rings = c.rings;
+    if (rho >= rings[rings.length - 1]) return this.height(x, z);
+    let lo = 0;
+    let hi = rings.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (rings[mid] <= rho) lo = mid;
+      else hi = mid;
+    }
+    const th = ((th0 % TAU) + TAU) % TAU;
+    const j = Math.min(c.cols - 1, Math.floor((th / TAU) * c.cols));
+    const nc = c.cols + 1;
+    const a = lo * nc + j;
+    const b = a + 1;
+    const cc = a + nc;
+    const d = cc + 1;
+    const P = c.grid.pos;
+    const tri = (p0: number, p1: number, p2: number, out: number[]): number => {
+      const x0 = P[p0 * 3];
+      const z0 = P[p0 * 3 + 2];
+      const ax = P[p1 * 3] - x0;
+      const az = P[p1 * 3 + 2] - z0;
+      const bx = P[p2 * 3] - x0;
+      const bz = P[p2 * 3 + 2] - z0;
+      const px = x - x0;
+      const pz = z - z0;
+      const den = ax * bz - bx * az || 1e-9;
+      const u = (px * bz - bx * pz) / den;
+      const v = (ax * pz - px * az) / den;
+      out[0] = P[p0 * 3 + 1] * (1 - u - v) + P[p1 * 3 + 1] * u + P[p2 * 3 + 1] * v;
+      return Math.min(u, v, 1 - u - v);
+    };
+    const r1 = [0];
+    const r2 = [0];
+    const m1 = tri(a, b, cc, r1);
+    if (m1 >= -1e-4) return r1[0];
+    const m2 = tri(b, d, cc, r2);
+    return m2 >= m1 ? r2[0] : r1[0];
+  }
+
+  /**
+   * Copy pushed soil into the pit mesh over a box (x0, z0)-(x1, z1): height
+   * offsets and loose-soil tint from the fine ground, normals recomputed.
+   */
+  syncCoarse(x0: number, z0: number, x1: number, z1: number, deltaAt: (x: number, z: number) => number, looseTint: (x: number, z: number) => number, soil: Color): void {
+    const c = this.coarse;
+    const g = c.grid;
+    const { nr, nc, pos, nor, col } = g;
+    const sc = [soil.r, soil.g, soil.b];
+    let i0 = nr;
+    let i1 = -1;
+    let j0 = nc;
+    let j1 = -1;
+    for (let i = 0; i < nr; i++) {
+      for (let j = 0; j < nc; j++) {
+        const v = i * nc + j;
+        const x = pos[v * 3];
+        const z = pos[v * 3 + 2];
+        if (x < x0 || x > x1 || z < z0 || z > z1) continue;
+        pos[v * 3 + 1] = c.y0[v] + deltaAt(x, z);
+        const t = looseTint(x, z);
+        for (let k = 0; k < 3; k++) col[v * 3 + k] = c.col0[v * 3 + k] + (sc[k] - c.col0[v * 3 + k]) * t;
+        i0 = Math.min(i0, i);
+        i1 = Math.max(i1, i);
+        j0 = Math.min(j0, j);
+        j1 = Math.max(j1, j);
+      }
+    }
+    if (i1 < 0) return;
+    // Normals round the changed vertices, from grid neighbours (as in grid()).
+    const cols = nc - 1;
+    const p = (i: number, j: number, k: number) => pos[(i * nc + (((j % cols) + cols) % cols)) * 3 + k];
+    i0 = Math.max(0, i0 - 1);
+    i1 = Math.min(nr - 1, i1 + 1);
+    j0 = Math.max(0, j0 - 1);
+    j1 = Math.min(nc - 1, j1 + 1);
+    for (let i = i0; i <= i1; i++) {
+      for (let j = j0; j <= j1; j++) {
+        const ip = Math.min(nr - 1, i + 1);
+        const im = Math.max(0, i - 1);
+        const ax = p(ip, j, 0) - p(im, j, 0);
+        const ay = p(ip, j, 1) - p(im, j, 1);
+        const az = p(ip, j, 2) - p(im, j, 2);
+        const bx = p(i, j + 1, 0) - p(i, j - 1, 0);
+        const by = p(i, j + 1, 1) - p(i, j - 1, 1);
+        const bz = p(i, j + 1, 2) - p(i, j - 1, 2);
+        let nx = by * az - bz * ay;
+        let ny = bz * ax - bx * az;
+        let nz = bx * ay - by * ax;
+        const l = Math.hypot(nx, ny, nz);
+        if (l < 1e-9 || c.rings[i] < 1e-3) {
+          nx = 0;
+          ny = 1;
+          nz = 0;
+        } else {
+          const s = ny < 0 ? -1 / l : 1 / l;
+          nx *= s;
+          ny *= s;
+          nz *= s;
+        }
+        const v = i * nc + j;
+        nor[v * 3] = nx;
+        nor[v * 3 + 1] = ny;
+        nor[v * 3 + 2] = nz;
+      }
+    }
+    // Copy into the chunk meshes that hold any of it.
+    for (const ch of c.chunks) {
+      const a0 = Math.max(i0, ch.r0);
+      const a1 = Math.min(i1, ch.r0 + ch.h - 1);
+      const b0 = Math.max(j0, ch.c0);
+      const b1 = Math.min(j1, ch.c0 + ch.w - 1);
+      if (a0 > a1 || b0 > b1) continue;
+      const P = ch.geo.getAttribute('position') as BufferAttribute;
+      const N = ch.geo.getAttribute('normal') as BufferAttribute;
+      const C = ch.geo.getAttribute('color') as BufferAttribute;
+      for (let i = a0; i <= a1; i++) {
+        for (let j = b0; j <= b1; j++) {
+          const src = i * nc + j;
+          const dst = (i - ch.r0) * ch.w + (j - ch.c0);
+          P.setY(dst, pos[src * 3 + 1]);
+          N.setXYZ(dst, nor[src * 3], nor[src * 3 + 1], nor[src * 3 + 2]);
+          C.setXYZ(dst, col[src * 3], col[src * 3 + 1], col[src * 3 + 2]);
+        }
+      }
+      P.needsUpdate = N.needsUpdate = C.needsUpdate = true;
+      ch.geo.computeBoundingSphere();
+    }
+  }
+
   /** Builds the visible ground: pit mesh (chunked for culling), outer ground, sump pond. */
   build(sunDir: Vector3, gravel: Texture, rock: Texture): Group {
     const group = new Group();
     group.name = 'terrain';
-    const mat = terrainMaterial(gravel, rock);
+    const mat = terrainMaterial(gravel, rock, this.hole);
+    this.patchMaterial = terrainMaterial(gravel, rock, null);
+    this.patchMaterial.polygonOffset = true;
+    this.patchMaterial.polygonOffsetFactor = -1;
+    this.patchMaterial.polygonOffsetUnits = -2;
     const sunVis = new SunBaker(this, sunDir);
+    this.sun = sunVis;
 
     // Pit mesh rings: dense on benches near the dozer and at every toe, crest and berm.
     const rings = new Set<number>();
@@ -336,9 +495,13 @@ export class Terrain {
     }
 
     const pit = this.grid(pitRings, 1024, sunVis);
-    for (const g of chunk(pit, 32, [pitRings.findIndex((r) => r >= DOZER_CREST)])) group.add(mesh(g, mat));
+    const chunks = chunk(pit, 32, [pitRings.findIndex((r) => r >= DOZER_CREST)]);
+    for (const c of chunks) group.add(mesh(c.geo, mat));
+    const ys = new Float32Array(pit.nr * pit.nc);
+    for (let v = 0; v < ys.length; v++) ys[v] = pit.pos[v * 3 + 1];
+    this.coarse = { rings: pitRings, cols: 1024, grid: pit, y0: ys, col0: pit.col.slice(), chunks };
     const outer = this.grid(outerRings, 768, null);
-    for (const g of chunk(outer, 16, [])) group.add(mesh(g, mat));
+    for (const c of chunk(outer, 16, [])) group.add(mesh(c.geo, mat));
 
     // Sump pond on the pit floor: still, reflective water.
     const pond = new Mesh(
@@ -427,7 +590,7 @@ export class Terrain {
   private readonly scrubCol = new Color('#7b7446');
   private readonly farCol = new Color('#857a70');
 
-  private colourAt(x: number, y: number, z: number, ny: number, road: number, face: number, out: Color): void {
+  colourAt(x: number, y: number, z: number, ny: number, road: number, face: number, out: Color): void {
     // Strata: layers by height, gently undulating, a few metres thick.
     const yy = y + 2.5 * this.noise.noise(x / 140, z / 140) + 0.8 * this.noise2.noise(x / 25, z / 25);
     const band = Math.floor((yy + 200) / 3.7);
@@ -457,6 +620,25 @@ export class Terrain {
   }
 }
 
+interface Chunk {
+  geo: BufferGeometry;
+  /** First ring and column of the grid it was cut from, and its size in vertices. */
+  r0: number;
+  c0: number;
+  w: number;
+  h: number;
+}
+
+interface Coarse {
+  rings: number[];
+  cols: number;
+  grid: GridData;
+  /** Heights and colours as generated, before any soil was pushed. */
+  y0: Float32Array;
+  col0: Float32Array;
+  chunks: Chunk[];
+}
+
 interface GridData {
   pos: Float32Array;
   nor: Float32Array;
@@ -473,8 +655,8 @@ function dedupe(sorted: number[], eps: number): number[] {
 }
 
 /** Split a grid into sectors (columns) and bands (at ring indices) for frustum culling. */
-function chunk(g: GridData, sectors: number, splits: number[]): BufferGeometry[] {
-  const out: BufferGeometry[] = [];
+function chunk(g: GridData, sectors: number, splits: number[]): Chunk[] {
+  const out: Chunk[] = [];
   const cols = g.nc - 1;
   const per = cols / sectors;
   const bands = [0, ...splits.filter((s) => s > 0), g.nr - 1];
@@ -524,7 +706,7 @@ function chunk(g: GridData, sectors: number, splits: number[]): BufferGeometry[]
       geo.setAttribute('sunVis', new BufferAttribute(vis, 1));
       geo.setIndex(new BufferAttribute(idx, 1));
       geo.computeBoundingSphere();
-      out.push(geo);
+      out.push({ geo, r0, c0, w, h });
     }
   }
   return out;
@@ -541,7 +723,7 @@ function mesh(g: BufferGeometry, mat: MeshStandardMaterial): Mesh {
  * Baked sun shadows for the pit (bench faces shading the benches below):
  * marches toward the sun over a height grid. Soft edges from the closest miss.
  */
-class SunBaker {
+export class SunBaker {
   private readonly cell = 2;
   private readonly x0: number;
   private readonly z0: number;
@@ -602,18 +784,24 @@ class SunBaker {
  * from above, bedded rock on the faces), bump from the detail height, and the
  * baked sun visibility applied to sunlight only.
  */
-function terrainMaterial(gravel: Texture, rock: Texture): MeshStandardMaterial {
+function terrainMaterial(gravel: Texture, rock: Texture, hole: { value: Vector4 } | null): MeshStandardMaterial {
   const mat = new MeshStandardMaterial({ vertexColors: true, roughness: 0.96, metalness: 0, envMapIntensity: 0.75 });
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.tGravel = { value: gravel };
     sh.uniforms.tRock = { value: rock };
+    if (hole) sh.uniforms.uHole = hole;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float sunVis;\nvarying float vSunVis;\nvarying vec3 vTPos;\nvarying vec3 vTNorm;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSunVis = sunVis;\nvTPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvTNorm = normalize(mat3(modelMatrix) * objectNormal);');
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform sampler2D tGravel;\nuniform sampler2D tRock;\nvarying float vSunVis;\nvarying vec3 vTPos;\nvarying vec3 vTNorm;\nfloat detH = 0.5;',
+        `#include <common>\nuniform sampler2D tGravel;\nuniform sampler2D tRock;\nvarying float vSunVis;\nvarying vec3 vTPos;\nvarying vec3 vTNorm;\nfloat detH = 0.5;${hole ? '\nuniform vec4 uHole;' : ''}`,
+      )
+      .replace(
+        '#include <clipping_planes_fragment>',
+        // Where the fine patch is drawn, this mesh steps aside.
+        hole ? '#include <clipping_planes_fragment>\nif (vTPos.x > uHole.x && vTPos.x < uHole.z && vTPos.z > uHole.y && vTPos.z < uHole.w) discard;' : '#include <clipping_planes_fragment>',
       )
       .replace(
         '#include <map_fragment>',
@@ -653,6 +841,6 @@ function terrainMaterial(gravel: Texture, rock: Texture): MeshStandardMaterial {
         ShaderChunk.lights_fragment_begin.replace('getDirectionalLightInfo( directionalLight, directLight );', 'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= vSunVis;'),
       );
   };
-  mat.customProgramCacheKey = () => 'mine-terrain';
+  mat.customProgramCacheKey = () => (hole ? 'mine-terrain' : 'mine-terrain-patch');
   return mat;
 }
