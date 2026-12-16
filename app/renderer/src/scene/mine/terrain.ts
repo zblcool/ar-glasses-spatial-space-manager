@@ -35,6 +35,10 @@ export const BENCH_H = 15;
 const FACE_RUN = 5;
 const FLOOR_RHO = 60;
 const FLOOR_H = -75;
+/** The sump on the pit floor (mine frame, half-axes in m), off to the side, clear of the haul drill's roads. */
+const SUMP = { x: 22, z: -146, rx: 15, rz: 10 };
+/** Its water level: the ground at the bowl's rim. */
+const SUMP_LEVEL = FLOOR_H - 0.9;
 /**
  * Bench widths from the floor up. The fourth (-15 m) is wide: the excavator
  * loads there. The fifth is the dozer's working bench.
@@ -210,8 +214,10 @@ export class Terrain {
     out.ao = 1;
     out.road = 0;
     if (rho < f0.toe + this.wobble(0, th) - 1) {
-      // Pit floor: a shallow dish toward a sump.
-      out.h = FLOOR_H - 0.8 * (1 - smoothstep(0, FLOOR_RHO, rho)) + 0.15 * this.noise.noise(x / 9, z / 9);
+      // Pit floor: a shallow dish draining to the sump, a bowl that holds water.
+      const ds = Math.hypot((x - SUMP.x) / KX, z - SUMP.z);
+      const e = Math.hypot((x - SUMP.x) / SUMP.rx, (z - SUMP.z) / SUMP.rz);
+      out.h = FLOOR_H - 0.5 * (1 - smoothstep(0, FLOOR_RHO, ds)) - 1.1 * (1 - smoothstep(0.55, 1.35, e)) + 0.15 * this.noise.noise(x / 9, z / 9);
       const toe = f0.toe + this.wobble(0, th);
       out.ao = 1 - 0.3 * Math.exp(-Math.max(0, toe - rho) / 4);
       out.h += 2 * Math.pow(clamp01(1 - (toe - rho) / 4), 2); // scree at the toe
@@ -623,9 +629,8 @@ export class Terrain {
       new MeshStandardMaterial({ color: '#33403a', roughness: 0.04, metalness: 0, envMapIntensity: 1.1 }),
     );
     pond.rotation.x = -Math.PI / 2;
-    const [px, pz] = this.polarToXZ(10, Math.PI * 0.95);
-    pond.position.set(px, FLOOR_H - 0.45, pz);
-    pond.scale.set(26, 17, 1);
+    pond.position.set(SUMP.x, SUMP_LEVEL, SUMP.z);
+    pond.scale.set(SUMP.rx * 1.3, SUMP.rz * 1.3, 1);
     pond.receiveShadow = true;
     pond.userData.pond = true;
     group.add(pond);
