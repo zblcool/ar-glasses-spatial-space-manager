@@ -32,7 +32,8 @@ type Drag =
 export interface InteractionHooks {
   recenter(): void;
   toggleDebug(): void;
-  toggleHelp(): void;
+  /** shift: ⇧H (in the Dozer Cab it folds the 360° panel). */
+  toggleHelp(shift: boolean): void;
   adjustSmoothing(delta: number): void;
   toggleFullscreen(): void;
   nextDisplay(): void;
@@ -604,7 +605,7 @@ export class Interaction {
       case 'h':
       case 'H':
       case '?':
-        this.hooks.toggleHelp();
+        this.hooks.toggleHelp(e.key === 'H');
         break;
       case '9':
         this.hooks.adjustSmoothing(-0.05);
@@ -642,7 +643,7 @@ export const HELP: Array<[string, string]> = [
   ['T', 'cinema: send screen far away, huge'],
   ['V', 'see-through: camera → outlines only → off'],
   ['B', 'Dozer Cab: sit in a dozer at an open-pit mine (the screens are put away) · B again: panorama'],
-  ['H', 'Dozer Cab: show / fold the key guide beside the windscreen'],
+  ['H  ⇧H', 'Dozer Cab: show / fold the key guide · the floating 360° view'],
   ['Enter', 'Dozer Cab: drive · W/S go · A/D steer · ↑↓ blade · ←→ tilt · Q/E gear · ⌫ back to start · N sound · Esc park (or a gamepad)'],
   ['U', 'Dozer Cab: next view (cab · chase · sand table) · Z/⇧Z zoom · I/K seat or height · J/L round'],
   ['Y  ⇧Y', 'Dozer Cab: see through the machine (360° cameras) · next camera on the 360° display'],

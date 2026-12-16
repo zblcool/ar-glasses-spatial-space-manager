@@ -84,6 +84,8 @@ export class MineScene {
   private readonly surroundState: SurroundState;
   /** The cameras still need their turn this frame (after the first eye's view). */
   private surroundDue = false;
+  /** The floating 360° panel is in front of the eyes (set by the app each frame): run the cameras every frame. */
+  surroundWatched = false;
   readonly training: Training;
   readonly vehicle = new Vehicle();
   readonly input = new DriveInput();
@@ -308,7 +310,7 @@ export class MineScene {
     g.view = this.view.mode;
     g.seeThrough = this.surround.seeThrough;
     g.drill = this.training.name;
-    g.gear = `${v.gear} 档`;
+    g.gear = ['1st', '2nd', '3rd'][v.gear - 1];
     g.push = Math.min(1, v.load / v.pushStall);
     g.slow = v.pushStart / v.pushStall;
     g.gearN = v.gear;
@@ -569,7 +571,7 @@ export class MineScene {
     sv.update(ss, t);
     // The cameras run flat out while their pictures are looked at (the display in view, or
     // see-through), else at a quarter of the rate, just keeping the memory of the ground fresh.
-    sv.everyN = sv.seeThrough || this.displayInView(head) ? 1 : 4;
+    sv.everyN = sv.seeThrough || this.surroundWatched || this.displayInView(head) ? 1 : 4;
     sv.active = true;
     this.surroundDue = true;
 

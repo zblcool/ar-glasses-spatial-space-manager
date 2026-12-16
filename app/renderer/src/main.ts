@@ -13,6 +13,7 @@ import { Panorama, PANORAMA_RADIUS } from './scene/Panorama';
 import { Passthrough, type PassthroughState } from './scene/Passthrough';
 import { ScreenManager } from './screens/ScreenManager';
 import { anglesFromDirection, LIMITS, type ScreenLayout, type VirtualScreen } from './screens/VirtualScreen';
+import { SurroundPanel } from './ui/SurroundPanel';
 import { KeyGuide } from './ui/KeyGuide';
 import { ControlCenter, type ControlAction } from './ui/ControlCenter';
 import { Cursor3D } from './ui/Cursor3D';
@@ -130,6 +131,8 @@ async function boot() {
   scene.add(screens.workspace);
   // Dozer Cab key guide, left of the windscreen (H folds it).
   const keyGuide = new KeyGuide(screens.workspace);
+  // ... and the 360° view right of it (made with the mine: it shares the dash display's shader; ⇧H folds it).
+  let surroundPanel: SurroundPanel | null = null;
 
   const controlCenter = new ControlCenter();
   scene.add(controlCenter.mesh);
@@ -345,7 +348,7 @@ async function boot() {
       overlay.toggleDebug();
       pushControlState();
     },
-    toggleHelp: () => (mineShown() ? keyGuide.toggle() : overlay.toggleHelp()),
+    toggleHelp: (shift) => (!mineShown() ? overlay.toggleHelp() : shift ? surroundPanel?.toggle() : keyGuide.toggle()),
     adjustSmoothing: (d: number) => {
       tracker.smoothing = MathUtils.clamp(Math.round((tracker.smoothing + d) * 100) / 100, 0, 0.95);
       prefs.smoothing = tracker.smoothing;
@@ -589,6 +592,9 @@ async function boot() {
     }
     if (withMine) mine!.update(camera, dt);
     keyGuide.update(withMine ? mine!.guideState() : null);
+    if (withMine && !surroundPanel) surroundPanel = new SurroundPanel(screens.workspace, mine!.surround.display);
+    surroundPanel?.update(withMine);
+    if (withMine) mine!.surroundWatched = surroundPanel!.watched(camera);
 
     /** The mine (own clip planes, tone mapping, shadows) first, then the workspace over it. */
     const draw = (eye: PerspectiveCamera) => {

@@ -38,37 +38,37 @@ interface Section {
 
 const SECTIONS: Section[] = [
   {
-    title: '驾驶 DRIVE',
+    title: 'DRIVE',
     color: '#ffb43c',
     rows: [
-      { keys: ['Enter'], codes: ['Enter'], label: '启动 / 停车', pad: 'Start', value: (s) => (s.driving ? (s.source === 'pad' ? '手柄驾驶中' : '驾驶中') : '已停车') },
-      { keys: ['W', 'S'], codes: ['KeyW', 'KeyS'], label: '前进 / 后退', pad: '左摇杆 ↕', drive: true },
-      { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: '左转 / 右转', pad: '左摇杆 ↔', drive: true },
-      { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: '铲刀 升 / 降', pad: '右摇杆 ↕', drive: true },
-      { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: '铲刀 左右倾', pad: '右摇杆 ↔', drive: true },
-      { keys: ['Q', 'E'], codes: ['KeyQ', 'KeyE'], label: '降档 / 升档', pad: 'LB RB', drive: true, value: (s) => s.gear },
-      { keys: ['⌫'], codes: ['Backspace'], label: '回到起点', pad: 'Back', drive: true },
-      { keys: ['N'], codes: ['KeyN'], label: '声音 开 / 关', pad: 'Y', drive: true },
+      { keys: ['Enter'], codes: ['Enter'], label: 'Drive / park', pad: 'Start', value: (s) => (s.driving ? (s.source === 'pad' ? 'Pad' : 'Driving') : 'Parked') },
+      { keys: ['W', 'S'], codes: ['KeyW', 'KeyS'], label: 'Forward / reverse', pad: 'L stick ↕', drive: true },
+      { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Steer left / right', pad: 'L stick ↔', drive: true },
+      { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Blade up / down', pad: 'R stick ↕', drive: true },
+      { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Blade tilt', pad: 'R stick ↔', drive: true },
+      { keys: ['Q', 'E'], codes: ['KeyQ', 'KeyE'], label: 'Gear down / up', pad: 'LB RB', drive: true, value: (s) => s.gear },
+      { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back', drive: true },
+      { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: 'Y', drive: true },
     ],
   },
   {
-    title: '视角 VIEW',
+    title: 'VIEW',
     color: '#6ec8ff',
     rows: [
-      { keys: ['U'], codes: ['KeyU'], label: '驾驶舱 · 跟随 · 沙盘', pad: 'X', value: (s) => ({ cab: '驾驶舱', chase: '跟随', table: '沙盘' })[s.view] },
-      { keys: ['Z', '⇧Z'], codes: ['KeyZ', ''], label: '拉远 / 拉近', pad: 'LT RT' },
-      { keys: ['I', 'K'], codes: ['KeyI', 'KeyK'], label: '座椅 / 高度', pad: '十字 ↕' },
-      { keys: ['J', 'L'], codes: ['KeyJ', 'KeyL'], label: '左右环绕', pad: '十字 ↔' },
+      { keys: ['U'], codes: ['KeyU'], label: 'Cab · chase · table', pad: 'X', value: (s) => ({ cab: 'Cab', chase: 'Chase', table: 'Table' })[s.view] },
+      { keys: ['Z', '⇧Z'], codes: ['KeyZ', ''], label: 'Zoom out / in', pad: 'LT RT' },
+      { keys: ['I', 'K'], codes: ['KeyI', 'KeyK'], label: 'Seat / height', pad: 'D-pad ↕' },
+      { keys: ['J', 'L'], codes: ['KeyJ', 'KeyL'], label: 'Orbit', pad: 'D-pad ↔' },
     ],
   },
   {
-    title: '360° 与训练 TRAINING',
+    title: '360° & TRAINING',
     color: '#7be0a0',
     rows: [
-      { keys: ['Y'], codes: ['KeyY'], label: '透视机身 (360°)', pad: 'A', value: (s) => (s.seeThrough ? '开' : '关') },
-      { keys: ['⇧Y'], codes: [''], label: '360° 屏换摄像头', pad: '' },
-      { keys: ['T'], codes: ['KeyT'], label: '下一个训练', pad: 'B', drive: true, value: (s) => s.drill || '自由驾驶' },
-      { keys: ['⇧T'], codes: [''], label: '训练重新开始', pad: '', drive: true },
+      { keys: ['Y'], codes: ['KeyY'], label: 'See through machine', pad: 'A', value: (s) => (s.seeThrough ? 'On' : 'Off') },
+      { keys: ['⇧Y'], codes: [''], label: '360° camera', pad: '' },
+      { keys: ['T'], codes: ['KeyT'], label: 'Next drill', pad: 'B', drive: true, value: (s) => s.drill || 'Free' },
+      { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '', drive: true },
     ],
   },
 ];
@@ -150,11 +150,11 @@ export class KeyGuide {
     g.textBaseline = 'middle';
     g.fillStyle = '#fff';
     g.font = `700 40px ${UI_FONT}`;
-    g.fillText('快捷键', PAD, 52);
+    g.fillText('Keys', PAD, 52);
     g.fillStyle = 'rgba(255,255,255,0.5)';
     g.font = `500 24px ${UI_FONT}`;
-    g.fillText('DOZER CAB', PAD + 132, 56);
-    const chip = s.driving ? (s.source === 'pad' ? '● 手柄驾驶' : '● 键盘驾驶') : '○ 已停车 · Enter 启动';
+    g.fillText('DOZER CAB', PAD + 104, 56);
+    const chip = s.driving ? (s.source === 'pad' ? '● Driving · gamepad' : '● Driving · keys') : '○ Parked · Enter to drive';
     g.font = `600 24px ${UI_FONT}`;
     const cw = g.measureText(chip).width + 36;
     roundRect(g, W - PAD - cw, 32, cw, 44, 22);
@@ -173,7 +173,7 @@ export class KeyGuide {
       g.fillStyle = 'rgba(255,255,255,0.35)';
       g.font = `500 20px ${UI_FONT}`;
       g.textAlign = 'right';
-      g.fillText('手柄', W - PAD - 8, y + SEC_HEAD / 2 + 2);
+      g.fillText('Gamepad', W - PAD - 8, y + SEC_HEAD / 2 + 2);
       g.textAlign = 'left';
       y += SEC_HEAD;
       roundRect(g, PAD - 8, y - 4, W - 2 * PAD + 16, sec.rows.length * ROW_H + 8, 20);
@@ -189,7 +189,7 @@ export class KeyGuide {
     g.fillStyle = 'rgba(255,255,255,0.55)';
     g.font = `500 23px ${UI_FONT}`;
     g.textAlign = 'center';
-    g.fillText('H 收起此面板   ·   B 回到桌面全景', W / 2, H - FOOT_H / 2 - 2);
+    g.fillText('H  hide this guide   ·   ⇧H  360° view   ·   B  back to the desktop', W / 2, H - FOOT_H / 2 - 2);
     g.textAlign = 'left';
     this.panel.material.map!.needsUpdate = true;
   }
@@ -253,13 +253,13 @@ export class KeyGuide {
   }
 
   private loadBar(g: CanvasRenderingContext2D, s: GuideState, x: number, y: number, w: number): void {
-    const label = '铲刀负荷';
+    const label = 'Blade load';
     g.font = `600 20px ${UI_FONT}`;
     g.fillStyle = 'rgba(255,255,255,0.6)';
     g.fillText(label, x, y);
     const bx = x + g.measureText(label).width + 16;
-    const low = s.gearN > 1 ? ' / 换 1 档' : '';
-    const hint = s.push >= 0.98 ? `推不动 · 抬铲 / 后退${low}` : s.push > s.slow ? `变慢了 · 稍抬铲${low}` : '';
+    const low = s.gearN > 1 ? ' · 1st gear' : '';
+    const hint = s.push >= 0.98 ? `Stalled · lift, back up${low}` : s.push > s.slow ? `Slowing · lift a little${low}` : '';
     const hw = hint ? g.measureText(hint).width + 16 : 0;
     const bw = w - (bx - x) - hw;
     roundRect(g, bx, y - 7, bw, 14, 7);
@@ -294,7 +294,7 @@ export class KeyGuide {
     g.fillText('H', 34, 33);
     g.textAlign = 'left';
     g.font = `600 24px ${UI_FONT}`;
-    g.fillText('快捷键', 68, 33);
+    g.fillText('Keys', 68, 33);
     this.pill.material.map!.needsUpdate = true;
   }
 

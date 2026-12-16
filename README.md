@@ -248,7 +248,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **R** | recenter heading (yaw only; pitch/roll stay gravity-aligned) |
 | **9 / 0** | less / more smoothing |
 | **D** | debug overlay (FPS, pose rate, pose latency, helper status) |
-| **H** | help (in the Dozer Cab: show / fold the key guide) · **Esc** deselect · **⇧⌫** reset layout |
+| **H** / **⇧H** | help (in the Dozer Cab: show / fold the key guide / the floating 360° view) · **Esc** deselect · **⇧⌫** reset layout |
 | **F** / **M** / **P** | fullscreen / move window to next display / setup & permissions screen |
 | **⌃⌥Q** | leave the glasses view (global escape hatch) |
 | hand (Hands on) | point your index finger to move the dot · tap the finger (a quick dip, like a key) = click · tap and keep it down, then move = drag · a quick jab forward, or a pinch, also clicks · hold a screen and push the hand away / pull it back = move it farther / nearer in space |
@@ -271,7 +271,9 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 - **Outside:** the engine hood with the exhaust stack and precleaner, the blade with spoil against it, the tracks and the ripper. Beyond, the pit: 15 m benches with safety berms, rock strata, two haul ramps, a waste dump, a processing plant and power line on the far rim, and mountains in the haze.
 - **What moves:** six haul trucks come down a ramp to a loading point ahead on the left and wait under the excavator for three passes. Then they climb back out over the rim, slower uphill and when loaded, throwing up dust. A light tower, a pickup and a blasthole drill stand nearby.
 
-**Key guide.** A glass card left of the windscreen lists every key with its gamepad button and what it does, in Chinese. Keys light up while you hold them; driving keys are dimmed while parked; beside them are the live gear, view, see-through and drill, and at the top a blade-load bar with a hint when the push is slowing or stalled. **H** folds it to a small tab and back (remembered). It is a 3D panel, so it shows on the glasses in side-by-side stereo too.
+**Key guide.** A glass card left of the windscreen lists every key with its gamepad button and what it does. Keys light up while you hold them; driving keys are dimmed while parked; beside them are the live gear, view, see-through and drill, and at the top a blade-load bar with a hint when the push is slowing or stalled. **H** folds it to a small tab and back (remembered). It is a 3D panel, so it shows on the glasses in side-by-side stereo too.
+
+**Floating 360° view.** The 360° display's picture also floats right of the windscreen, a mirror of the key guide and big enough to drive by: the stitched bird's-eye view, one camera's picture and the drill's numbers, the same as the display on the dash (it shares its shader, so it costs one quad). **⇧H** folds it to a tab and back (remembered). While it's in front of you the 360° cameras run every frame.
 
 **Driving.** The look-around still works while you drive: the camera rides with the cab, so you can turn your head to watch the blade or check behind.
 
@@ -555,7 +557,7 @@ Behaviour observed on the real device:
 - Recenter happens in software and only affects yaw. The `R` key doesn't call `xr_device_provider_reset_origin_carina`.
 - Default FOV (29° vertical) is an **assumption** based on a ~52° diagonal FOV and a 16:10 panel. Adjust `FOV_Y` once you try it in the glasses.
 - Mono rendering only (no SBS stereo / 3D mode).
-- Dozer Cab's frame rate has not been measured on the glasses yet; it was only rendered in a software-GL browser. The driving and soil add about 0.3 ms of CPU a frame there. To keep it smooth the pit is drawn in three levels of detail (full near the dozer, ½ and ¼ of the grid from 50° and 110° round the pit), which takes the mine from about 765 k to 520 k triangles a frame; the sky is drawn last so the ground hides most of it; and the 360° cameras (70 m far plane, coarsest terrain, about 240 k triangles) take their pictures every 4th frame unless the 360° display is in view or you see through the machine. The desktop screens are put away in the Dozer Cab. If it drops below 60 fps on an M-series Mac, lower `this.sun.shadow.mapSize` (4096) in `MineScene.ts` first.
+- Dozer Cab's frame rate has not been measured on the glasses yet; it was only rendered in a software-GL browser. The driving and soil add about 0.3 ms of CPU a frame there. To keep it smooth the pit is drawn in three levels of detail (full near the dozer, ½ and ¼ of the grid from 50° and 110° round the pit), which takes the mine from about 765 k to 520 k triangles a frame; the sky is drawn last so the ground hides most of it; and the 360° cameras (70 m far plane, coarsest terrain, about 240 k triangles) take their pictures every 4th frame unless the 360° display (on the dash or floating) is in view or you see through the machine. The desktop screens are put away in the Dozer Cab. If it drops below 60 fps on an M-series Mac, lower `this.sun.shadow.mapSize` (4096) in `MineScene.ts` first.
 - Dozer Cab's sound was checked by measuring levels and spectra of rendered audio, not by ear on the glasses. If it's too loud or quiet, change `sp.master` in `MineScene.hear()`.
 - Dozer Cab driving was tested with the keyboard and a simulated gamepad, not yet with a real Bluetooth pad. Pads that don't report the standard layout (`mapping: 'standard'`) may have their sticks or buttons swapped.
 - The `.app` is for personal use on this Mac. Distributing it would mean redistributing `libglasses.dylib` + `libcarina_vio.dylib` (a licensing question for VITURE), plus proper signing and notarization.
