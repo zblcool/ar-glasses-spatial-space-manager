@@ -107,6 +107,9 @@ export interface DozerState {
   gear: string;
   speed: number;
   load: number;
+  /** Load where the push slows, and where it stalls, in this gear (m^3). */
+  loadSlow: number;
+  loadStall: number;
   mode: string;
   /** For the attitude display on the left pillar. */
   attitude: Attitude;
@@ -807,7 +810,7 @@ class CabDisplay {
       ['FUEL', 0.68, '#3ddc84', '68%'],
       ['COOLANT', 0.52, '#7fd4ff', '88°C'],
       ['HYD OIL', 0.41, '#7fd4ff', '61°C'],
-      ['BLADE LOAD', Math.min(1, st.load / 12), st.load > 14 ? '#ff5040' : '#ffb21a', `${st.load.toFixed(1)} m³`],
+      ['BLADE LOAD', Math.min(1, st.load / st.loadStall), st.load > st.loadSlow ? '#ff5040' : '#ffb21a', `${st.load.toFixed(1)} / ${st.loadStall.toFixed(0)} m³`],
     ];
     bars.forEach(([label, v, col, val], i) => {
       const y = 78 + i * 62;

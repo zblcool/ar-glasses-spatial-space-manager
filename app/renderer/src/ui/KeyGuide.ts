@@ -1,0 +1,309 @@
+import { Euler, Group, MathUtils, Mesh, MeshBasicMaterial, PlaneGeometry, type Object3D } from 'three';
+import { canvasTexture, glassCard, makeCanvas, roundRect, UI_FONT } from './canvasKit';
+import { directionFromAngles } from '../screens/VirtualScreen';
+
+/** What the guide shows about the Dozer Cab this frame. */
+export interface GuideState {
+  driving: boolean;
+  source: 'keys' | 'pad' | null;
+  view: 'cab' | 'chase' | 'table';
+  seeThrough: boolean;
+  drill: string;
+  gear: string;
+  /** Blade load 0..1 of what it can push in this gear (1 = stalls). */
+  push: number;
+  /** Where on that scale the heap starts to slow the push. */
+  slow: number;
+  /** Gear 1..3. */
+  gearN: number;
+  held: (code: string) => boolean;
+}
+
+interface Row {
+  keys: string[];
+  /** KeyboardEvent.code per keycap, to light it while held. */
+  codes: string[];
+  label: string;
+  pad: string;
+  /** Only works while driving. */
+  drive?: boolean;
+  value?: (s: GuideState) => string;
+}
+
+interface Section {
+  title: string;
+  color: string;
+  rows: Row[];
+}
+
+const SECTIONS: Section[] = [
+  {
+    title: '驾驶 DRIVE',
+    color: '#ffb43c',
+    rows: [
+      { keys: ['Enter'], codes: ['Enter'], label: '启动 / 停车', pad: 'Start', value: (s) => (s.driving ? (s.source === 'pad' ? '手柄驾驶中' : '驾驶中') : '已停车') },
+      { keys: ['W', 'S'], codes: ['KeyW', 'KeyS'], label: '前进 / 后退', pad: '左摇杆 ↕', drive: true },
+      { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: '左转 / 右转', pad: '左摇杆 ↔', drive: true },
+      { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: '铲刀 升 / 降', pad: '右摇杆 ↕', drive: true },
+      { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: '铲刀 左右倾', pad: '右摇杆 ↔', drive: true },
+      { keys: ['Q', 'E'], codes: ['KeyQ', 'KeyE'], label: '降档 / 升档', pad: 'LB RB', drive: true, value: (s) => s.gear },
+      { keys: ['⌫'], codes: ['Backspace'], label: '回到起点', pad: 'Back', drive: true },
+      { keys: ['N'], codes: ['KeyN'], label: '声音 开 / 关', pad: 'Y', drive: true },
+    ],
+  },
+  {
+    title: '视角 VIEW',
+    color: '#6ec8ff',
+    rows: [
+      { keys: ['U'], codes: ['KeyU'], label: '驾驶舱 · 跟随 · 沙盘', pad: 'X', value: (s) => ({ cab: '驾驶舱', chase: '跟随', table: '沙盘' })[s.view] },
+      { keys: ['Z', '⇧Z'], codes: ['KeyZ', ''], label: '拉远 / 拉近', pad: 'LT RT' },
+      { keys: ['I', 'K'], codes: ['KeyI', 'KeyK'], label: '座椅 / 高度', pad: '十字 ↕' },
+      { keys: ['J', 'L'], codes: ['KeyJ', 'KeyL'], label: '左右环绕', pad: '十字 ↔' },
+    ],
+  },
+  {
+    title: '360° 与训练 TRAINING',
+    color: '#7be0a0',
+    rows: [
+      { keys: ['Y'], codes: ['KeyY'], label: '透视机身 (360°)', pad: 'A', value: (s) => (s.seeThrough ? '开' : '关') },
+      { keys: ['⇧Y'], codes: [''], label: '360° 屏换摄像头', pad: '' },
+      { keys: ['T'], codes: ['KeyT'], label: '下一个训练', pad: 'B', drive: true, value: (s) => s.drill || '自由驾驶' },
+      { keys: ['⇧T'], codes: [''], label: '训练重新开始', pad: '', drive: true },
+    ],
+  },
+];
+
+const W = 900;
+const PAD = 34;
+const ROW_H = 58;
+const HEAD_H = 122;
+const SEC_HEAD = 52;
+const SEC_GAP = 18;
+const FOOT_H = 70;
+const H = HEAD_H + SECTIONS.reduce((a, s) => a + SEC_HEAD + s.rows.length * ROW_H + SEC_GAP, 0) + FOOT_H;
+const PANEL_W = 0.42;
+const PILL_W = 240;
+const PILL_H = 64;
+const STORE = 'vow.mine.keyGuide';
+
+/**
+ * Dozer Cab key guide: a glass card beside the view (left of the windscreen) with every key, its
+ * gamepad button and what it does, lit while held, with the live state (gear, view, drill) beside
+ * it. A 3D panel so it reaches both eyes on the glasses. H folds it to a small tab.
+ */
+export class KeyGuide {
+  readonly root = new Group();
+  private readonly panel: Mesh<PlaneGeometry, MeshBasicMaterial>;
+  private readonly pill: Mesh<PlaneGeometry, MeshBasicMaterial>;
+  private readonly canvas = makeCanvas(W, H);
+  private readonly pillCanvas = makeCanvas(PILL_W, PILL_H);
+  private open = localStorage.getItem(STORE) !== '0';
+  private sig = '';
+
+  constructor(parent: Object3D, yawDeg = 43, pitchDeg = 4, dist = 1.05) {
+    const mat = (c: HTMLCanvasElement) =>
+      new MeshBasicMaterial({ map: canvasTexture(c), transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
+    this.panel = new Mesh(new PlaneGeometry(PANEL_W, PANEL_W * (H / W)), mat(this.canvas[0]));
+    const pillW = PANEL_W * (PILL_W / W) * 1.3;
+    this.pill = new Mesh(new PlaneGeometry(pillW, pillW * (PILL_H / PILL_W)), mat(this.pillCanvas[0]));
+    for (const m of [this.panel, this.pill]) m.renderOrder = 40;
+    // Panel top stays where the folded tab sits.
+    this.pill.position.y = (PANEL_W * (H / W)) / 2 - (pillW * (PILL_H / PILL_W)) / 2;
+    this.root.add(this.panel, this.pill);
+    this.root.position.copy(directionFromAngles(yawDeg, pitchDeg).multiplyScalar(dist));
+    this.root.quaternion.setFromEuler(new Euler(MathUtils.degToRad(pitchDeg), MathUtils.degToRad(yawDeg), 0, 'YXZ'));
+    this.root.visible = false;
+    parent.add(this.root);
+    this.drawPill();
+  }
+
+  get isOpen(): boolean {
+    return this.open;
+  }
+
+  toggle(): void {
+    this.open = !this.open;
+    localStorage.setItem(STORE, this.open ? '1' : '0');
+  }
+
+  /** Per frame. state null: the mine is not on screen. */
+  update(state: GuideState | null): void {
+    this.root.visible = !!state;
+    if (!state) return;
+    this.panel.visible = this.open;
+    this.pill.visible = !this.open;
+    if (!this.open) return;
+    let held = '';
+    for (const s of SECTIONS) for (const r of s.rows) for (const c of r.codes) held += c && state.held(c) ? '1' : '0';
+    const sig = [state.driving, state.source, state.view, state.seeThrough, state.drill, state.gear, Math.round(state.push * 20), state.slow, held].join('|');
+    if (sig === this.sig) return;
+    this.sig = sig;
+    this.draw(state);
+  }
+
+  private draw(s: GuideState): void {
+    const [, g] = this.canvas;
+    g.clearRect(0, 0, W, H);
+    glassCard(g, 2, 2, W - 4, H - 4, 40, 0.9);
+
+    // Header: title, state chip, how to fold.
+    g.textBaseline = 'middle';
+    g.fillStyle = '#fff';
+    g.font = `700 40px ${UI_FONT}`;
+    g.fillText('快捷键', PAD, 52);
+    g.fillStyle = 'rgba(255,255,255,0.5)';
+    g.font = `500 24px ${UI_FONT}`;
+    g.fillText('DOZER CAB', PAD + 132, 56);
+    const chip = s.driving ? (s.source === 'pad' ? '● 手柄驾驶' : '● 键盘驾驶') : '○ 已停车 · Enter 启动';
+    g.font = `600 24px ${UI_FONT}`;
+    const cw = g.measureText(chip).width + 36;
+    roundRect(g, W - PAD - cw, 32, cw, 44, 22);
+    g.fillStyle = s.driving ? 'rgba(90,210,130,0.28)' : 'rgba(255,180,60,0.28)';
+    g.fill();
+    g.fillStyle = s.driving ? '#9ff0b8' : '#ffd28a';
+    g.fillText(chip, W - PAD - cw + 18, 55);
+    // Blade load bar: what stalls a push.
+    this.loadBar(g, s, PAD, 94, W - 2 * PAD);
+
+    let y = HEAD_H;
+    for (const sec of SECTIONS) {
+      g.fillStyle = sec.color;
+      g.font = `700 24px ${UI_FONT}`;
+      g.fillText(sec.title, PAD + 6, y + SEC_HEAD / 2 + 2);
+      g.fillStyle = 'rgba(255,255,255,0.35)';
+      g.font = `500 20px ${UI_FONT}`;
+      g.textAlign = 'right';
+      g.fillText('手柄', W - PAD - 8, y + SEC_HEAD / 2 + 2);
+      g.textAlign = 'left';
+      y += SEC_HEAD;
+      roundRect(g, PAD - 8, y - 4, W - 2 * PAD + 16, sec.rows.length * ROW_H + 8, 20);
+      g.fillStyle = 'rgba(255,255,255,0.05)';
+      g.fill();
+      for (const r of sec.rows) {
+        this.row(g, r, s, sec.color, y);
+        y += ROW_H;
+      }
+      y += SEC_GAP;
+    }
+
+    g.fillStyle = 'rgba(255,255,255,0.55)';
+    g.font = `500 23px ${UI_FONT}`;
+    g.textAlign = 'center';
+    g.fillText('H 收起此面板   ·   B 回到桌面全景', W / 2, H - FOOT_H / 2 - 2);
+    g.textAlign = 'left';
+    this.panel.material.map!.needsUpdate = true;
+  }
+
+  private row(g: CanvasRenderingContext2D, r: Row, s: GuideState, color: string, y: number): void {
+    const dim = r.drive && !s.driving;
+    const cy = y + ROW_H / 2;
+    g.globalAlpha = dim ? 0.42 : 1;
+    let x = PAD + 4;
+    r.keys.forEach((k, i) => {
+      x += this.keycap(g, k, x, cy, !!r.codes[i] && s.held(r.codes[i]), color) + 8;
+    });
+    g.fillStyle = '#fff';
+    g.font = `500 27px ${UI_FONT}`;
+    g.fillText(r.label, Math.max(x + 10, PAD + 196), cy + 1);
+    const lw = g.measureText(r.label).width;
+    let right = W - PAD - 8;
+    if (r.pad) {
+      g.font = `600 21px ${UI_FONT}`;
+      const pw = g.measureText(r.pad).width + 22;
+      roundRect(g, right - pw, cy - 16, pw, 32, 16);
+      g.strokeStyle = 'rgba(255,255,255,0.28)';
+      g.lineWidth = 1.5;
+      g.stroke();
+      g.fillStyle = 'rgba(255,255,255,0.7)';
+      g.fillText(r.pad, right - pw + 11, cy + 1);
+      right -= pw + 14;
+    }
+    const v = r.value?.(s);
+    if (v) {
+      g.font = `700 23px ${UI_FONT}`;
+      const vw = g.measureText(v).width;
+      const minX = Math.max(x + 10, PAD + 196) + lw + 16;
+      if (right - vw >= minX) {
+        g.fillStyle = color;
+        g.fillText(v, right - vw, cy + 1);
+      }
+    }
+    g.globalAlpha = 1;
+  }
+
+  /** A key cap; returns its width. */
+  private keycap(g: CanvasRenderingContext2D, k: string, x: number, cy: number, held: boolean, color: string): number {
+    g.font = `700 24px ${UI_FONT}`;
+    const w = Math.max(46, g.measureText(k).width + 26);
+    const h = 42;
+    roundRect(g, x, cy - h / 2 + 2, w, h, 10);
+    g.fillStyle = 'rgba(0,0,0,0.35)';
+    g.fill();
+    roundRect(g, x, cy - h / 2 - (held ? 0 : 2), w, h, 10);
+    g.fillStyle = held ? color : 'rgba(255,255,255,0.16)';
+    g.fill();
+    g.strokeStyle = held ? '#fff' : 'rgba(255,255,255,0.35)';
+    g.lineWidth = 1.5;
+    g.stroke();
+    g.fillStyle = held ? '#111' : '#fff';
+    g.textAlign = 'center';
+    g.fillText(k, x + w / 2, cy - (held ? 0 : 1));
+    g.textAlign = 'left';
+    return w;
+  }
+
+  private loadBar(g: CanvasRenderingContext2D, s: GuideState, x: number, y: number, w: number): void {
+    const label = '铲刀负荷';
+    g.font = `600 20px ${UI_FONT}`;
+    g.fillStyle = 'rgba(255,255,255,0.6)';
+    g.fillText(label, x, y);
+    const bx = x + g.measureText(label).width + 16;
+    const low = s.gearN > 1 ? ' / 换 1 档' : '';
+    const hint = s.push >= 0.98 ? `推不动 · 抬铲 / 后退${low}` : s.push > s.slow ? `变慢了 · 稍抬铲${low}` : '';
+    const hw = hint ? g.measureText(hint).width + 16 : 0;
+    const bw = w - (bx - x) - hw;
+    roundRect(g, bx, y - 7, bw, 14, 7);
+    g.fillStyle = 'rgba(255,255,255,0.12)';
+    g.fill();
+    const p = Math.min(1, s.push);
+    if (p > 0.005) {
+      roundRect(g, bx, y - 7, Math.max(14, bw * p), 14, 7);
+      g.fillStyle = p >= 0.98 ? '#ff5a4a' : p > s.slow ? '#ffb43c' : '#7be0a0';
+      g.fill();
+    }
+    // Tick where it starts to slow.
+    g.fillStyle = 'rgba(255,255,255,0.55)';
+    g.fillRect(bx + bw * s.slow - 1, y - 11, 2, 22);
+    if (hint) {
+      g.fillStyle = p >= 0.98 ? '#ff8a7a' : '#ffd28a';
+      g.fillText(hint, bx + bw + 16, y);
+    }
+  }
+
+  private drawPill(): void {
+    const [, g] = this.pillCanvas;
+    g.clearRect(0, 0, PILL_W, PILL_H);
+    glassCard(g, 2, 2, PILL_W - 4, PILL_H - 4, 30, 0.7);
+    g.textBaseline = 'middle';
+    roundRect(g, 14, 13, 40, 38, 9);
+    g.fillStyle = 'rgba(255,255,255,0.2)';
+    g.fill();
+    g.fillStyle = '#fff';
+    g.font = `700 22px ${UI_FONT}`;
+    g.textAlign = 'center';
+    g.fillText('H', 34, 33);
+    g.textAlign = 'left';
+    g.font = `600 24px ${UI_FONT}`;
+    g.fillText('快捷键', 68, 33);
+    this.pill.material.map!.needsUpdate = true;
+  }
+
+  dispose(): void {
+    for (const m of [this.panel, this.pill]) {
+      m.geometry.dispose();
+      m.material.map?.dispose();
+      m.material.dispose();
+    }
+    this.root.removeFromParent();
+  }
+}

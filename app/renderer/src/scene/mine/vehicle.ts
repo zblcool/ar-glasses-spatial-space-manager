@@ -52,6 +52,12 @@ export const PITCH_MAX = (32 * Math.PI) / 180;
 export const ROLL_MAX = (30 * Math.PI) / 180;
 /** Loose soil the blade carries before it slows the dozer to a crawl (m^3). */
 export const CAPACITY = 12;
+/**
+ * Where a heaped blade starts to slow the dozer, per gear (m^3; it stops PUSH_SPAN later):
+ * a lower gear gives more drawbar pull, so 1st pushes the biggest pile and 3rd the smallest.
+ */
+const PUSH_START = [CAPACITY * 1.5, CAPACITY * 1.25, CAPACITY];
+const PUSH_SPAN = CAPACITY * 0.5;
 /** Footprint, blade to ripper: centre z and half sizes. */
 const BOX = { cz: -1.05, hx: 2.5, hz: 4.35 };
 /** Track contact samples (dozer frame): every 0.325 m along each track, and across its width. */
@@ -193,6 +199,20 @@ export class Vehicle {
   }
 
   /** Gear and direction as the monitor shows it. */
+  /** Load at which the blade starts to slow the dozer, and at which it stalls, in this gear (m^3). */
+  get pushStart(): number {
+    return PUSH_START[this.gear - 1];
+  }
+
+  get pushStall(): number {
+    return PUSH_START[this.gear - 1] + PUSH_SPAN;
+  }
+
+  /** 0..1: how far the heap on the blade has slowed the push (1 = stalled, belts slipping). */
+  get overload(): number {
+    return clamp01((this.load - this.pushStart) / PUSH_SPAN);
+  }
+
   get gearLabel(): string {
     if (!this.engaged) return 'P';
     const t = this.controls.throttle;
@@ -258,7 +278,7 @@ export class Vehicle {
     this.bite = 0.02 + 0.06 * Math.max(0, this.v);
 
     // Ground motion: a blade heaped past capacity stalls it (the belts keep running).
-    const overload = clamp01((this.load - CAPACITY * 1.25) / (CAPACITY * 0.5));
+    const overload = this.overload;
     let vg = this.v > 0 ? this.v * (1 - overload) : this.v;
     let wg = this.w;
     let blocked: Blocked = 'none';

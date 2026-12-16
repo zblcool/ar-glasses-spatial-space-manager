@@ -13,6 +13,7 @@ import { Panorama, PANORAMA_RADIUS } from './scene/Panorama';
 import { Passthrough, type PassthroughState } from './scene/Passthrough';
 import { ScreenManager } from './screens/ScreenManager';
 import { anglesFromDirection, LIMITS, type ScreenLayout, type VirtualScreen } from './screens/VirtualScreen';
+import { KeyGuide } from './ui/KeyGuide';
 import { ControlCenter, type ControlAction } from './ui/ControlCenter';
 import { Cursor3D } from './ui/Cursor3D';
 import { HandOutline } from './ui/HandOutline';
@@ -127,6 +128,8 @@ async function boot() {
   const screens = new ScreenManager();
   await screens.init();
   scene.add(screens.workspace);
+  // Dozer Cab key guide, left of the windscreen (H folds it).
+  const keyGuide = new KeyGuide(screens.workspace);
 
   const controlCenter = new ControlCenter();
   scene.add(controlCenter.mesh);
@@ -342,7 +345,7 @@ async function boot() {
       overlay.toggleDebug();
       pushControlState();
     },
-    toggleHelp: () => overlay.toggleHelp(),
+    toggleHelp: () => (mineShown() ? keyGuide.toggle() : overlay.toggleHelp()),
     adjustSmoothing: (d: number) => {
       tracker.smoothing = MathUtils.clamp(Math.round((tracker.smoothing + d) * 100) / 100, 0, 0.95);
       prefs.smoothing = tracker.smoothing;
@@ -380,6 +383,7 @@ async function boot() {
       cinema = null;
       overlay.toast('Cinema off');
     } else {
+      if (screens.isSuspended) return overlay.toast('The screens are put away in the Dozer Cab · B: back to them');
       const s = screens.selected ?? interaction.pickCenter() ?? screens.screens[0];
       if (!s) return;
       cinema = { screen: s, saved: { ...s.layout } };
@@ -578,7 +582,13 @@ async function boot() {
     controlCenter.update();
     const withMine = mineShown();
     mine?.setShown(withMine);
+    // In the Dozer Cab the desktop screens are put away (captures stopped): the mine is the whole view.
+    if (screens.isSuspended !== withMine) {
+      screens.setSuspended(withMine);
+      if (withMine && cinema) toggleCinema();
+    }
     if (withMine) mine!.update(camera, dt);
+    keyGuide.update(withMine ? mine!.guideState() : null);
 
     /** The mine (own clip planes, tone mapping, shadows) first, then the workspace over it. */
     const draw = (eye: PerspectiveCamera) => {

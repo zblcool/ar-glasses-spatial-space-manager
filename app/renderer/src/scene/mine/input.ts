@@ -58,6 +58,11 @@ export class DriveInput {
     window.removeEventListener('blur', this.onBlur);
   }
 
+  /** Is this key (KeyboardEvent.code) held down for the mine right now? */
+  held(code: string): boolean {
+    return this.keys.has(code) || this.lookKeys.has(code);
+  }
+
   /** Events since the last call. */
   take(): DriveEvent[] {
     return this.events.splice(0);

@@ -135,6 +135,9 @@ export class SurroundView {
   /** The machine turned to glass (see-through): an override material for its own pass. */
   readonly ghost: ShaderMaterial;
   seeThrough = false;
+  /** Take a picture every this many frames (1: each frame, one camera in turn). */
+  everyN = 1;
+  private frame = 0;
   feed: FeedChoice = 'auto';
   info: SurroundInfo | null = null;
 
@@ -171,7 +174,8 @@ export class SurroundView {
     const vfov = (2 * Math.atan(Math.tan((HFOV * Math.PI) / 360) / aspect) * 180) / Math.PI;
     for (const name of CAMS) {
       const m = MOUNTS[name];
-      const cam = new PerspectiveCamera(vfov, aspect, 0.3, 160);
+      // Out to 70 m: the stitch uses 13 m of it, the fisheye panel the rest (the sky fills in beyond).
+      const cam = new PerspectiveCamera(vfov, aspect, 0.3, 70);
       cam.matrixAutoUpdate = false;
       cam.matrixWorldAutoUpdate = false;
       cam.layers.set(0);
@@ -620,6 +624,7 @@ export class SurroundView {
     const s = this.lastState;
     if (!this.due || !s) return;
     this.due = false;
+    if (++this.frame % Math.max(1, this.everyN) !== 0) return;
 
     // Keep the memory centred on the machine, moved in whole texels so nothing blurs.
     let shiftX = 0;

@@ -155,7 +155,7 @@ export class Interaction {
       const h = this.raycaster.intersectObject(this.panel.mesh, false)[0];
       if (h?.uv) return { kind: 'panel', uv: h.uv, point: h.point };
     }
-    const targets = this.screens.screens.flatMap((s) => [...s.handles.filter((h) => h.visible), s.pill, s.content]);
+    const targets = this.screens.shown.flatMap((s) => [...s.handles.filter((h) => h.visible), s.pill, s.content]);
     const hit = this.raycaster.intersectObjects(targets, false)[0];
     const m = this.models.pick(this.raycaster);
     // A model's pill and toolbar draw on top of everything; its body competes by distance.
@@ -641,7 +641,8 @@ export const HELP: Array<[string, string]> = [
   ['tap+push', 'hold a screen (tap and hold, or pinch), push hand away / pull back: move it far / near'],
   ['T', 'cinema: send screen far away, huge'],
   ['V', 'see-through: camera → outlines only → off'],
-  ['B', 'Dozer Cab: sit in a dozer at an open-pit mine · B again: panorama'],
+  ['B', 'Dozer Cab: sit in a dozer at an open-pit mine (the screens are put away) · B again: panorama'],
+  ['H', 'Dozer Cab: show / fold the key guide beside the windscreen'],
   ['Enter', 'Dozer Cab: drive · W/S go · A/D steer · ↑↓ blade · ←→ tilt · Q/E gear · ⌫ back to start · N sound · Esc park (or a gamepad)'],
   ['U', 'Dozer Cab: next view (cab · chase · sand table) · Z/⇧Z zoom · I/K seat or height · J/L round'],
   ['Y  ⇧Y', 'Dozer Cab: see through the machine (360° cameras) · next camera on the 360° display'],

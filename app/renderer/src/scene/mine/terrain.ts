@@ -25,6 +25,9 @@ import { clamp01, lerp, Simplex, smoothstep } from './noise';
  * to the floor (left, then round the far side).
  */
 export const KX = 1.35;
+/** Pit sectors this far round from the dozer (radians) are drawn at half, then a quarter, of their columns. */
+const LOD_NEAR = (50 * Math.PI) / 180;
+const LOD_FAR = (110 * Math.PI) / 180;
 export const BENCH_H = 15;
 const FACE_RUN = 5;
 const FLOOR_RHO = 60;
@@ -105,6 +108,7 @@ export class Terrain {
   sun!: SunBaker;
   /** The pit's polar grid as built, kept so pushed soil can be copied into it. */
   private coarse!: Coarse;
+  private outerChunks: Chunk[] = [];
   /** Where the fine ground patch is drawn instead of this mesh: (x0, z0, x1, z1). */
   private readonly hole = { value: new Vector4(1, 1, -1, -1) };
   /** Material for the fine patch: the same shading, without the hole. */
@@ -468,6 +472,38 @@ export class Terrain {
     }
   }
 
+  /**
+   * Level of detail for the pit mesh, from where the dozer is: sectors of the
+   * pit round to the far side are drawn with half or a quarter of the columns
+   * (they're 120 m or more away), so about half the pit's triangles go.
+   */
+  updateLod(x: number, z: number): void {
+    const c = this.coarse;
+    if (!c) return;
+    const [, th] = this.toPolar(x, z);
+    const set = (chunks: Chunk[], cols: number) => {
+      for (const ch of chunks) {
+        if (!ch.mesh) continue;
+        const mid = ((ch.c0 + (ch.w - 1) / 2) / cols) * TAU;
+        let d = Math.abs(mid - th) % TAU;
+        if (d > Math.PI) d = TAU - d;
+        const level = Math.min(ch.lods.length - 1, d < LOD_NEAR ? 0 : d < LOD_FAR ? 1 : 2);
+        ch.mesh.geometry = ch.lods[level];
+      }
+    };
+    set(c.chunks, c.cols);
+    set(this.outerChunks, 768);
+  }
+
+  /**
+   * Everything at its coarsest, for the 360 cameras: within 48 m of the dozer
+   * the fine ground covers the pit mesh anyway, and beyond that they see little.
+   * updateLod puts it back.
+   */
+  coarsest(): void {
+    for (const ch of [...(this.coarse?.chunks ?? []), ...this.outerChunks]) if (ch.mesh) ch.mesh.geometry = ch.lods[ch.lods.length - 1];
+  }
+
   /** Builds the visible ground: pit mesh (chunked for culling), outer ground, sump pond. */
   build(sunDir: Vector3, gravel: Texture, rock: Texture): Group {
     const group = new Group();
@@ -497,12 +533,19 @@ export class Terrain {
 
     const pit = this.grid(pitRings, 1024, sunVis);
     const chunks = chunk(pit, 32, [pitRings.findIndex((r) => r >= DOZER_CREST)]);
-    for (const c of chunks) group.add(mesh(c.geo, mat));
+    for (const c of chunks) {
+      c.mesh = mesh(c.geo, mat);
+      group.add(c.mesh);
+    }
     const ys = new Float32Array(pit.nr * pit.nc);
     for (let v = 0; v < ys.length; v++) ys[v] = pit.pos[v * 3 + 1];
     this.coarse = { rings: pitRings, cols: 1024, grid: pit, y0: ys, col0: pit.col.slice(), chunks };
     const outer = this.grid(outerRings, 768, null);
-    for (const c of chunk(outer, 16, [])) group.add(mesh(c.geo, mat));
+    this.outerChunks = chunk(outer, 16, []);
+    for (const c of this.outerChunks) {
+      c.mesh = mesh(c.geo, mat);
+      group.add(c.mesh);
+    }
 
     // Sump pond on the pit floor: still, reflective water.
     const pond = new Mesh(
@@ -623,6 +666,9 @@ export class Terrain {
 
 interface Chunk {
   geo: BufferGeometry;
+  /** The same vertices drawn with every 2nd and every 4th column (far away), and the mesh showing one. */
+  lods: BufferGeometry[];
+  mesh: Mesh | null;
   /** First ring and column of the grid it was cut from, and its size in vertices. */
   r0: number;
   c0: number;
@@ -707,7 +753,34 @@ function chunk(g: GridData, sectors: number, splits: number[]): Chunk[] {
       geo.setAttribute('sunVis', new BufferAttribute(vis, 1));
       geo.setIndex(new BufferAttribute(idx, 1));
       geo.computeBoundingSphere();
-      out.push({ geo, r0, c0, w, h });
+      // Coarser versions sharing the vertices: every ring kept (so the band seams match), fewer columns.
+      // The sector edges are on every level, so neighbours at different levels meet without cracks.
+      const lods = [geo];
+      for (const step of [2, 4]) {
+        if ((w - 1) % step) break;
+        const li = new Uint32Array(((w - 1) / step) * (h - 1) * 6);
+        let m = 0;
+        for (let i = 0; i < h - 1; i++) {
+          for (let j = 0; j < w - 1; j += step) {
+            const a = i * w + j;
+            const b2 = a + step;
+            const c = a + w;
+            const d = c + step;
+            li[m++] = a;
+            li[m++] = b2;
+            li[m++] = c;
+            li[m++] = b2;
+            li[m++] = d;
+            li[m++] = c;
+          }
+        }
+        const lg = new BufferGeometry();
+        for (const name of ['position', 'normal', 'color', 'sunVis']) lg.setAttribute(name, geo.getAttribute(name));
+        lg.setIndex(new BufferAttribute(li, 1));
+        lg.boundingSphere = geo.boundingSphere; // the same sphere: kept up to date with the soil
+        lods.push(lg);
+      }
+      out.push({ geo, r0, c0, w, h, lods, mesh: null });
     }
   }
   return out;

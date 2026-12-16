@@ -20,6 +20,9 @@ export interface Attitude {
   /** Slope limits, radians. */
   pitchMax: number;
   rollMax: number;
+  /** 0..1: the heap on the blade is slowing the push (1 = stalled), and the gear it is in. */
+  overload: number;
+  gear: number;
 }
 
 const GREEN = '#5dffa8';
@@ -252,6 +255,7 @@ export class AttitudeDisplay {
     else if (Math.abs(a.pitch) > a.pitchMax * 0.75 || Math.abs(a.roll) > a.rollMax * 0.75) warn.push(['SLOPE', AMBER]);
     if (a.blocked === 'hit') warn.push(['IMPACT', RED]);
     if (a.blocked === 'wall') warn.push(['BLADE STALL', AMBER]);
+    else if (a.overload > 0.02) warn.push([a.overload > 0.9 ? (a.gear > 1 ? 'OVERLOAD · 1ST GEAR' : 'OVERLOAD · LIFT') : 'HEAVY BLADE', a.overload > 0.9 ? RED : AMBER]);
     if (a.noseLift > 0.01) warn.push([`NOSE LIFT ${(a.noseLift * D).toFixed(1)}°`, AMBER]);
     if (warn.length && Math.sin(t * 7) > -0.3) {
       g.textAlign = 'center';

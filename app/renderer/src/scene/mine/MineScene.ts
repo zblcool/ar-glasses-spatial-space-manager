@@ -36,6 +36,7 @@ import { Terrain, VIEW_SCALE } from './terrain';
 import { gravelTexture, rockTexture, setAnisotropy } from './textures';
 import { Traffic, type MachineSound } from './traffic';
 import type { Attitude } from './hud';
+import type { GuideState } from '../../ui/KeyGuide';
 import { CAPACITY, CARRY_LIFT, PITCH_MAX, ROLL_MAX, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
 import { ViewRig, type ViewPrefs, type ViewSubject } from './view';
 
@@ -72,6 +73,7 @@ export class MineScene {
   private readonly sunDir: Vector3;
   private readonly sky: Sky;
   private readonly ground: Ground;
+  private readonly terrain: Terrain;
   private readonly dozer: Dozer;
   private readonly props: Props;
   private readonly traffic: Traffic;
@@ -115,7 +117,7 @@ export class MineScene {
   /** Last blade position the soil saw, and whether that step changed anything. */
   private lastBlade = '';
   private soilBusy = true;
-  private readonly attitude: Attitude = { pitch: 0, roll: 0, heading: 0, elevation: 0, speed: 0, bladeGap: 1, noseLift: 0, blocked: 'none', pitchMax: PITCH_MAX, rollMax: ROLL_MAX };
+  private readonly attitude: Attitude = { pitch: 0, roll: 0, heading: 0, elevation: 0, speed: 0, bladeGap: 1, noseLift: 0, blocked: 'none', overload: 0, gear: 2, pitchMax: PITCH_MAX, rollMax: ROLL_MAX };
   private soilAcc = 0;
   /** Messages for the user (main wires this to the toast). */
   onToast: (msg: string) => void = () => {};
@@ -135,7 +137,9 @@ export class MineScene {
     // Sky with drifting clouds; it follows the eye so it stays at infinity.
     this.sky = new Sky();
     this.sky.scale.setScalar(10000);
-    this.sky.renderOrder = -10;
+    // Drawn after the ground and everything else opaque: it sits on the far plane, so the depth test
+    // skips its (costly, cloudy) shader wherever something hides it.
+    this.sky.renderOrder = 1000;
     const u = this.sky.material.uniforms;
     u.turbidity.value = 6.5;
     u.rayleigh.value = 1.4;
@@ -166,6 +170,7 @@ export class MineScene {
     this.textures.push(...kit.textures, gravel, rock);
 
     const terrain = new Terrain();
+    this.terrain = terrain;
     this.scene.add(terrain.build(sunDir, gravel, rock));
     this.ground = new Ground(terrain);
     this.scene.add(this.ground.mesh);
@@ -293,6 +298,35 @@ export class MineScene {
     this.vehicle.place(x, z, yaw, this.world);
     this.marks.lift();
   }
+
+  /** For the key guide beside the view. */
+  guideState(): GuideState {
+    const v = this.vehicle;
+    const g = this.guide;
+    g.driving = this.input.driving;
+    g.source = this.input.source;
+    g.view = this.view.mode;
+    g.seeThrough = this.surround.seeThrough;
+    g.drill = this.training.name;
+    g.gear = `${v.gear} 档`;
+    g.push = Math.min(1, v.load / v.pushStall);
+    g.slow = v.pushStart / v.pushStall;
+    g.gearN = v.gear;
+    return g;
+  }
+
+  private readonly guide: GuideState = {
+    driving: false,
+    source: null,
+    view: 'cab',
+    seeThrough: false,
+    drill: '',
+    gear: '',
+    push: 0,
+    slow: 0.7,
+    gearN: 2,
+    held: (c) => this.input.held(c),
+  };
 
   /** Dev: what the dozer is doing. */
   state(): Record<string, number | string | boolean> {
@@ -487,6 +521,7 @@ export class MineScene {
     }
     this.marks.flush();
     this.ground.update(v.x, v.z);
+    this.terrain.updateLod(v.x, v.z);
     const fp = v.footprint(0);
     this.traffic.update(dt, { x: fp.x, y: v.y, z: fp.z, yaw: v.yaw, hx: fp.hx ?? 0, hz: fp.hz ?? 0 });
 
@@ -502,6 +537,8 @@ export class MineScene {
     at.bladeGap = v.bladeGap;
     at.noseLift = v.noseLift;
     at.blocked = v.blocked;
+    at.overload = v.overload;
+    at.gear = v.gear;
     dz.update(t, dt, {
       lift: v.lift,
       tilt: v.tilt,
@@ -513,6 +550,8 @@ export class MineScene {
       gear: v.gearLabel,
       speed: Math.abs(v.speed),
       load: v.load,
+      loadSlow: v.pushStart,
+      loadStall: v.pushStall,
       mode: v.engine === 'off' ? 'OFF' : v.engine === 'cranking' ? 'START' : !v.engaged ? 'PARK' : this.input.source === 'pad' ? 'PAD' : 'KEYS',
       attitude: this.attitude,
     });
@@ -528,6 +567,9 @@ export class MineScene {
     const sv = this.surround;
     sv.info = this.training.info(b, t);
     sv.update(ss, t);
+    // The cameras run flat out while their pictures are looked at (the display in view, or
+    // see-through), else at a quarter of the rate, just keeping the memory of the ground fresh.
+    sv.everyN = sv.seeThrough || this.displayInView(head) ? 1 : 4;
     sv.active = true;
     this.surroundDue = true;
 
@@ -542,6 +584,16 @@ export class MineScene {
     head.updateMatrixWorld();
     this.hear(head, dt);
     this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  /** Is the 360 display in front of the eyes (cab view, within 55 degrees of where the head points)? */
+  private displayInView(head: Camera): boolean {
+    if (this.view.mode !== 'cab' || this.eyeOverride) return false;
+    const L = this.listener.multiplyMatrices(this.view.cab, head.matrixWorld);
+    const eye = this.tmp.setFromMatrixPosition(L);
+    const fwd = this.tmp2.setFromMatrixColumn(L, 2).normalize().negate();
+    const at = this.surround.display.getWorldPosition(this.lisPos).sub(eye).normalize();
+    return fwd.dot(at) > Math.cos((55 * Math.PI) / 180);
   }
 
   /** Dust off the tracks and the blade, exhaust from the stack. */
@@ -778,7 +830,9 @@ export class MineScene {
       this.surroundDue = false;
       const vs = VIEW_SCALE.value;
       VIEW_SCALE.value = 1;
+      this.terrain.coarsest();
       sv.render(renderer, this.scene);
+      this.terrain.updateLod(this.vehicle.x, this.vehicle.z);
       VIEW_SCALE.value = vs;
     }
     if (table) {
