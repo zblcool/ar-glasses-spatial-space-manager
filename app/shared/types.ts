@@ -158,6 +158,12 @@ export interface Prefs {
   /** Camera for Hands: the Mac's (default, more reliable) or the glasses' front camera. */
   handsCamera: 'mac' | 'glasses';
   /**
+   * How the hand aims: 'gaze' (a reticle at the centre of the view, aimed with
+   * the head; pinch or tap anywhere to click, as on Vision Pro) or 'finger'
+   * (the dot follows the index fingertip). Missing in older prefs: gaze.
+   */
+  handAim?: 'gaze' | 'finger';
+  /**
    * Background: the panorama image, the Dozer Cab scene (you sit in a dozer
    * on a bench of an open-pit mine), or none (black, so the grid and screens
    * stand alone).

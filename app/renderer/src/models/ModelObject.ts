@@ -371,14 +371,21 @@ export class ModelObject {
   pick(raycaster: Raycaster): ModelHit | null {
     if (!this.group.visible) return null;
     // Pill and toolbar draw on top of everything, so they win.
-    const ui = raycaster.intersectObjects([this.toolbar, this.pill], false)[0];
-    if (ui) return { part: ui.object === this.toolbar ? 'toolbar' : 'pill', point: ui.point, distance: ui.distance, uv: ui.uv ?? null, piece: null };
+    const ui = this.pickUi(raycaster);
+    if (ui) return ui;
     let best: ModelHit | null = null;
     const ring = raycaster.intersectObject(this.ringHit, false)[0];
     if (ring) best = { part: 'ring', point: ring.point, distance: ring.distance, uv: null, piece: null };
     const body = this.pickBody(raycaster);
     if (body && (!best || body.distance < best.distance)) best = body;
     return best;
+  }
+
+  /** The pill or the toolbar only (cheap: for snapping a hand ray to controls). */
+  pickUi(raycaster: Raycaster): ModelHit | null {
+    if (!this.group.visible) return null;
+    const ui = raycaster.intersectObjects([this.toolbar, this.pill], false)[0];
+    return ui ? { part: ui.object === this.toolbar ? 'toolbar' : 'pill', point: ui.point, distance: ui.distance, uv: ui.uv ?? null, piece: null } : null;
   }
 
   private pickBody(raycaster: Raycaster): ModelHit | null {

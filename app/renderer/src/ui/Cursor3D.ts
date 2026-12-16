@@ -1,32 +1,74 @@
-import { Camera, Sprite, SpriteMaterial, Vector3 } from 'three';
+import { Camera, Sprite, SpriteMaterial, Vector3, type CanvasTexture } from 'three';
 import { canvasTexture, makeCanvas } from './canvasKit';
 
 /** Angular size of the dot (fraction of its distance). */
 const SIZE = 0.016;
+/** The gaze reticle is a ring, a little bigger than the dot. */
+const RING_SIZE = 0.032;
 /** The dot shrinks a little while pressed (mouse button / pinch), like Viture's pointer. */
 const PRESSED_SCALE = 0.7;
 /** Where the dot floats when the ray hits nothing. */
 const FREE_DISTANCE = 3;
 
+export type CursorStyle = 'dot' | 'ring';
+
+function dotTexture(): CanvasTexture {
+  const [c, g] = makeCanvas(64, 64);
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.32, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.42, 'rgba(160,190,255,0.55)');
+  grad.addColorStop(1, 'rgba(120,160,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  return canvasTexture(c);
+}
+
+/**
+ * Gaze reticle: a ring with a dark halo (readable on bright and dark), a
+ * centre point; cyan while the hand is in view (a pinch will click), white
+ * without; filled while pressed.
+ */
+function ringTexture(hand: boolean, pressed: boolean): CanvasTexture {
+  const [c, g] = makeCanvas(96, 96);
+  const col = hand ? 'rgba(120,235,255,1)' : 'rgba(255,255,255,0.9)';
+  g.lineWidth = 12;
+  g.strokeStyle = 'rgba(0,0,0,0.35)';
+  g.beginPath();
+  g.arc(48, 48, 34, 0, Math.PI * 2);
+  g.stroke();
+  g.lineWidth = 6;
+  g.strokeStyle = col;
+  g.beginPath();
+  g.arc(48, 48, 34, 0, Math.PI * 2);
+  g.stroke();
+  g.fillStyle = col;
+  g.beginPath();
+  g.arc(48, 48, pressed ? 26 : 6, 0, Math.PI * 2);
+  g.fill();
+  return canvasTexture(c);
+}
+
 /**
  * Viture-style pointer: a soft white dot drawn in 3D at whatever the mouse
  * or hand ray hits, so it appears at the right depth in both eyes in stereo mode.
+ * With gaze aim it is a ring at the centre of the view.
  */
 export class Cursor3D {
   readonly sprite: Sprite;
   private readonly tmp = new Vector3();
   private pressed = false;
+  private style: CursorStyle = 'dot';
+  private hand = false;
+  private readonly dot = dotTexture();
+  /** Ring textures by [hand][pressed]. */
+  private readonly rings = [
+    [ringTexture(false, false), ringTexture(false, true)],
+    [ringTexture(true, false), ringTexture(true, true)],
+  ];
 
   constructor() {
-    const [c, g] = makeCanvas(64, 64);
-    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-    grad.addColorStop(0, 'rgba(255,255,255,1)');
-    grad.addColorStop(0.32, 'rgba(255,255,255,1)');
-    grad.addColorStop(0.42, 'rgba(160,190,255,0.55)');
-    grad.addColorStop(1, 'rgba(120,160,255,0)');
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 64, 64);
-    this.sprite = new Sprite(new SpriteMaterial({ map: canvasTexture(c), depthTest: false, depthWrite: false, transparent: true, toneMapped: false }));
+    this.sprite = new Sprite(new SpriteMaterial({ map: this.dot, depthTest: false, depthWrite: false, transparent: true, toneMapped: false }));
     this.sprite.renderOrder = 100;
     this.sprite.visible = false;
   }
@@ -36,18 +78,36 @@ export class Cursor3D {
     const p = hit ?? this.tmp.copy(rayDir).multiplyScalar(FREE_DISTANCE).add(camera.getWorldPosition(new Vector3()));
     this.sprite.position.copy(p);
     const d = p.distanceTo(camera.getWorldPosition(this.tmp));
-    this.sprite.scale.setScalar(d * SIZE * (this.pressed ? PRESSED_SCALE : 1));
+    const size = this.style === 'ring' ? RING_SIZE : SIZE * (this.pressed ? PRESSED_SCALE : 1);
+    this.sprite.scale.setScalar(d * size);
     this.sprite.visible = true;
   }
 
   setPressed(on: boolean): void {
     if (on === this.pressed) return;
-    const k = on ? PRESSED_SCALE : 1 / PRESSED_SCALE;
     this.pressed = on;
-    this.sprite.scale.multiplyScalar(k);
+    if (this.style === 'dot') this.sprite.scale.multiplyScalar(on ? PRESSED_SCALE : 1 / PRESSED_SCALE);
+    this.refresh();
+  }
+
+  setStyle(style: CursorStyle): void {
+    if (style === this.style) return;
+    this.style = style;
+    this.refresh();
+  }
+
+  /** Gaze reticle: is a hand in view (so a pinch would click)? */
+  setHand(on: boolean): void {
+    if (on === this.hand) return;
+    this.hand = on;
+    this.refresh();
   }
 
   hide(): void {
     this.sprite.visible = false;
+  }
+
+  private refresh(): void {
+    this.sprite.material.map = this.style === 'ring' ? this.rings[+this.hand][+this.pressed] : this.dot;
   }
 }

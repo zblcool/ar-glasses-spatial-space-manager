@@ -23,6 +23,8 @@ import { Overlay } from './ui/Overlay';
 import { Setup } from './ui/Setup';
 import { vow } from './vow';
 
+const HANDS_GAZE_TOAST = 'Hands: look at something (the ring is your aim) and pinch or tap anywhere to click · keep pinching and move the hand (or the head) to drag · Hand Aim: fingertip instead';
+const HANDS_FINGER_TOAST = 'Hands: the dot is your index fingertip · tap (a quick dip of the finger) to click, keep it down to drag · a pinch works too · holding a screen, push / pull to move it back / in';
 const DEFAULT_PREFS: Prefs = { anchor: 'spatial', ambient: true, stereoPreview: false, smoothing: 0.2, ipd: 0.063, autoEnter: false, hands: false, handsCamera: 'mac', skybox: 'panorama', grid: true, seeThrough: false, seeThroughStyle: 'camera', model: false };
 /** Stereo convergence distance (m): roughly where the glasses' optics put the virtual image. */
 const CONVERGENCE = 4;
@@ -213,6 +215,7 @@ async function boot() {
       hands: prefs.hands,
       handsLine: !prefs.hands ? 'Off' : handState === 'tracking' ? (handCamera === 'glasses' ? 'Glasses cam' : 'Mac cam') : HANDS_LINE[handState],
       handsCamera: prefs.handsCamera,
+      handAim: prefs.handAim ?? 'gaze',
       skybox: prefs.skybox,
       grid: prefs.grid,
       cinema: !!cinema,
@@ -278,6 +281,14 @@ async function boot() {
       case 'hands':
         setHands(!prefs.hands);
         break;
+      case 'handAim': {
+        prefs.handAim = (prefs.handAim ?? 'gaze') === 'gaze' ? 'finger' : 'gaze';
+        savePrefs();
+        applyHandAim();
+        overlay.toast(prefs.handAim === 'gaze' ? HANDS_GAZE_TOAST : HANDS_FINGER_TOAST);
+        pushControlState();
+        break;
+      }
       case 'handsCamera':
         prefs.handsCamera = prefs.handsCamera === 'mac' ? 'glasses' : 'mac';
         savePrefs();
@@ -440,7 +451,8 @@ async function boot() {
   const handOutline = new HandOutline(camera);
   camera.add(handOutline.mesh);
   const hands = new HandTracker({
-    hand: (points, pressed, armed) => handOutline.update(points, pressed, armed),
+    // With gaze aim and the Mac camera the outline would float away from the reticle: the reticle shows the hand instead.
+    hand: (points, pressed, armed) => handOutline.update(aimGaze() && hands.camera === 'mac' ? null : points, pressed, armed),
     pointer: (ndc, pressed, reach) => interaction.handInput(ndc, pressed, reach),
     viewTan: () => {
       const ty = Math.tan(MathUtils.degToRad(camera.fov / 2));
@@ -449,6 +461,8 @@ async function boot() {
     state: (st, detail) => {
       handState = st;
       handCamera = hands.camera;
+      // Hand moves map to the pointer 1:1 with the glasses' camera; the Mac's magnifies the middle of its frame.
+      interaction.gazeDragGain = hands.camera === 'glasses' ? 1 : 0.5;
       if (st === 'error') {
         overlay.toast(`Hands: ${detail ?? 'failed to start'}`);
         prefs.hands = false;
@@ -461,9 +475,12 @@ async function boot() {
     prefs.hands = on;
     savePrefs();
     if (on) {
-      overlay.toast('Hands: the dot is your index fingertip · tap (a quick dip of the finger) to click, keep it down to drag · a pinch works too · holding a screen, push / pull to move it back / in');
+      overlay.toast(aimGaze() ? HANDS_GAZE_TOAST : HANDS_FINGER_TOAST);
       startHands();
-    } else hands.stop();
+    } else {
+      hands.stop();
+      interaction.handsOff();
+    }
     pushControlState();
   }
   function startHands() {
@@ -471,6 +488,11 @@ async function boot() {
       if (prefs.handsCamera === 'glasses' && hands.running && hands.camera === 'mac') overlay.toast('Hands: glasses camera not found — using the Mac camera');
     });
   }
+  const aimGaze = () => (prefs.handAim ?? 'gaze') === 'gaze';
+  function applyHandAim() {
+    interaction.setHandAim(aimGaze() ? 'gaze' : 'finger');
+  }
+  applyHandAim();
   if (prefs.hands) startHands();
 
   // ---- see-through: the glasses' camera as the background ----
@@ -583,6 +605,10 @@ async function boot() {
     screens.update(Date.now());
     gallery.update(dt);
     controlCenter.update();
+    if (prefs.hands) {
+      camera.updateMatrixWorld(); // the reticle rides with this frame's head pose
+      interaction.gazeFrame();
+    }
     const withMine = mineShown();
     mine?.setShown(withMine);
     // In the Dozer Cab the desktop screens are put away (captures stopped): the mine is the whole view.

@@ -283,6 +283,16 @@ export class ModelGallery {
     return best;
   }
 
+  /** The nearest model pill or toolbar on the ray. */
+  pickUi(raycaster: Raycaster): GalleryHit | null {
+    let best: GalleryHit | null = null;
+    for (const model of this.items) {
+      const hit = model.pickUi(raycaster);
+      if (hit && (!best || hit.distance < best.hit.distance)) best = { model, hit };
+    }
+    return best;
+  }
+
   hover(target: GalleryHit | null): void {
     for (const m of this.items) m.hover(target?.model === m ? target.hit : null);
   }

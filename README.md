@@ -218,7 +218,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 
 | Input | Action |
 |---|---|
-| **C** / **Space** | control center (anchor mode, recenter, 3D, 6DoF, scenery, scene, grid, cinema, see-through, 3D model, explode, open model, hands, debug) |
+| **C** / **Space** | control center (anchor mode, recenter, 3D, 6DoF, scenery, scene, grid, cinema, see-through, 3D model, explode, open model, hands, hand camera, hand aim, debug) |
 | **T** | Cinema on/off (selected screen, or the one you look at) |
 | **V** | See-through: camera → outlines only → off |
 | **B** | Dozer Cab: sit in a dozer at an open-pit mine · **B** again: back to the panorama |
@@ -371,6 +371,14 @@ A glowing cyan wireframe floor 1.5 m below eye level. It runs to the horizon (in
 ### Hand pointer (Hands)
 
 Turn on **Hands** in the control center (the choice is saved in `prefs.json`). One hand is tracked by the camera chosen with the **Hand Cam** tile: **Mac** (the default, and in practice the more reliable of the two) or **Glasses** (the glasses' front RGB camera; falls back to the Mac's if it isn't connected). The Hands tile shows which camera is in use: *Mac cam* / *Glasses cam*.
+
+**Aim (the Hand Aim tile).** Two ways to aim, saved as `handAim` in `prefs.json`:
+
+- **Look + pinch** (the default): Vision Pro's look-and-pinch, with the head in place of the eyes. A ring reticle sits at the centre of the view; you aim by turning your head and click by pinching (or tapping, or jabbing) anywhere the camera sees your hand. The hand doesn't have to point at anything, so aiming is as steady as your head and the hand only has to make a clean binary gesture, which MediaPipe does well even from the Mac's camera. The ring is white with no hand in view, cyan when a pinch would click, and filled while pressed. Keep pinching and move the hand (or the head) to drag; the hand moves the pointer 1:1 with the glasses camera and at half rate with the Mac's (`gazeDragGain`). The reticle moves every rendered frame, not at the camera's 30 fps. While you use the mouse it keeps the pointer for 1.5 s.
+- **Fingertip:** the dot follows the index fingertip, as described below.
+- **Target snapping** (both aims, not the mouse): when the hand's ray is on nothing you can press (empty space, the control center's background, the gap in a model's toolbar), it looks for a control-center button, a screen's pill or corner arc, or a model's pill or toolbar button within 0.8°, 1.6° and 2.6° round the ray, and takes the nearest. Rings and spokes are `SNAP_RINGS_DEG` / `SNAP_SPOKES` in `Interaction.ts`.
+
+With Look + pinch and the Mac camera, the hand outline is hidden (it would float away from the reticle); the reticle's colour shows the hand instead.
 
 - **Glasses camera.** The Luma Pro / Cyber / Ultra RGB camera is a plain UVC camera (USB `0c45:636b`; macOS calls it "USB Camera"), so the renderer opens it with `getUserMedia`. No SDK call is needed. It looks where you look, so the ray goes from your eyes through your hand, as on the headset. Its image is not mirrored (the image's left is your left), unlike the Mac camera's. The mapping assumes the camera's horizontal FOV is 75°, which is not documented; tune `GLASSES_CAMERA_HFOV` in `HandTracker.ts` if the dot runs ahead of or lags behind your hand. Not yet verified with a hand in front of the glasses.
 - The SDK also exposes the two grayscale **tracking cameras** (`XRCameraCallback` in `viture_device_carina.h`, stereo, about 25 Hz). Stereo would give true hand depth, but those frames only reach the pose helper. Using them would mean streaming frames from the helper to the renderer, and they are greyscale fisheye images that MediaPipe isn't trained on. Not done.

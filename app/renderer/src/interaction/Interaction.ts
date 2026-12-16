@@ -68,7 +68,11 @@ export interface PointerSample {
 }
 
 export type PointerSource = 'mouse' | 'hand';
+/** How the hand aims: the head's gaze (a reticle at the centre, the hand only clicks), or the fingertip. */
+export type HandAim = 'gaze' | 'finger';
 
+const UP_AXIS = new Vector3(0, 1, 0);
+const X_AXIS = new Vector3(1, 0, 0);
 const CLICK_SLOP_PX = 4;
 /** Pinches wobble more than mouse clicks. */
 const HAND_SLOP_PX = 14;
@@ -86,6 +90,16 @@ const MOVE_STEP = 2; // degrees per arrow press
 /** Turning the model on its ring: degrees per pixel of drag. */
 const TURN_DEG_PER_PX = 0.45;
 const SIZE_STEP = 1.05;
+/**
+ * Target assist for the hand: when its ray is on nothing you can press (empty
+ * space, the control center's background, a toolbar's gap), look for a
+ * button, pill or corner arc within these angles (degrees) and take the
+ * nearest, the way Quest and Vision Pro snap a hand ray to targets.
+ */
+const SNAP_RINGS_DEG = [0.8, 1.6, 2.6];
+const SNAP_SPOKES = 8;
+/** The mouse keeps the pointer this long after it last moved, before gaze takes it back. */
+const MOUSE_HOLD_MS = 1500;
 
 /**
  * Mouse, hand and keyboard control. Mouse and hand both arrive as a pointer
@@ -107,6 +121,16 @@ export class Interaction {
   /** Which input last placed the cursor dot. */
   private lastSource: PointerSource = 'mouse';
   private handDown = false;
+  /** Hand aiming: the head's gaze (Vision Pro-style look-and-pinch) or the fingertip. */
+  handAim: HandAim = 'gaze';
+  /** Gaze aim: how far the hand's movement since the press moves the pointer (NDC per NDC). */
+  gazeDragGain = 1;
+  /** Gaze aim: pointer in NDC (the centre, plus the hand's movement while pressed), and the hand at the press. */
+  private readonly gazeNdc = new Vector2();
+  private gazeRef: Vector2 | null = null;
+  private mouseAt = -Infinity;
+  /** The current pick is the hand's: snap to targets nearby. */
+  private assist = false;
   /** Hand reach at the press, and the held screen's distance then (push / pull). */
   private reach0 = 0;
   private reachNow = 0;
@@ -151,7 +175,67 @@ export class Interaction {
     this.raycaster.setFromCamera(this.ndc, this.camera);
   }
 
+  /** What the ray is on; for the hand, snapped to a pressable target nearby if it's on none. */
   private pick(): Hit | null {
+    const hit = this.pickRaw();
+    if (!this.assist || this.pressable(hit)) return hit;
+    return this.snap() ?? hit;
+  }
+
+  /** Something that does a thing when pressed (a screen's surface counts; a panel's or toolbar's gap doesn't). */
+  private pressable(h: Hit | null): boolean {
+    if (!h) return false;
+    if (h.kind === 'panel') return this.panel.isButton(h.uv);
+    if (h.kind === 'model' && h.part === 'toolbar') return !!h.uv && !!h.model.toolbarAt(h.uv);
+    return true;
+  }
+
+  /** The nearest pressable control (panel button, pill, corner arc, model toolbar) round the ray, or null. */
+  private snap(): Hit | null {
+    const ray = this.raycaster.ray;
+    const d0 = this.snapDir.copy(ray.direction);
+    const up = Math.abs(d0.y) < 0.99 ? UP_AXIS : X_AXIS;
+    const u = this.snapU.crossVectors(d0, up).normalize();
+    const v = this.snapV.crossVectors(u, d0);
+    let best: Hit | null = null;
+    rings: for (const deg of SNAP_RINGS_DEG) {
+      const t = Math.tan((deg * Math.PI) / 180);
+      for (let k = 0; k < SNAP_SPOKES; k++) {
+        const a = (k / SNAP_SPOKES) * Math.PI * 2;
+        ray.direction.copy(d0).addScaledVector(u, Math.cos(a) * t).addScaledVector(v, Math.sin(a) * t).normalize();
+        const h = this.pickControl();
+        if (h) {
+          best = h;
+          break rings;
+        }
+      }
+    }
+    ray.direction.copy(d0);
+    return best;
+  }
+
+  /** Small controls only: a control-center button, a screen's pill or corner arc, a model's pill or toolbar button. */
+  private pickControl(): Hit | null {
+    if (this.panel.open) {
+      const h = this.raycaster.intersectObject(this.panel.mesh, false)[0];
+      if (h?.uv && this.panel.isButton(h.uv)) return { kind: 'panel', uv: h.uv, point: h.point };
+    }
+    const targets = this.screens.shown.flatMap((s) => [...s.handles.filter((h) => h.visible), s.pill]);
+    const hit = this.raycaster.intersectObjects(targets, false)[0];
+    if (hit) {
+      const ud = hit.object.userData;
+      return { kind: 'screen', screen: ud.screen as VirtualScreen, part: ud.corner ? 'handle' : 'pill', uv: hit.uv ?? null, point: hit.point };
+    }
+    const m = this.models.pickUi(this.raycaster);
+    if (m && (m.hit.part === 'pill' || (m.hit.uv && m.model.toolbarAt(m.hit.uv)))) return { kind: 'model', model: m.model, ...m.hit };
+    return null;
+  }
+
+  private readonly snapDir = new Vector3();
+  private readonly snapU = new Vector3();
+  private readonly snapV = new Vector3();
+
+  private pickRaw(): Hit | null {
     if (this.panel.open) {
       const h = this.raycaster.intersectObject(this.panel.mesh, false)[0];
       if (h?.uv) return { kind: 'panel', uv: h.uv, point: h.point };
@@ -175,7 +259,7 @@ export class Interaction {
   /** Screen under the centre of view (for gaze selection with the glasses). */
   pickCenter(): VirtualScreen | null {
     this.raycaster.setFromCamera(new Vector2(0, 0), this.camera);
-    const h = this.pick();
+    const h = this.pickRaw();
     return h?.kind === 'screen' ? h.screen : null;
   }
 
@@ -207,6 +291,7 @@ export class Interaction {
   };
 
   private onPointerMove = (e: PointerEvent): void => {
+    this.mouseAt = performance.now();
     this.move('mouse', this.mouseSample(e));
   };
 
@@ -221,6 +306,7 @@ export class Interaction {
    * dropped, not clicked).
    */
   handInput(ndc: Vector2 | null, pinched: boolean, reach = 0): void {
+    if (this.handAim === 'gaze') return this.gazeInput(ndc, pinched, reach);
     if (!ndc) {
       if (this.active === 'hand') this.endPress();
       this.handDown = false;
@@ -245,8 +331,83 @@ export class Interaction {
     if (!pinched && this.active === 'hand') this.release(s);
   }
 
+  /**
+   * Gaze aim (Vision Pro's look-and-pinch, with the head for the eyes): the
+   * pointer is a reticle at the centre of the view, so you aim by looking;
+   * the hand only clicks (pinch, tap or jab, anywhere the camera sees it).
+   * While pressed, moving the hand moves the pointer from where it was
+   * (to drag a screen or a slider), and so does turning the head.
+   * The pointer itself moves every frame in gazeFrame(), with the head.
+   */
+  private gazeInput(ndc: Vector2 | null, pinched: boolean, reach: number): void {
+    if (!ndc) {
+      if (this.active === 'hand') this.endPress();
+      this.handDown = false;
+      this.gazeRef = null;
+      this.gazeNdc.set(0, 0);
+      this.cursor.setHand(false);
+      return;
+    }
+    this.cursor.setHand(true);
+    this.reachNow = reach;
+    if (pinched) {
+      this.gazeRef ??= ndc.clone();
+      this.gazeNdc.copy(ndc).sub(this.gazeRef).multiplyScalar(this.gazeDragGain);
+    } else {
+      this.gazeRef = null;
+      this.gazeNdc.set(0, 0);
+    }
+    const s = this.sampleAt(this.gazeNdc);
+    if (pinched && !this.handDown && !this.active) {
+      this.reach0 = reach;
+      this.press('hand', s);
+      const d = this.drag;
+      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? d.model.layout.distance : 0;
+    }
+    this.handDown = pinched;
+    if (!pinched && this.active === 'hand') this.release(s);
+  }
+
+  /**
+   * Gaze aim, once per rendered frame (the head moves faster than the hand
+   * camera's 30 fps): put the reticle where you look, hover what's there and
+   * carry a drag along. Leaves the pointer to the mouse while it is in use.
+   */
+  gazeFrame(): void {
+    if (this.handAim !== 'gaze') return;
+    if (this.active === 'mouse' || (!this.active && performance.now() - this.mouseAt < MOUSE_HOLD_MS)) return;
+    this.cursor.setStyle('ring');
+    this.move('hand', this.sampleAt(this.gazeNdc));
+  }
+
+  /** Gaze or fingertip aim changed: put the pointer back to a plain dot, or let gazeFrame take it. */
+  setHandAim(aim: HandAim): void {
+    if (this.active === 'hand') this.endPress();
+    this.handAim = aim;
+    this.handDown = false;
+    this.gazeRef = null;
+    this.gazeNdc.set(0, 0);
+    this.cursor.setStyle(aim === 'gaze' ? 'ring' : 'dot');
+    if (aim !== 'gaze') this.cursor.hide();
+  }
+
+  /** Hands off: drop the gaze reticle. */
+  handsOff(): void {
+    this.setHandAim(this.handAim);
+    this.cursor.setStyle('dot');
+    this.cursor.hide();
+    this.panel.hover(null);
+    this.setHovered(null);
+  }
+
+  private sampleAt(ndc: Vector2): PointerSample {
+    const r = this.canvas.getBoundingClientRect();
+    return { ndc: ndc.clone(), x: ((ndc.x + 1) / 2) * r.width, y: ((1 - ndc.y) / 2) * r.height, alt: false };
+  }
+
   private press(src: PointerSource, s: PointerSample): void {
     this.active = src;
+    this.assist = src === 'hand';
     this.downAt = { x: s.x, y: s.y };
     this.setRay(s);
     const hit = this.pick();
@@ -297,7 +458,9 @@ export class Interaction {
 
   private move(src: PointerSource, s: PointerSample): void {
     if (this.active && this.active !== src) return;
+    if (src === 'mouse') this.cursor.setStyle('dot');
     this.lastSource = src;
+    this.assist = src === 'hand';
     this.setRay(s);
     const d = this.drag;
     if (!d || d.kind === 'panel' || d.kind === 'model-button') {
@@ -395,6 +558,7 @@ export class Interaction {
     const wasClick = !!this.downAt && Math.hypot(s.x - this.downAt.x, s.y - this.downAt.y) < this.slop();
     const d = this.drag;
     this.setRay(s);
+    this.assist = this.active === 'hand';
 
     if (d?.kind === 'panel' && wasClick) {
       const hit = this.pick();
@@ -433,6 +597,7 @@ export class Interaction {
   }
 
   private onWheel = (e: WheelEvent): void => {
+    this.assist = false;
     this.setRay(this.mouseSample(e));
     const hit = this.pick();
     if (hit?.kind === 'model') {

@@ -3,7 +3,7 @@ import type { Prefs } from '../../../shared/types';
 import { canvasTexture, drawIcon, glassCard, makeCanvas, roundRect, UI_FONT, type IconName } from './canvasKit';
 
 const W = 1560;
-const H = 940;
+const H = 1000;
 /** Panel width in metres and distance in front of the user when opened. */
 const PANEL_W = 1.3;
 const PANEL_DIST = 1.7;
@@ -17,6 +17,7 @@ export type ControlAction =
   | { kind: 'debug' }
   | { kind: 'hands' }
   | { kind: 'handsCamera' }
+  | { kind: 'handAim' }
   | { kind: 'grid' }
   | { kind: 'skybox' }
   | { kind: 'dozer' }
@@ -39,6 +40,7 @@ export interface ControlState {
   hands: boolean;
   handsLine: string;
   handsCamera: 'mac' | 'glasses';
+  handAim: 'gaze' | 'finger';
   grid: boolean;
   skybox: Prefs['skybox'];
   /** A screen is in cinema mode. */
@@ -150,6 +152,11 @@ export class ControlCenter {
     return this.buttonAt(uv)?.action ?? null;
   }
 
+  /** Is there a button at this panel uv? */
+  isButton(uv: Vector2): boolean {
+    return !!this.buttonAt(uv);
+  }
+
   private buttonAt(uv: Vector2): Button | null {
     const x = uv.x * W;
     const y = (1 - uv.y) * H;
@@ -164,7 +171,7 @@ export class ControlCenter {
     const gx = pad + colW + 26;
     const cols = 5;
     const tileW = (W - gx - pad - (cols - 1) * 22) / cols;
-    const rows = 3;
+    const rows = 4;
     const tileH = (H - top - pad - (rows - 1) * 22) / rows;
     const anchors: Array<[Prefs['anchor'], string, IconName]> = [
       ['head', 'Head-Locked', 'head'],
@@ -196,6 +203,7 @@ export class ControlCenter {
       ['Open Model', 'File…', 'folder', { kind: 'openModel' }, false],
       ['Hands', s.handsLine, 'hand', { kind: 'hands' }, s.hands],
       ['Hand Cam', s.handsCamera === 'glasses' ? 'Glasses' : 'Mac', s.handsCamera === 'glasses' ? 'head' : 'laptop', { kind: 'handsCamera' }, false],
+      ['Hand Aim', s.handAim === 'gaze' ? 'Look + pinch' : 'Fingertip', s.handAim === 'gaze' ? 'eye' : 'hand', { kind: 'handAim' }, false],
       ['Debug', s.debug ? 'Shown' : 'Hidden', 'debug', { kind: 'debug' }, s.debug],
       ['Close', undefined, 'close', { kind: 'close' }, false],
     ];
@@ -252,9 +260,10 @@ export class ControlCenter {
         g.fillStyle = 'rgba(255,255,255,0.12)';
         g.fill();
       }
-      const badge = b.row ? 34 : 44;
+      // Tiles: icon at the top, label and value at the bottom, sized to the tile's height.
+      const badge = b.row ? 34 : Math.min(44, b.h * 0.22);
       const cx = b.row ? b.x + 22 + badge : b.x + b.w / 2;
-      const cy = b.row ? b.y + b.h / 2 : b.y + b.h * 0.38;
+      const cy = b.row ? b.y + b.h / 2 : b.y + 12 + badge;
       g.beginPath();
       g.arc(cx, cy, badge, 0, Math.PI * 2);
       g.fillStyle = b.on ? '#2f7cf6' : 'rgba(255,255,255,0.22)';
@@ -265,11 +274,11 @@ export class ControlCenter {
       g.font = `500 ${b.row ? 34 : 32}px ${UI_FONT}`;
       if (b.row) g.fillText(b.label, cx + badge + 22, cy + 12);
       else {
-        g.fillText(b.label, cx, b.y + b.h * 0.76);
+        g.fillText(b.label, cx, b.y + b.h - 44);
         if (b.sub) {
           g.font = `400 24px ${UI_FONT}`;
           g.fillStyle = 'rgba(255,255,255,0.65)';
-          g.fillText(b.sub, cx, b.y + b.h * 0.76 + 32);
+          g.fillText(b.sub, cx, b.y + b.h - 14);
         }
       }
       g.textAlign = 'left';
