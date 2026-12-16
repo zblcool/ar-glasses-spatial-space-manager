@@ -1,10 +1,13 @@
 import {
+  BufferAttribute,
+  BufferGeometry,
   CanvasTexture,
   CapsuleGeometry,
   CylinderGeometry,
   DoubleSide,
   Group,
   InstancedMesh,
+  type Material,
   Matrix4,
   Mesh,
   MeshStandardMaterial,
@@ -18,7 +21,7 @@ import {
   Vector3,
   BoxGeometry,
 } from 'three';
-import { Builder, prismX, quad, sweepX, xf, type V3 } from './build';
+import { Builder, prismX, quad, xf, type V3 } from './build';
 import { AttitudeDisplay, type Attitude } from './hud';
 import type { Kit } from './materials';
 import { Strut } from './vehicles';
@@ -165,10 +168,10 @@ export function buildDozer(kit: Kit): Dozer {
   moldboard.position.copy(BLADE_CENTRE).negate();
   tilt.add(moldboard);
   group.add(lift);
-  // Fleet number on the back of the blade, where the operator sees it.
-  for (const x of [-1.7, 1.7]) {
-    const num = new Mesh(new PlaneGeometry(0.62, 0.36), new MeshStandardMaterial({ map: numberTexture('07'), transparent: true, roughness: 0.6, depthWrite: false }));
-    num.position.set(x, 1.62, -4.495);
+  // Fleet number on the back of the blade's top beam, where the operator sees it.
+  for (const x of [-1.47, 1.47]) {
+    const num = new Mesh(new PlaneGeometry(0.42, 0.245), new MeshStandardMaterial({ map: numberTexture('07'), transparent: true, roughness: 0.6, depthWrite: false }));
+    num.position.set(x, 1.76, -BEAM_F + 0.004);
     num.receiveShadow = true;
     moldboard.add(num);
   }
@@ -180,9 +183,17 @@ export function buildDozer(kit: Kit): Dozer {
     top.position.set(s * 0.9, 2.12, -3.42);
     group.add(top);
     const pin = new Object3D();
-    pin.position.set(s * 0.95, 1.45, -4.6);
+    pin.position.set(s * 0.95, 1.66, -4.3);
     moldboard.add(pin);
     struts.push(new Strut(kit, group, top, pin, 0.105, 0.85));
+    // Tilt cylinder (right) and tilt brace (left): from the push arm up to the blade's top corner.
+    const low = new Object3D();
+    low.position.set(s * 1.86, 0.92, -2.9).sub(BLADE_PIVOT);
+    lift.add(low);
+    const high = new Object3D();
+    high.position.set(s * 1.62, 1.78, -4.3);
+    moldboard.add(high);
+    struts.push(new Strut(kit, group, low, high, s > 0 ? 0.095 : 0.075, 0.95));
   }
 
   // Joysticks: left drives and steers, right works the blade.
@@ -551,40 +562,211 @@ function hood(b: Builder, k: Kit): void {
   }
 }
 
-/** The blade: curved moldboard (worn bare in front), end bits, cutting edge, push arms, tilt cylinder. */
-function blade(b: Builder, k: Kit): void {
-  const W = 2.45;
-  const front: Array<[number, number]> = [];
-  for (let i = 0; i <= 12; i++) {
-    const t = 1 - i / 12; // top to bottom, so the surface faces forward
-    front.push([-5.3 + 0.32 * Math.sin(Math.PI * t), 0.04 + 1.92 * t]);
+/*
+ * The blade: a mining semi-U blade. In side view the moldboard is a deep C (an
+ * arc of 1.4 m radius, the top lip curling forward over the load); in plan it
+ * is straight across the middle with a wing at each end angled 25° forward,
+ * so the load rolls in toward the middle instead of spilling off the ends.
+ * Along the bottom, a bolted cutting edge in three pieces and an end bit on
+ * each wing; behind, a back plate stiffened by box beams and ribs; at each end,
+ * an end plate square to the direction of travel. The face is scoured to bare
+ * steel where the soil slides up it, painted above.
+ *
+ * Profile points are (f, y): f is how far forward (f = -z), y up. The middle
+ * runs at z = -f; a wing runs from its mitred joint with the middle toward the
+ * end plate at x = ±BLADE_HALF_W, along t = (±cos 25°, -sin 25°).
+ */
+const WING_X = 1.72;
+const WING_A = (25 * Math.PI) / 180;
+/** Reference line of the joint: profile points at this f sit exactly at x = ±WING_X. */
+const WING_F0 = 5.0;
+/** Arc of the moldboard face. */
+const ARC = { f: 6.25, y: 1.135, r: 1.401 };
+/** Back plate (f) and the depth of the box beams behind it. */
+const BACK_F = 4.62;
+const BEAM_F = 4.4;
+
+type P2 = [f: number, y: number];
+
+/** The face, cutting edge to top lip. */
+function faceProfile(): P2[] {
+  const pts: P2[] = [[-EDGE_Z, EDGE_Y]];
+  const a0 = Math.atan2(0.3 - ARC.y, 5.125 - ARC.f);
+  const a1 = Math.atan2(1.97 - ARC.y, 5.125 - ARC.f);
+  // a0 is just past -180° (below), a1 just short of 180° (above): go the short way round through 180°.
+  const from = a0 < 0 ? a0 + 2 * Math.PI : a0;
+  for (let i = 0; i <= 16; i++) {
+    const a = from + ((a1 - from) * i) / 16;
+    pts.push([ARC.f + ARC.r * Math.cos(a), ARC.y + ARC.r * Math.sin(a)]);
   }
-  // Solid moldboard: the curved face plus a box-section back.
-  b.add(k.yellow, prismX([...front, [-4.98, 0.25], [-4.72, 0.42], [-4.72, 1.82], [-4.95, 1.98]], -W, W));
-  // Worn, bare face just in front of the paint.
-  const worn = front.map(([z, y]) => [z - 0.006, y] as [number, number]);
-  b.add(k.bladeSteel, sweepX(worn, -W + 0.02, W - 0.02, 1));
-  b.box(k.wornSteel, [2 * W, 0.2, 0.07], [0, 0.12, -5.3]);
-  b.box(k.yellow, [2 * W + 0.1, 0.07, 0.3], [0, 2.0, -5.22], [0.25, 0, 0]);
-  for (const s of [-1, 1]) {
-    b.box(k.yellow, [0.06, 1.98, 0.62], [s * (W + 0.03), 1.0, -5.05], [0, 0, 0], 0.01);
-    b.box(k.wornSteel, [0.09, 0.36, 0.5], [s * (W + 0.02), 0.2, -5.15]);
-  }
-  for (const x of [-1.8, -0.95, 0.95, 1.8]) b.box(k.yellow, [0.05, 1.5, 0.3], [x, 1.07, -4.6]);
-  b.box(k.yellow, [2 * W - 0.4, 0.24, 0.3], [0, 1.52, -4.6]);
-  b.box(k.yellow, [2 * W - 0.4, 0.2, 0.3], [0, 0.55, -4.62]);
-  for (const s of [-1, 1]) b.box(k.darkSteel, [0.2, 0.3, 0.25], [s * 0.95, 1.45, -4.55]);
+  pts.push([5.165, 2.0]);
+  return pts;
 }
 
-/** Push arms from the blade back to their trunnions outside the tracks, braces, tilt cylinder. */
+/** Where a profile point (f) sits in plan (x, z) on a column: the middle at x, or the joint (side ±1), or the end plate. */
+type Column = (f: number) => [number, number];
+const middleCol = (x: number): Column => (f) => [x, -f];
+const jointCol = (side: number): Column => (f) => [side * (WING_X - Math.tan(WING_A / 2) * (f - WING_F0)), -f];
+/** Along the wing from the joint to x = ±xEnd. */
+const wingCol = (side: number, xEnd: number): Column => (f) => {
+  const [jx, jz] = jointCol(side)(f);
+  const lam = (xEnd - side * jx) / Math.cos(WING_A);
+  return [side * xEnd, jz - lam * Math.sin(WING_A)];
+};
+/** Plan normal (forward) of the middle and of a wing. */
+const middleN: [number, number] = [0, -1];
+const wingN = (side: number): [number, number] => [-side * Math.sin(WING_A), -Math.cos(WING_A)];
+
+/**
+ * A surface swept between two columns from a profile listed anticlockwise in
+ * (f, y) (so its outside is to the right of the direction of travel along
+ * it). Smooth: normals averaged along the profile (the curved face); else flat
+ * facets. `closed` joins the last point back to the first.
+ */
+function sweepCols(pts: P2[], a: Column, b: Column, n: [number, number], smooth: boolean, closed = false): BufferGeometry {
+  const segs = closed ? pts.length : pts.length - 1;
+  const seg2 = (i: number): [number, number] => {
+    const p = pts[i];
+    const q = pts[(i + 1) % pts.length];
+    const df = q[0] - p[0];
+    const dy = q[1] - p[1];
+    const l = Math.hypot(df, dy) || 1;
+    return [dy / l, -df / l];
+  };
+  const to3 = (n2: [number, number]): Vector3 => new Vector3(n2[0] * n[0], n2[1], n2[0] * n[1]).normalize();
+  const vNormal = (i: number, seg: number): Vector3 => {
+    if (!smooth) return to3(seg2(seg));
+    const prev = i > 0 || closed ? seg2((i - 1 + segs) % segs) : null;
+    const next = i < pts.length - 1 || closed ? seg2(i % segs) : null;
+    const m: [number, number] = [(prev?.[0] ?? 0) + (next?.[0] ?? 0), (prev?.[1] ?? 0) + (next?.[1] ?? 0)];
+    return to3(m);
+  };
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const P = (col: Column, i: number): Vector3 => {
+    const [x, z] = col(pts[i % pts.length][0]);
+    return new Vector3(x, pts[i % pts.length][1], z);
+  };
+  for (let i = 0; i < segs; i++) {
+    const j = i + 1;
+    const a0 = P(a, i);
+    const a1 = P(a, j);
+    const b0 = P(b, i);
+    const b1 = P(b, j);
+    const n0 = vNormal(i, i);
+    const n1 = vNormal(j % pts.length, i);
+    // Wind each triangle to face its normal.
+    const tri = (p: Vector3, q: Vector3, r: Vector3, np: Vector3, nq: Vector3, nr: Vector3) => {
+      const face = new Vector3().subVectors(q, p).cross(new Vector3().subVectors(r, p));
+      const avg = new Vector3().add(np).add(nq).add(nr);
+      const list: Array<[Vector3, Vector3]> = face.dot(avg) >= 0 ? [[p, np], [q, nq], [r, nr]] : [[p, np], [r, nr], [q, nq]];
+      for (const [v, nn] of list) {
+        pos.push(v.x, v.y, v.z);
+        nor.push(nn.x, nn.y, nn.z);
+      }
+    };
+    tri(a0, b0, b1, n0, n0, n1);
+    tri(a0, b1, a1, n0, n1, n1);
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('normal', new BufferAttribute(new Float32Array(nor), 3));
+  return g;
+}
+
+/** Sweep a profile across the whole blade: left wing, middle, right wing. */
+function sweepBlade(b: Builder, mat: Material, pts: P2[], smooth: boolean, closed = false, xEnd = BLADE_HALF_W): void {
+  b.add(mat, sweepCols(pts, wingCol(-1, xEnd), jointCol(-1), wingN(-1), smooth, closed));
+  b.add(mat, sweepCols(pts, jointCol(-1), jointCol(1), middleN, smooth, closed));
+  b.add(mat, sweepCols(pts, jointCol(1), wingCol(1, xEnd), wingN(1), smooth, closed));
+}
+
+function blade(b: Builder, k: Kit): void {
+  const face = faceProfile();
+  // Cutting edge (bottom of the face), the scoured lower face, the painted upper face and the lip.
+  const split = face.findIndex(([, y]) => y > 1.2);
+  const edgeTop = 1;
+  // Cutting edge: three bolted pieces across the middle, an end bit on each wing.
+  const edge = face.slice(0, edgeTop + 1);
+  for (const [x0, x1] of [
+    [-1, -0.575],
+    [-0.575, 0.575],
+    [0.575, 1],
+  ] as const) {
+    const a: Column = x0 === -1 ? jointCol(-1) : middleCol(x0);
+    const c: Column = x1 === 1 ? jointCol(1) : middleCol(x1);
+    b.add(k.wornSteel, sweepCols(edge, a, c, middleN, false));
+  }
+  for (const s of [-1, 1]) {
+    b.add(k.darkSteel, s < 0 ? sweepCols(edge, wingCol(-1, BLADE_HALF_W), jointCol(-1), wingN(-1), false) : sweepCols(edge, jointCol(1), wingCol(1, BLADE_HALF_W), wingN(1), false));
+  }
+  sweepBladeFace(b, k.bladeSteel, face.slice(edgeTop, split + 1));
+  sweepBladeFace(b, k.yellow, face.slice(split));
+  // Top, back plate and bottom: the box section closed behind the face.
+  const top = face[face.length - 1];
+  sweepBlade(b, k.yellow, [top, [4.7, 1.975], [BACK_F, 1.9]], false);
+  sweepBlade(b, k.yellow, [[BACK_F, 1.9], [BACK_F, 0.38]], false);
+  sweepBlade(b, k.darkSteel, [[BACK_F, 0.38], [5.29, EDGE_Y]], false);
+  // Box beams across the back, top and bottom.
+  for (const [y0, y1] of [
+    [1.62, 1.9],
+    [0.38, 0.64],
+  ]) {
+    sweepBlade(b, k.yellow, [[BEAM_F, y0], [BACK_F, y0], [BACK_F, y1], [BEAM_F, y1]], false, true, BLADE_HALF_W - 0.02);
+  }
+  // Ribs between the beams: across the middle, and one on each wing.
+  for (const x of [-1.15, -0.55, 0, 0.55, 1.15]) b.box(k.yellow, [0.05, 0.98, BACK_F - BEAM_F], [x, 1.13, -(BACK_F + BEAM_F) / 2]);
+  for (const s of [-1, 1]) {
+    const [x, z] = wingCol(s, WING_X + 0.4)((BACK_F + BEAM_F) / 2);
+    b.box(k.yellow, [0.05, 0.98, BACK_F - BEAM_F], [x, 1.13, z], [0, s * WING_A, 0]);
+  }
+  // End plates, square to the travel, a little deeper than the blade.
+  const tipProfile = (s: number): Array<[number, number]> => {
+    const col = wingCol(s, BLADE_HALF_W);
+    const pts: Array<[number, number]> = [];
+    for (const [f, y] of face) pts.push([col(f)[1], y]);
+    pts.push([col(4.66)[1], 2.02]);
+    pts.push([col(4.5)[1] + 0.05, 1.9]);
+    pts.push([col(4.5)[1] + 0.05, 0.45]);
+    pts.push([col(5.0)[1], EDGE_Y + 0.02]);
+    // prismX wants (z, y) anticlockwise seen from +x: reverse for the left plate's outward face.
+    return pts;
+  };
+  for (const s of [-1, 1]) {
+    const pts = tipProfile(s);
+    const x0 = s < 0 ? -BLADE_HALF_W - 0.06 : BLADE_HALF_W;
+    b.add(k.yellow, prismX(pts, x0, x0 + 0.06, 0.012));
+  }
+  // Plow bolts along the cutting edge pieces.
+  const bf = -EDGE_Z - (0.17 - EDGE_Y) * 0.75;
+  for (let x = -1.5; x <= 1.51; x += 0.375) {
+    b.box(k.darkSteel, [0.055, 0.055, 0.03], [x, 0.17, -bf - 0.01], [Math.asin(0.6), 0, 0]);
+  }
+  // Brackets: push arms (low, at the ends), lift cylinders and the tilt cylinder / brace (high).
+  for (const s of [-1, 1]) {
+    b.box(k.darkSteel, [0.34, 0.36, 0.34], [s * 1.86, 0.5, -4.3], [0, 0, 0], 0.03);
+    for (const dx of [-0.12, 0.12]) b.box(k.yellow, [0.05, 0.36, 0.3], [s * 0.95 + dx, 1.66, -4.28]);
+    for (const dx of [-0.1, 0.1]) b.box(k.yellow, [0.05, 0.3, 0.28], [s * 1.62 + dx, 1.78, -4.28]);
+  }
+}
+
+/** The face pieces: swept smooth (a curved face). */
+function sweepBladeFace(b: Builder, mat: Material, pts: P2[]): void {
+  sweepBlade(b, mat, pts, true);
+}
+
+/** Push arms: heavy box sections from the blade's lower corners back to their trunnions outside the tracks. */
 function bladeArms(b: Builder, k: Kit): void {
   for (const s of [-1, 1]) {
-    b.beam(k.yellow, [s * 1.86, 0.5, -4.72], [s * 1.86, 0.6, -0.55], 0.22, 0.32, 0.02);
-    b.beam(k.yellow, [s * 1.86, 0.62, -4.0], [s * 1.25, 1.15, -4.72], 0.12, 0.14);
-    b.cyl(k.darkSteel, 0.16, 0.16, 0.3, [s * 1.86, 0.6, -0.55], [0, 0, Math.PI / 2]);
+    b.beam(k.yellow, [s * 1.86, 0.52, -4.2], [s * 1.86, 0.6, -0.72], 0.3, 0.46, 0.03);
+    // Trunnion boss on the arm and the ball it sits on.
+    b.cyl(k.darkSteel, 0.24, 0.24, 0.34, [s * 1.86, 0.6, -0.55], [0, 0, Math.PI / 2], 20);
+    b.cyl(k.steel, 0.12, 0.12, 0.4, [s * 1.86, 0.6, -0.55], [0, 0, Math.PI / 2], 14);
+    // Bracket for the tilt cylinder (right) / tilt brace (left) on top of the arm.
+    for (const dx of [-0.1, 0.1]) b.box(k.yellow, [0.05, 0.26, 0.34], [s * 1.86 + dx, 0.9, -2.9]);
+    // Hoses to the tilt cylinder along the right arm.
+    if (s > 0) b.rod(k.hose, [1.72, 0.86, -1.2], [1.74, 0.9, -2.75], 0.025, 8);
   }
-  b.rod(k.yellow, [1.8, 0.82, -3.3], [1.76, 1.22, -3.9], 0.08, 12);
-  b.rod(k.chrome, [1.76, 1.22, -3.9], [1.72, 1.72, -4.58], 0.045, 10);
 }
 
 /** The single-shank ripper's mount on the back of the body. */
