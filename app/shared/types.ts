@@ -160,7 +160,7 @@ export interface Prefs {
   /**
    * How the hand aims: 'gaze' (a reticle at the centre of the view, aimed with
    * the head; pinch or tap anywhere to click, as on Vision Pro) or 'finger'
-   * (the dot follows the index fingertip). Missing in older prefs: gaze.
+   * (the dot follows the index fingertip). Missing: fingertip.
    */
   handAim?: 'gaze' | 'finger';
   /**

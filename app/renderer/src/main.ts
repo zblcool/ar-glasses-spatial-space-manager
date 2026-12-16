@@ -215,7 +215,7 @@ async function boot() {
       hands: prefs.hands,
       handsLine: !prefs.hands ? 'Off' : handState === 'tracking' ? (handCamera === 'glasses' ? 'Glasses cam' : 'Mac cam') : HANDS_LINE[handState],
       handsCamera: prefs.handsCamera,
-      handAim: prefs.handAim ?? 'gaze',
+      handAim: prefs.handAim ?? 'finger',
       skybox: prefs.skybox,
       grid: prefs.grid,
       cinema: !!cinema,
@@ -282,7 +282,7 @@ async function boot() {
         setHands(!prefs.hands);
         break;
       case 'handAim': {
-        prefs.handAim = (prefs.handAim ?? 'gaze') === 'gaze' ? 'finger' : 'gaze';
+        prefs.handAim = (prefs.handAim ?? 'finger') === 'gaze' ? 'finger' : 'gaze';
         savePrefs();
         applyHandAim();
         overlay.toast(prefs.handAim === 'gaze' ? HANDS_GAZE_TOAST : HANDS_FINGER_TOAST);
@@ -488,7 +488,7 @@ async function boot() {
       if (prefs.handsCamera === 'glasses' && hands.running && hands.camera === 'mac') overlay.toast('Hands: glasses camera not found — using the Mac camera');
     });
   }
-  const aimGaze = () => (prefs.handAim ?? 'gaze') === 'gaze';
+  const aimGaze = () => (prefs.handAim ?? 'finger') === 'gaze';
   function applyHandAim() {
     interaction.setHandAim(aimGaze() ? 'gaze' : 'finger');
   }

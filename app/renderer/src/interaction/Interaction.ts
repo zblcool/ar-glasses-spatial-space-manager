@@ -91,7 +91,7 @@ const MOVE_STEP = 2; // degrees per arrow press
 const TURN_DEG_PER_PX = 0.45;
 const SIZE_STEP = 1.05;
 /**
- * Target assist for the hand: when its ray is on nothing you can press (empty
+ * Target assist for the hand (Look + pinch only): when its ray is on nothing you can press (empty
  * space, the control center's background, a toolbar's gap), look for a
  * button, pill or corner arc within these angles (degrees) and take the
  * nearest, the way Quest and Vision Pro snap a hand ray to targets.
@@ -122,7 +122,7 @@ export class Interaction {
   private lastSource: PointerSource = 'mouse';
   private handDown = false;
   /** Hand aiming: the head's gaze (Vision Pro-style look-and-pinch) or the fingertip. */
-  handAim: HandAim = 'gaze';
+  handAim: HandAim = 'finger';
   /** Gaze aim: how far the hand's movement since the press moves the pointer (NDC per NDC). */
   gazeDragGain = 1;
   /** Gaze aim: pointer in NDC (the centre, plus the hand's movement while pressed), and the hand at the press. */
@@ -407,7 +407,7 @@ export class Interaction {
 
   private press(src: PointerSource, s: PointerSample): void {
     this.active = src;
-    this.assist = src === 'hand';
+    this.assist = src === 'hand' && this.handAim === 'gaze';
     this.downAt = { x: s.x, y: s.y };
     this.setRay(s);
     const hit = this.pick();
@@ -460,7 +460,7 @@ export class Interaction {
     if (this.active && this.active !== src) return;
     if (src === 'mouse') this.cursor.setStyle('dot');
     this.lastSource = src;
-    this.assist = src === 'hand';
+    this.assist = src === 'hand' && this.handAim === 'gaze';
     this.setRay(s);
     const d = this.drag;
     if (!d || d.kind === 'panel' || d.kind === 'model-button') {
@@ -558,7 +558,7 @@ export class Interaction {
     const wasClick = !!this.downAt && Math.hypot(s.x - this.downAt.x, s.y - this.downAt.y) < this.slop();
     const d = this.drag;
     this.setRay(s);
-    this.assist = this.active === 'hand';
+    this.assist = this.active === 'hand' && this.handAim === 'gaze';
 
     if (d?.kind === 'panel' && wasClick) {
       const hit = this.pick();
