@@ -28,7 +28,7 @@ Click any screen to put the real mouse on that display and use its apps directly
 │   │   └── src/
 │   │       ├── pose/       HeadTracker (smoothing, recenter, stats), MockHead
 │   │       ├── scene/      Panorama, Ambient (clouds, birds, motes), Grid, Passthrough
-│   │       │   └── mine/   Dozer Cab: open-pit mine, drivable dozer, deformable ground, trucks, excavator (all procedural),
+│   │       │   └── mine/   Dozer Cab: open-pit mine, drivable dozer and articulated truck, a wheel loader, deformable ground, trucks, excavator (all procedural),
 │   │       │       │       ground materials, AR guidance, workers, assessed runs and replay
 │   │       │       └── site/   survey import: GeoTIFF, point clouds (XYZ / PLY), LandXML
 │   │       ├── instructor/ the instructor's console (a second window: map, injections, runs)
@@ -234,6 +234,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **O** · **X** / **⇧X** (in the Dozer Cab) | AR guidance on / off · set / clear a reference grade (driving) |
 | **G** / **⇧G** (in the Dozer Cab) | start / end an assessed run (scored, saved) / replay the last run |
 | **P** / **⇧P** (in the Dozer Cab) | instructor console on the laptop / import a site survey (GeoTIFF, point cloud, LandXML) |
+| **M** (in the Dozer Cab) | climb across to the other machine: the dozer ↔ the articulated dump truck (at a standstill) |
 | **O** / **⇧O** | 3D model: open a file / show the built-in demo model |
 | **X** | 3D model: explode ↔ assemble |
 | drag the model (or its name pill) | move it around you, like a screen · with Hands, hold it (tap and keep the finger down, or pinch) and push / pull: farther / nearer |
@@ -257,7 +258,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **9 / 0** | less / more smoothing |
 | **D** | debug overlay (FPS, pose rate, pose latency, helper status) |
 | **H** / **⇧H** | help (in the Dozer Cab: show / fold the key guide / the floating 360° view) · **Esc** deselect · **⇧⌫** reset layout |
-| **F** / **M** / **P** | fullscreen / move window to next display / setup & permissions screen (in the Dozer Cab **P** is the instructor console: leave with **B** first) |
+| **F** / **M** / **P** | fullscreen / move window to next display / setup & permissions screen (in the Dozer Cab **M** is the other machine and **P** the instructor console: leave with **B** first) |
 | **⌃⌥Q** | leave the glasses view (global escape hatch) |
 | hand (Hands on) | point your index finger to move the dot · tap the finger (a quick dip, like a key) = click · tap and keep it down, then move = drag · a quick jab forward, or a pinch, also clicks · hold a screen and push the hand away / pull it back = move it farther / nearer in space |
 
@@ -276,7 +277,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 
 - **The cab:** corner posts, glass with a film of dust (and a clean arc where the wiper reaches), mirrors, a suspension seat, joysticks on the armrest consoles, pedals, a dash cluster, and a live monitor on the right post (engine RPM, gear, fuel / coolant / hydraulic oil / DEF, blade pitch and tilt). Also a hard hat, logbook, extinguisher and flask. The engine is off until you first take the controls.
 - **The attitude display** on the left post, like a fighter's: an attitude ball with a pitch ladder and the horizon tilting with the roll; a roll pointer that turns amber and then red as you near the roll limit; the heading on a tape at the bottom. Beside the ball are pitch and roll against their limits, elevation, speed and **BLADE** (how far the cutting edge is above the firm ground, **CONTACT**, or how deep it's cutting). It flashes **TOO STEEP**, **SLOPE**, **EDGE**, **IMPACT**, **BLADE STALL**, **HEAVY BLADE** / **OVERLOAD** (the heap on the blade is slowing or stopping the push; it tells you to shift to 1st, or in 1st to lift) and **NOSE LIFT**.
-- **Outside:** the engine hood with the exhaust stack and precleaner, the blade with spoil against it, the tracks and the ripper. Beyond, the pit: 15 m benches with safety berms, rock strata, two haul ramps, a waste dump, a processing plant and power line on the far rim, and mountains in the haze.
+- **Outside:** the engine hood with the exhaust stack and precleaner; the semi-U blade with spoil against it (a curved moldboard with its wings angled forward, a bolted three-piece cutting edge with end bits, box beams and ribs on the back, push arms on trunnions, the tilt cylinder and brace); the tracks and the ripper. Beyond, the pit: 15 m benches with safety berms, rock strata, two haul ramps, a waste dump, a processing plant and power line on the far rim, and mountains in the haze.
 - **What moves:** six haul trucks come down a ramp to a loading point ahead on the left and wait under the excavator for three passes. Then they climb back out over the rim, slower uphill and when loaded, throwing up dust. A light tower, a pickup and a blasthole drill stand nearby.
 
 **Key guide.** A glass card left of the windscreen lists every key with its gamepad button and what it does, in two columns (drive and view; safety, 360° and guidance, training). Keys light up while you hold them; driving keys are dimmed while parked; beside them are the live state (gear, ripper, view, belt, lights, see-through, guidance, reference grade, drill, assessed run, replay), and at the top a blade-load bar with a hint when the push is slowing or stalled. **H** folds it to a small tab and back (remembered). It is a 3D panel, so it shows on the glasses in side-by-side stereo too.
@@ -368,6 +369,51 @@ The fourth drill, **Ground types**, has six lanes side by side (sand, earth, wet
 - **How the ground works.** Within 48 m of the dozer the ground is a fine 0.5 m mesh (`ground.ts`) that the blade reshapes; it follows the dozer, and what you've pushed is copied into the coarse pit mesh as it moves on. The soil step runs at a steady 30 Hz, so it behaves the same at any frame rate. The driving (`vehicle.ts`) runs in steps of at most 1/60 s.
 - **Tuning:** sun angle and exposure are `SUN_ELEVATION`, `SUN_AZIMUTH` and `EXPOSURE` in `scene/mine/MineScene.ts`. The pit layout (bench widths, ramps, the loading pad) is in `terrain.ts` and the dozer's proportions are in `dozer.ts`. Speeds, turning, slope limits and blade capacity are at the top of `vehicle.ts`; how soil cuts, spills and slumps is in `ground.ts` (`REPOSE` and the push steps); stick deadzone and key ramps are in `input.ts`. Views (defaults, limits, the table's size and place, chase magnification) are at the top of `view.ts`; sound levels are `sp.master` and the per-source gains and cut-offs in `MineScene.hear()`, and the voices themselves are in `synth.ts`. The 360° cameras (mounts, field of view, picture size, how many render a frame, the memory's size) are at the top of `surround.ts`; the drills, their yards and tolerances in `training.ts`. In dev builds, `__vow.mine.viewFrom({ x, y, z })` moves the viewpoint out of the cab (in the dozer's frame) to look at the models from outside, and `viewFrom(null)` puts you back. `__vow.mine.drive({ throttle, steer, lift, tilt })` drives it from the console (`drive(null)` hands back), `teleport(x, z, yaw)` moves it and `state()` reports it. `setView({ mode: 'table', tableScale: 330 })` sets a view. `drill(i)` starts a drill (`-1` stops), `seeThrough(true)` sees through the machine.
 
+### Articulated truck and the haul drill (Dozer Cab)
+
+The mine has a second machine to drive: a generic 40 t articulated dump truck (**ADT-12**, rated payload 39 t), parked beside the dozer on its bench. **M** (or **Switch to the truck** on the instructor console) climbs across to it, and **M** again back to the dozer. You can only switch at a standstill. The machine you leave is shut down where it stands, and it stays in the mine as an obstacle.
+
+- **The truck:** a front unit with the engine under a sloping hood and the cab, joined by an articulation hitch to a rear unit. The rear unit has the dump body on a tandem bogie with two hoist cylinders. It steers by folding at the hitch (±45°), so the rear wheels follow the front ones round a corner. The body tips to 70°. Up takes about 12 s, down about 8 s. The load slides out past 30°.
+- **The cab:** a big windscreen with a low hood ahead, a rear window to watch the body and the loader, mirrors, the steering wheel, the dash cluster, the F/N/R selector and the hoist lever. The **payload display** on the right post shows the tonnes in the body and the percentage of the rated 39 t. It also shows the passes and the last pass, a bar with the target band (35–41 t), the selector, speed, body angle and level, and the faults.
+- **Driving:** an automatic gearbox, about 54 km/h flat out, 13 km/h in reverse and a crawl with the body up. Loaded it pulls and stops more slowly, and on a downgrade the retarder holds it. Slopes over 24° are refused. It rolls over past 26° of side slope, or 14° with the body raised.
+
+| Keyboard | Gamepad | Truck |
+|---|---|---|
+| **Enter** | **Start** | take the controls (cranks the engine the first time) · again: park (N, park brake) |
+| **E** / **Q** | **RB** / **LB** | selector F → N → R (changes direction only at a standstill; R sounds the reversing alarm) |
+| **W** / **S** | left stick up / down | accelerator / service brake |
+| **A** / **D** | left stick left / right | steer (the hitch folds) |
+| **↑** / **↓** | right stick | raise / lower the body (hold) |
+| **Space** | **L3** | horn (to the loader: "overloaded, come back") |
+| **T** | **B** | start the haul drill (again) |
+| **⌫** | **Back** | back to the start (the drill's start if it is on), empty, body down |
+| **M** | | back to the dozer |
+
+The views (**U**, chase, sand table), the AR guidance, assessed runs, replay and the instructor console work in the truck as in the dozer. The 360° cameras and see-through belong to the dozer. The key guide shows the truck's keys and a payload bar.
+
+**The haul drill (T in the truck).** This drill is laid out on the pit floor of the built-in pit (`scene/mine/haul.ts`). A **wheel loader** (generic 25 t class, about a 6 m³ bucket, `loader.ts`) works a muck pile of shot rock. It runs the V-pattern loading cycle by itself: it digs, backs out turning, drives in to the truck's side raising the arms, tips the bucket over the body, and backs away. You haul three loads:
+
+1. **To the loader.** Follow the cyan chevrons. The limit is 30 km/h, and 10 km/h within 25 m of the loading and dump zones.
+2. **Spot.** Stop with the front wheels on the green bar beside the loader. You have 2.5 m along and 1.5 m across, the truck must be straight, and the selector in **N** (Q). The loader only comes in to a truck that is spotted, still and in neutral.
+3. **Load.** The loader puts in four passes. Keep still: moving while it is at the truck is a major event. Watch the payload climb on the display. When it is done, it toots twice.
+4. **Check the payload.** Look at the payload display. The check is ticked once you have looked at it for most of a second. On the second load the loader overfills the truck (43–44 t). The display and the card say **OVERLOADED**: sound the horn (**Space**) and the loader comes back and skims the extra off with its bucket, back into the band.
+5. **Haul to the dump bay.** Follow the amber chevrons round to the numbered bay (one per load). Stop heading into the bay with the front wheels on its green bar, brake on. Raise the body (hold **↑**): the rock slides out behind the tail into the marked box and builds a real heap in the ground. Then lower the body fully (**↓**) before you move off.
+
+Each load is scored on five things: the spot (25 %), the payload in the band (25 %), the check (10 %), where it landed against the box (25 %) and the truck kept level while tipping (15 %). The task card shows the step, the payload against the band and the last load's result. At the end it shows the loads, the tonnes hauled and the average score. In an assessed run the drill's events are charged as well:
+
+- moving while being loaded (major);
+- driving off before the loader signalled (moderate);
+- leaving without checking the payload (minor);
+- hauling an overload (major) or a short load (minor);
+- tipping outside the bay, or driving off part-dumped (moderate);
+- driving with the body raised (major);
+- raising it on a side slope over 6° (major);
+- going over the speed limit (moderate).
+
+The run's summary adds the loads, tonnes, haul score and average cycle time. On an imported site the truck and the drill are not available, because they belong to the built-in pit.
+
+The truck's proportions, speeds, hoist rates and limits are at the top of `hauler.ts` (the model, cab and payload display are in `adt.ts`). The loader's reach, arm and bucket angles and cycle speeds are at the top of `loader.ts`. The drill's layout, payload band and tolerances are at the top of `haul.ts`. In dev builds, `__vow.mine.switchMachine('truck')` changes machine, and `drive`, `teleport` and `state` act on the machine you are in. `__vow.mine.truck` and `__vow.mine.haul` are the truck and the drill.
+
 ### Operator assistance, safety and training (Dozer Cab)
 
 **AR guidance (O).** What a machine-control system and a spotter would tell the operator, drawn in the mine where it applies, not on a screen to look down at (`scene/mine/guidance.ts`). It is on the overlay layer, so the 360° cameras never see it. **O** turns it off and on.
@@ -417,11 +463,11 @@ When the run ends, the record is saved: in the app as JSON and CSV in `~/Library
 
 **Instructor console (P).** **P** opens a second window on the laptop's own screen, for an instructor sitting beside the operator (in a plain browser it opens `instructor.html` in a new tab). It talks to the cab through the main process and shows, live:
 
-- **A top-down map** of the whole pit or site: hillshade with contours, plus a 1 m-contour close-up round the machine. On it are the dozer and where the operator is looking, its trail, the crest near it, other machines, people, and where each deduction happened. Drag to pan, scroll to zoom; **Follow**, **Whole site** and **Refresh map** (fetch the ground again, with the soil you've pushed) are above it.
+- **A top-down map** of the whole pit or site: hillshade with contours, plus a 1 m-contour close-up round the machine. On it are the machine being driven (the dozer, or the truck's two units) and where the operator is looking, its trail, the crest near it, other machines, people, and where each deduction happened. Drag to pan, scroll to zoom; **Follow**, **Whole site** and **Refresh map** (fetch the ground again, with the soil you've pushed) are above it.
 - **Assessed run:** the operator's name, start / end, the score and checklist as they go, the event list, **Save record**, **Replay last run**, **Replay a file…** and **Runs folder**.
 - **Inject:** a worker into the rear blind spot, beside either track, in front, or across the path; **Clear**; the hydraulic and overheating faults; fog and night; the proximity system; a message to the cab's task card.
-- **Machine:** engine, driving, speed, blade and blade load, ripper, the ground, the nearest crest, where the operator is looking, the drill.
-- **Drills & site:** start any drill, put the machine back at the start, load a sample site or a survey file, go back to the **Built-in open pit**.
+- **Machine:** engine, driving, speed, blade and blade load, ripper, the ground, the nearest crest, where the operator is looking, the drill. In the truck: payload against the rated load, body angle, selector and the speed limit where it is. **Switch to the truck / dozer** puts the trainee in the other machine.
+- **Drills & site:** start any drill (the haul drill puts the trainee in the truck), put the machine back at the start, load a sample site or a survey file, go back to the **Built-in open pit**.
 
 **Site surveys (⇧P).** **⇧P** (or the console) imports a real site in place of the built-in pit, so you can rehearse on the ground you'll work. Everything is read in the app (`scene/mine/site/`), with no libraries:
 
@@ -679,6 +725,7 @@ Behaviour observed on the real device:
 - Dozer Cab's ground materials are tuned to feel right, not measured from real soils. The assessed run's rules and thresholds (`assessment.ts`) are a plausible model of common surface-mine dozer practice. They are not any site's procedure or a certified training standard, so set them to your site's rules before using a score for anything.
 - Site import was tested with the four generated samples, not yet with real survey files. BigTIFF, LAS / LAZ and E57 aren't read: export a classic GeoTIFF, or XYZ / PLY points. In a software-GL browser the quarry sample took about 11 s to load, most of it rebuilding the terrain.
 - The instructor console was tested in Electron on Linux, with the macOS-only accessibility call stubbed out, and in a plain browser (two tabs). It hasn't been tried on the Mac with the glasses yet.
+- The articulated truck and the haul drill were tested by driving all three loads with a scripted autopilot in a headless browser. They haven't been driven on the Mac with the glasses, a keyboard or a gamepad yet. The truck's physics is simplified: the tyres don't slip and the suspension is simple. The wheel loader is scripted and doesn't steer round things in its way. It only waits when the truck moves while being loaded. A truck parked on its path is driven through.
 - The `.app` is for personal use on this Mac. Distributing it would mean redistributing `libglasses.dylib` + `libcarina_vio.dylib` (a licensing question for VITURE), plus proper signing and notarization.
 - Virtual displays rely on private `CGVirtualDisplay` API (see above).
 - **Verified with the glasses:** fullscreen on the glasses with live virtual displays, the main-display switch (switched once, restored at quit), the 3D mode switch via `set_display_mode` (0x44 → 0x42 → back), and the bandwidth fallback.
