@@ -1,7 +1,24 @@
 import type { Controls } from './vehicle';
 
 /** One-off commands from the driver. */
-export type DriveEvent = 'start' | 'stop' | 'gearUp' | 'gearDown' | 'reset' | 'sound' | 'view' | 'seeThrough' | 'camera' | 'drill' | 'redrill';
+export type DriveEvent =
+  | 'start'
+  | 'stop'
+  | 'gearUp'
+  | 'gearDown'
+  | 'reset'
+  | 'sound'
+  | 'view'
+  | 'seeThrough'
+  | 'camera'
+  | 'drill'
+  | 'redrill'
+  | 'ripper'
+  | 'horn'
+  | 'lights'
+  | 'belt'
+  | 'assess'
+  | 'replay';
 
 /** Camera commands, each -1..1: zoom out (+) / in (-), up (+) / down (-), round right (+) / left (-). */
 export interface LookControls {
@@ -10,11 +27,34 @@ export interface LookControls {
   side: number;
 }
 
-/** Camera keys (and Y, the 360 view): taken whenever the mine is on screen, driving or not (VOW doesn't use them). */
-const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL', 'KeyY']);
+/**
+ * Camera keys (and Y, the 360 view; C, the seat belt; G, the assessed run; ⇧G, its replay):
+ * taken whenever the mine is on screen, driving or not.
+ */
+const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL', 'KeyY', 'KeyC', 'KeyG']);
 
 /** Keys the dozer takes while driving (event.code, so any keyboard layout). */
-const DRIVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyN', 'KeyT', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Enter', 'NumpadEnter', 'Escape']);
+const DRIVE_KEYS = new Set([
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'KeyQ',
+  'KeyE',
+  'KeyN',
+  'KeyT',
+  'KeyR',
+  'KeyF',
+  'Space',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Backspace',
+  'Enter',
+  'NumpadEnter',
+  'Escape',
+]);
 const DEAD = 0.15;
 
 /** Stick deadzone, rescaled so the stick still reaches 1. */
@@ -63,6 +103,12 @@ export class DriveInput {
     return this.keys.has(code) || this.lookKeys.has(code);
   }
 
+  /** The horn is held (Space, or L3 on a pad). */
+  get horn(): boolean {
+    return this.keys.has('Space') || this.padHorn;
+  }
+  private padHorn = false;
+
   /** Events since the last call. */
   take(): DriveEvent[] {
     return this.events.splice(0);
@@ -94,6 +140,10 @@ export class DriveInput {
         if (!e.repeat) this.events.push('view');
       } else if (c === 'KeyY') {
         if (!e.repeat) this.events.push(e.shiftKey ? 'camera' : 'seeThrough');
+      } else if (c === 'KeyC') {
+        if (!e.repeat) this.events.push('belt');
+      } else if (c === 'KeyG') {
+        if (!e.repeat) this.events.push(e.shiftKey ? 'replay' : 'assess');
       } else this.lookKeys.add(c === 'KeyZ' && e.shiftKey ? 'ZoomIn' : c);
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -111,6 +161,9 @@ export class DriveInput {
         else if (c === 'Backspace') this.events.push('reset');
         else if (c === 'KeyN') this.events.push('sound');
         else if (c === 'KeyT') this.events.push(e.shiftKey ? 'redrill' : 'drill');
+        else if (c === 'KeyR') this.events.push('ripper');
+        else if (c === 'KeyF') this.events.push('lights');
+        else if (c === 'Space') this.events.push('horn');
       }
       if (this.driving) this.keys.add(c);
     }
@@ -168,6 +221,9 @@ export class DriveInput {
         if (pressed(8)) this.events.push('reset');
         if (pressed(3)) this.events.push('sound');
         if (pressed(1)) this.events.push('drill');
+        // Sticks pressed in: L3 the horn, R3 the ripper.
+        if (pressed(10)) this.events.push('horn');
+        if (pressed(11)) this.events.push('ripper');
       }
       // A: see through the machine (the 360 view).
       if (pressed(0)) this.events.push('seeThrough');
@@ -181,6 +237,7 @@ export class DriveInput {
         if (this.driving) this.stop();
         else this.start('pad');
       }
+      this.padHorn = this.driving && !!pad.buttons[10]?.pressed;
       this.padButtons = pad.buttons.map((b) => b.pressed);
       if (this.source === 'pad') {
         throttle = -ly;

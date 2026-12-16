@@ -12,6 +12,8 @@ import {
   type Texture,
 } from 'three';
 import { clamp01, lerp, Simplex, smoothstep } from './noise';
+import { CLAY, COMPACTED, ROCK, SAND, SOIL, SOILS } from './soil';
+import { inYard } from './training';
 
 /**
  * The open pit. Everything is in the dozer's frame: the dozer stands at the
@@ -100,6 +102,8 @@ export class Terrain {
   readonly down: Ramp;
   private readonly noise = new Simplex(7);
   private readonly noise2 = new Simplex(8);
+  /** Where sand and clay show through on the benches. */
+  private readonly noise3 = new Simplex(23);
   /** Dump (waste rock) centre and the processing plant pad, in the dozer frame. */
   readonly dump = { x: -430, z: -660 };
   readonly plant = { x: 70, z: -470 };
@@ -386,11 +390,11 @@ export class Terrain {
    * Copy pushed soil into the pit mesh over a box (x0, z0)-(x1, z1): height
    * offsets and loose-soil tint from the fine ground, normals recomputed.
    */
-  syncCoarse(x0: number, z0: number, x1: number, z1: number, deltaAt: (x: number, z: number) => number, looseTint: (x: number, z: number) => number, soil: Color): void {
+  syncCoarse(x0: number, z0: number, x1: number, z1: number, deltaAt: (x: number, z: number) => number, tintAt: (x: number, z: number, out: Color) => number): void {
     const c = this.coarse;
     const g = c.grid;
     const { nr, nc, pos, nor, col } = g;
-    const sc = [soil.r, soil.g, soil.b];
+    const tc = this.tintCol;
     let i0 = nr;
     let i1 = -1;
     let j0 = nc;
@@ -402,8 +406,10 @@ export class Terrain {
         const z = pos[v * 3 + 2];
         if (x < x0 || x > x1 || z < z0 || z > z1) continue;
         pos[v * 3 + 1] = c.y0[v] + deltaAt(x, z);
-        const t = looseTint(x, z);
-        for (let k = 0; k < 3; k++) col[v * 3 + k] = c.col0[v * 3 + k] + (sc[k] - c.col0[v * 3 + k]) * t;
+        const t = tintAt(x, z, tc);
+        col[v * 3] = c.col0[v * 3] + (tc.r - c.col0[v * 3]) * t;
+        col[v * 3 + 1] = c.col0[v * 3 + 1] + (tc.g - c.col0[v * 3 + 1]) * t;
+        col[v * 3 + 2] = c.col0[v * 3 + 2] + (tc.b - c.col0[v * 3 + 2]) * t;
         i0 = Math.min(i0, i);
         i1 = Math.max(i1, i);
         j0 = Math.min(j0, j);
@@ -659,10 +665,43 @@ export class Terrain {
       // Wheel paths: slightly darker stripes along the lanes.
       out.lerp(this.roadCol, road * (1 - steep) * 0.8);
     }
+    // Sand and clay showing through on the benches.
+    const p = this.patch(x, z);
+    const w = Math.max(smoothstep(PATCH - 0.08, PATCH + 0.04, p), smoothstep(PATCH - 0.08, PATCH + 0.04, -p));
+    if (w > 0 && road < 0.5 && y >= FLOOR_H + 3) {
+      const s = SOILS[p > 0 ? SAND : CLAY];
+      out.lerp(s.bank, w * s.tint * (1 - steep));
+    }
     const mottle = 1 + 0.08 * this.noise2.noise(x / 11, z / 11);
     out.multiplyScalar(mottle);
   }
+
+  private readonly tintCol = new Color();
+
+  /** Patches of sand (high) and clay (low) on the benches; 0 round the dozer's start and in the training yards. */
+  private patch(x: number, z: number): number {
+    const fade = smoothstep(28, 45, Math.hypot(x, z));
+    if (fade <= 0 || inYard(x, z, 6)) return 0;
+    return fade * (this.noise3.noise(x / 38, z / 38) + 0.25 * this.noise2.noise(x / 9 + 3, z / 9));
+  }
+
+  /**
+   * What the ground is made of in place at (x, y, z) (see soil.ts): rock in the faces,
+   * road base on the roads, wet clay on the pit floor, earth on the benches with
+   * patches of sand and clay.
+   */
+  soilAt(x: number, y: number, z: number, road: number, face: number): number {
+    if (face > 0.5) return ROCK;
+    if (road > 0.5) return COMPACTED;
+    if (y < FLOOR_H + 3) return CLAY;
+    if (y > RIM_H - 1 && this.toPolar(x, z)[0] > this.rimRho + 2) return SOIL;
+    const p = this.patch(x, z);
+    return p > PATCH ? SAND : p < -PATCH ? CLAY : SOIL;
+  }
 }
+
+/** Patch noise past this shows sand (or, below minus this, clay). */
+const PATCH = 0.42;
 
 interface Chunk {
   geo: BufferGeometry;

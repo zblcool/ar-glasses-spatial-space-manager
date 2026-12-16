@@ -6,12 +6,15 @@ import {
   Group,
   Mesh,
   MeshBasicMaterial,
+  PlaneGeometry,
   Quaternion,
   Vector3,
 } from 'three';
 import type { Blade } from './ground';
 import { Simplex } from './noise';
+import { CLAY, COMPACTED, GRAVEL, ROCK, SAND, SOIL, SOILS } from './soil';
 import { LAYER_OVERLAY, type SurroundInfo } from './surround';
+import { canvasTexture, makeCanvas } from '../../ui/canvasKit';
 
 /**
  * The training yard: soil laid out on the dozer's bench for practice, each
@@ -32,7 +35,7 @@ import { LAYER_OVERLAY, type SurroundInfo } from './surround';
 /** What the yard needs from the mine. */
 export interface YardGround {
   height(x: number, z: number): number;
-  sculpt(x0: number, z0: number, x1: number, z1: number, shape: (x: number, z: number, base: number) => { firm: number; loose: number } | null): void;
+  sculpt(x0: number, z0: number, x1: number, z1: number, shape: (x: number, z: number, base: number) => { firm: number; loose: number; soil?: number; tint?: number } | null): void;
   /** Copy the change into the distant pit mesh and clear track marks over a box. */
   settle(x0: number, z0: number, x1: number, z1: number): void;
 }
@@ -69,10 +72,14 @@ interface Drill {
   tol: number;
   /** Design height over the floor at (a, b); the floor itself outside the work. */
   design(a: number, b: number): number;
-  /** Soil laid out at the start: firm ground over the floor (dug: negative) and loose soil on it. */
-  seed(a: number, b: number, n: Simplex): { firm: number; loose: number };
+  /** Soil laid out at the start: firm ground over the floor (dug: negative) and loose soil on it, and what it is (soil.ts; earth if not given). */
+  seed(a: number, b: number, n: Simplex): { firm: number; loose: number; soil?: number };
+  /** Drills that share a yard and each keep to their own part of it (the others lay out the whole yard). */
+  half?: boolean;
+  /** Signs at the start of each lane: yard frame (a, b), text. */
+  signs?: Array<[number, number, string]>;
   /** Where the dozer starts (yard frame) and which way it faces (along +a: 1, -a: -1). */
-  start: { a: number; b: number; face: 1 | -1 };
+  start: { a: number; b: number; face: 1 | -1; across?: boolean };
   /** Design lines (yard frame, height over the floor) and stakes. */
   lines: Array<[[number, number, number], [number, number, number]]>;
   stakes: Array<[number, number]>;
@@ -150,6 +157,32 @@ function trenchSeed(a: number, b: number, n: Simplex): { firm: number; loose: nu
   return { firm, loose: ridge };
 }
 
+// ---- 4: ground types -------------------------------------------------------------
+/**
+ * Six lanes side by side across the stockpile's yard, each of a different
+ * material: a low bank of it to cut level and a windrow of it to push off the
+ * far end. The same job feels different in each: sand runs, clay sticks and
+ * slips, shot rock is heavy, road base needs a thin cut, rock needs the ripper.
+ */
+const LANES = [SAND, SOIL, CLAY, GRAVEL, COMPACTED, ROCK];
+const LANE = { w: 6.4, a0: -19.2, b0: -6, b1: 6, bank: 0.3 };
+function laneAt(a: number): number {
+  return Math.max(0, Math.min(LANES.length - 1, Math.floor((a - LANE.a0) / LANE.w)));
+}
+function lanesSeed(a: number, b: number, n: Simplex): { firm: number; loose: number; soil: number } {
+  const i = laneAt(a);
+  const la = a - (LANE.a0 + (i + 0.5) * LANE.w);
+  const soil = b > LANE.b0 - 1.5 && b < LANE.b1 + 0.8 ? LANES[i] : SOIL;
+  const inLane = Math.abs(la) < LANE.w / 2 - 0.6;
+  // The bank: a low, flat-topped rise along the lane's middle, ramped at its ends.
+  const along = Math.min(b - LANE.b0, LANE.b1 - b);
+  const bank = inLane && along > 0 ? LANE.bank * Math.min(1, along / 1.2) * (1 + 0.15 * n.noise(a * 0.7, b * 0.7)) : 0;
+  // The windrow: loose material across the lane near its start (the +b end: the far end is toward the crest).
+  const q = ((b - (LANE.b1 - 2.5)) / 1.3) ** 2 + (la / (LANE.w / 2 - 0.5)) ** 6;
+  const loose = q < 1 ? 0.75 * (1 - q) * (1 + 0.1 * n.noise(a, b)) : 0;
+  return { firm: bank, loose, soil };
+}
+
 const DRILLS: Drill[] = [
   {
     name: 'Stockpile',
@@ -200,6 +233,7 @@ const DRILLS: Drill[] = [
     tol: 0.08,
     design: () => 0,
     seed: padSeed,
+    half: true,
     start: { a: -2, b: 0, face: 1 },
     lines: (() => {
       const y = 0.03;
@@ -230,6 +264,7 @@ const DRILLS: Drill[] = [
     tol: 0.1,
     design: () => 0,
     seed: trenchSeed,
+    half: true,
     start: { a: 0, b: 0, face: -1 },
     lines: (() => {
       const y = 0.03;
@@ -247,6 +282,34 @@ const DRILLS: Drill[] = [
       [TR.a - 2.2, TR.b1 + 1.5],
     ],
     mark: 0,
+  },
+  {
+    name: 'Ground types',
+    how: 'six lanes: sand, earth, wet clay, shot rock, road base, rock. In each, cut the low bank level and push the windrow off the far end. Watch the push limit change; in the rock lane lower the ripper (R) and rip first',
+    yard: 0,
+    a0: LANE.a0,
+    a1: LANE.a0 + LANES.length * LANE.w,
+    b0: LANE.b0,
+    b1: LANE.b1 + 0.5,
+    tol: 0.1,
+    design: () => 0,
+    seed: lanesSeed,
+    start: { a: LANE.a0 + LANE.w / 2, b: LANE.b1 + 5, face: -1, across: true },
+    lines: (() => {
+      const y = 0.03;
+      const L: Drill['lines'] = [];
+      for (let i = 0; i <= LANES.length; i++) {
+        const a = LANE.a0 + i * LANE.w;
+        L.push([
+          [a, y, LANE.b0],
+          [a, y, LANE.b1 + 0.5],
+        ]);
+      }
+      return L;
+    })(),
+    stakes: Array.from({ length: LANES.length + 1 }, (_, i) => [LANE.a0 + i * LANE.w, LANE.b0 - 0.6] as [number, number]),
+    mark: 0,
+    signs: LANES.map((m, i) => [LANE.a0 + (i + 0.5) * LANE.w, LANE.b1 + 1.4, SOILS[m].name] as [number, number, string]),
   },
 ];
 export const DRILL_COUNT = DRILLS.length;
@@ -329,8 +392,9 @@ export class Training {
     this.group.visible = true;
     this.nextMap = 0;
     const [x, z] = this.world(y, d.start.a, d.start.b);
-    const fx = y.ux * d.start.face;
-    const fz = y.uz * d.start.face;
+    // Along the bench (a), or across it (b: the bench axis turned a quarter left).
+    const fx = (d.start.across ? -y.uz * Math.sign(y.ux) : y.ux) * d.start.face;
+    const fz = (d.start.across ? Math.abs(y.ux) : y.uz) * d.start.face;
     // The dozer faces -Z at yaw 0: forward is (-sin yaw, -cos yaw).
     return { x, z, yaw: Math.atan2(-fx, -fz) };
   }
@@ -367,21 +431,45 @@ export class Training {
       y.floor = n ? sum / n : 0;
     }
     const noise = new Simplex(101 + seed * 7);
-    // Drills sharing a yard each keep to their own half; the rest of the yard is left as it is.
-    const own = DRILLS.filter((o) => o.yard === d.yard);
+    // Drills sharing a yard by halves each keep to their own half (the other's ground is left as it is);
+    // any other drill lays out the whole yard, back to plain earth round its own work.
+    const others = d.half ? DRILLS.filter((o) => o.yard === d.yard && o !== d && o.half) : [];
     this.ground.sculpt(x0, z0, x1, z1, (x, z, base) => {
       const [a, b] = this.local(y, x, z);
       const out = Math.max(Math.abs(a) - y.ha, Math.abs(b) - y.hb, 0);
       if (out >= BLEND) return null;
-      if (own.length > 1 && !inside(d, a, b, 3.5)) {
-        // Another drill's ground: untouched (unless this is the first lay-out of the yard).
-        if (own.some((o) => o !== d && inside(o, a, b, 3.5))) return null;
-      }
+      if (!inside(d, a, b, 3.5) && others.some((o) => inside(o, a, b, 3.5))) return null;
       const k = smooth(out / BLEND);
       const s = inside(d, a, b, 4) ? d.seed(a, b, noise) : { firm: 0, loose: 0 };
-      return { firm: y.floor + s.firm * (1 - k) + (base - y.floor) * k, loose: s.loose * (1 - k) };
+      return { firm: y.floor + s.firm * (1 - k) + (base - y.floor) * k, loose: s.loose * (1 - k), soil: s.soil ?? SOIL };
     });
     this.ground.settle(x0, z0, x1, z1);
+  }
+
+  private readonly signs = new Map<string, MeshBasicMaterial>();
+  /** A lane sign's face: the material's name on a white board. */
+  private signMat(text: string): MeshBasicMaterial {
+    let m = this.signs.get(text);
+    if (!m) {
+      const [c, g] = makeCanvas(512, 160);
+      g.fillStyle = '#f4f1ea';
+      g.fillRect(0, 0, 512, 160);
+      g.strokeStyle = '#ff7a1a';
+      g.lineWidth = 12;
+      g.strokeRect(6, 6, 500, 148);
+      g.fillStyle = '#1c1c1c';
+      let px = 76;
+      g.font = `800 ${px}px system-ui, sans-serif`;
+      const w = g.measureText(text.toUpperCase()).width;
+      if (w > 460) px = Math.floor((px * 460) / w);
+      g.font = `800 ${px}px system-ui, sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(text.toUpperCase(), 256, 84);
+      m = new MeshBasicMaterial({ map: canvasTexture(c), side: DoubleSide });
+      this.signs.set(text, m);
+    }
+    return m;
   }
 
   /** String lines and stakes for the design, in the mine frame. */
@@ -413,6 +501,22 @@ export class Training {
       const band = new Mesh(new CylinderGeometry(0.06, 0.06, 0.08, 8), this.lineMat);
       band.position.set(x, y.floor + d.mark + 0.02, z);
       this.lines.add(band);
+    }
+    for (const [a, b, text] of d.signs ?? []) {
+      // A sign on two posts, facing the way the dozer comes.
+      const [x, z] = this.world(y, a, b);
+      const g = this.ground.height(x, z);
+      const sign = new Mesh(new PlaneGeometry(2.4, 0.75), this.signMat(text));
+      const [x2, z2] = this.world(y, a, b + 1);
+      sign.position.set(x, g + 1.5, z);
+      sign.lookAt(x2, g + 1.5, z2);
+      this.lines.add(sign);
+      for (const s of [-1, 1]) {
+        const post = new Mesh(new CylinderGeometry(0.04, 0.04, 1.9, 6), this.stakeMat);
+        const [px, pz] = this.world(y, a + s * 1.05, b - 0.02);
+        post.position.set(px, g + 0.95, pz);
+        this.lines.add(post);
+      }
     }
     for (const o of this.lines.children) o.layers.set(LAYER_OVERLAY);
     this.map.layers.set(LAYER_OVERLAY);
@@ -530,6 +634,22 @@ export class Training {
   /** The drill's instructions. */
   how(i: number): string {
     return `Drill ${i + 1}/${DRILLS.length} · ${DRILLS[i].name}: ${DRILLS[i].how}`;
+  }
+
+  /** Where to start in lane k of the ground-types drill (mine frame, yaw), and what it is (soil.ts). */
+  laneStart(k: number): { x: number; z: number; yaw: number; soil: number } {
+    const i = DRILLS.findIndex((d) => d.signs);
+    const d = DRILLS[i];
+    const y = YARDS[d.yard];
+    const [x, z] = this.world(y, LANE.a0 + (k + 0.5) * LANE.w, d.start.b);
+    const fx = -y.uz * Math.sign(y.ux) * d.start.face;
+    const fz = Math.abs(y.ux) * d.start.face;
+    return { x, z, yaw: Math.atan2(-fx, -fz), soil: LANES[k] };
+  }
+
+  /** The ground-types drill's number. */
+  get groundTypes(): number {
+    return DRILLS.findIndex((d) => d.signs);
   }
 
   /** Dev: a drill's scoring box in the mine frame, and its design at its centre. */

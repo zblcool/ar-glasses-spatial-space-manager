@@ -37,7 +37,8 @@ import { gravelTexture, rockTexture, setAnisotropy } from './textures';
 import { Traffic, type MachineSound } from './traffic';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
-import { CAPACITY, CARRY_LIFT, PITCH_MAX, ROLL_MAX, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
+import { SOILS } from './soil';
+import { CAPACITY, CARRY_LIFT, PITCH_MAX, RIPPER_DEPTH, RIPPER_Z, ROLL_MAX, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
 import { ViewRig, type ViewPrefs, type ViewSubject } from './view';
 
 /** Sun: from behind and to the left of the dozer's start, mid-morning. */
@@ -121,6 +122,8 @@ export class MineScene {
   private soilBusy = true;
   private readonly attitude: Attitude = { pitch: 0, roll: 0, heading: 0, elevation: 0, speed: 0, bladeGap: 1, noseLift: 0, blocked: 'none', overload: 0, gear: 2, pitchMax: PITCH_MAX, rollMax: ROLL_MAX };
   private soilAcc = 0;
+  /** What most of the load on the blade is (soil.ts). */
+  private loadSoil = 0;
   /** Messages for the user (main wires this to the toast). */
   onToast: (msg: string) => void = () => {};
 
@@ -198,6 +201,8 @@ export class MineScene {
       support: (x, z) => Math.max(ground.height(x, z), props.supportAt(x, z)),
       firm: (x, z) => ground.height(x, z) - ground.looseAt(x, z),
       wall: (b) => ground.wall(b),
+      surface: (x, z) => ground.surfaceAt(x, z),
+      bank: (x, z) => ground.bankAt(x, z),
       obstacles: this.obstacles,
       inBounds: (x, z) => terrain.toPolar(x, z)[0] < terrain.rimRho + BEYOND_RIM,
     };
@@ -348,6 +353,10 @@ export class MineScene {
       slip: +v.slip.toFixed(2),
       rpm: Math.round(v.rpm),
       blocked: v.blocked,
+      ground: v.under.name,
+      cutting: v.cutting.name,
+      ripper: +v.ripper.toFixed(2),
+      pushStall: +v.pushStall.toFixed(2),
       view: this.view.mode,
       driving: this.input.driving,
       source: this.input.source ?? '',
@@ -456,6 +465,10 @@ export class MineScene {
       case 'redrill':
         this.startDrill(Math.max(0, this.training.current));
         break;
+      case 'ripper':
+        v.ripperDown = !v.ripperDown;
+        this.onToast(v.ripperDown ? 'Ripper down: drive forward slowly in 1st to break up rock · never reverse with it in the ground · R: raise' : 'Ripper up · R: lower it');
+        break;
     }
   }
 
@@ -481,7 +494,20 @@ export class MineScene {
     const res = this.ground.push(b);
     this.soilBusy = res.area !== null;
     v.load += (res.load - v.load) * Math.min(1, SOIL_DT * 8);
+    if (res.load > 0.3) v.loadDensity += (res.density - v.loadDensity) * Math.min(1, SOIL_DT * 4);
+    this.loadSoil = res.loadSoil;
     if (res.area) this.marks.erase(res.area[0], res.area[1], res.area[2], res.area[3], (x, z) => this.ground.height(x, z));
+  }
+
+  /** The ripper's shank, down and moving forward, breaks up rock and road base where it goes. */
+  private rip(dt: number): void {
+    const v = this.vehicle;
+    let whole = 0;
+    if (v.ripper > 0.25 && v.speed > 0.02) {
+      const p = this.tmp.set(0, 0, RIPPER_Z).applyMatrix4(v.matrix);
+      whole = this.ground.rip(p.x, p.z, v.ripper * RIPPER_DEPTH);
+    } else if (v.ripper > 0.25) whole = v.ripLoad;
+    v.ripLoad += (whole - v.ripLoad) * Math.min(1, dt * 3);
   }
 
   /** Once per frame, before rendering. */
@@ -504,6 +530,7 @@ export class MineScene {
     const n = Math.max(1, Math.ceil(dt * 60 - 1e-6));
     for (let i = 0; i < n; i++) {
       v.step(dt / n, c, this.world);
+      this.rip(dt / n);
       this.soilAcc += dt / n;
       if (this.soilAcc >= SOIL_DT) {
         this.soilAcc = Math.min(this.soilAcc - SOIL_DT, SOIL_DT);
@@ -554,6 +581,10 @@ export class MineScene {
       load: v.load,
       loadSlow: v.pushStart,
       loadStall: v.pushStall,
+      ripper: v.ripper,
+      ground: v.under.short,
+      cutting: v.load > 0.5 ? `${v.cutting.short} · LOAD ${SOILS[this.loadSoil].short}` : v.cutting.short,
+      faults: this.faultList(),
       mode: v.engine === 'off' ? 'OFF' : v.engine === 'cranking' ? 'START' : !v.engaged ? 'PARK' : this.input.source === 'pad' ? 'PAD' : 'KEYS',
       attitude: this.attitude,
     });
@@ -586,6 +617,15 @@ export class MineScene {
     head.updateMatrixWorld();
     this.hear(head, dt);
     this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  private readonly faults: string[] = [];
+  private faultList(): string[] {
+    const f = this.faults;
+    f.length = 0;
+    if (this.vehicle.hydraulicFault) f.push('HYD FAULT');
+    if (this.vehicle.overheat) f.push('OVERHEAT');
+    return f;
   }
 
   /** Is the 360 display in front of the eyes (cab view, within 55 degrees of where the head points)? */

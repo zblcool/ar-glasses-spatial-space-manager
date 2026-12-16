@@ -1,5 +1,6 @@
 import { BufferAttribute, BufferGeometry, Color, Mesh } from 'three';
 import { clamp01, Simplex } from './noise';
+import { looseOf, reposeSteps, RIPPED as RIPPED_ID, ripped, SOIL as EARTH, SOILS, type SoilType } from './soil';
 import type { GroundSample, Terrain } from './terrain';
 
 /** Ground cell size (m). */
@@ -17,10 +18,8 @@ const RECENTRE = 20;
 const SKIRT = 0.8;
 /** How far inside the patch's rim the pit mesh is hidden (m). */
 const HOLE_INSET = 0.3;
-/** Largest height step between neighbouring corners that loose soil holds: the angle of repose, ~34 degrees. */
-const REPOSE = Math.tan((34 * Math.PI) / 180) * CELL;
-/** Fresh, loose soil (pushed, not yet sun-bleached). */
-export const SOIL = new Color('#a27b53');
+/** Largest height step between neighbouring corners that loose material of each kind holds (its angle of repose). */
+const REPOSE = reposeSteps(CELL);
 /** Largest soil-step window (corners per side). */
 const WIN = 56;
 
@@ -46,6 +45,9 @@ export interface Blade {
 export interface PushResult {
   /** Loose soil held against the blade (m^3). */
   load: number;
+  /** Its weight per cubic metre (t), and what most of it is (soil.ts). */
+  density: number;
+  loadSoil: number;
   /** Soil cut this step (m^3). */
   cut: number;
   /** Area changed this step (x0, z0, x1, z1), if any. */
@@ -60,6 +62,11 @@ class Tile {
   readonly loose = new Float32Array(TS * TS);
   readonly col = new Float32Array(TS * TS * 3);
   readonly vis = new Float32Array(TS * TS);
+  /** What the ground is made of in place, and what lies loose on it (soil.ts). */
+  readonly mat = new Uint8Array(TS * TS);
+  readonly lmat = new Uint8Array(TS * TS);
+  /** How much of its material's colour a corner laid out by hand shows (the terrain's colours have the natural ones already). */
+  readonly tint = new Float32Array(TS * TS);
 }
 
 /**
@@ -103,6 +110,8 @@ export class Ground {
   private readonly L = new Float32Array(WIN * WIN);
   private readonly U = new Float32Array(WIN * WIN);
   private readonly V = new Float32Array(WIN * WIN);
+  private readonly M = new Uint8Array(WIN * WIN);
+  private readonly LM = new Uint8Array(WIN * WIN);
 
   constructor(private readonly terrain: Terrain) {
     const NV = this.NV;
@@ -148,7 +157,10 @@ export class Ground {
       idx[n++] = s0;
     }
     const geo = new BufferGeometry();
-    geo.setAttribute('position', new BufferAttribute(this.pos, 3));
+    const position = new BufferAttribute(this.pos, 3);
+    // Uploaded with the others in the same draw.
+    position.onUpload(() => (this.wholePending = false));
+    geo.setAttribute('position', position);
     geo.setAttribute('normal', new BufferAttribute(this.nor, 3));
     geo.setAttribute('color', new BufferAttribute(this.col, 3));
     geo.setAttribute('sunVis', new BufferAttribute(this.vis, 1));
@@ -215,6 +227,7 @@ export class Ground {
         const x = (ti * TS + a) * CELL;
         const z = (tj * TS + b) * CELL;
         ter.colourAt(x, y, z, ny, info[k * 3], info[k * 3 + 1], this.c);
+        t.mat[k] = ter.soilAt(x, y, z, info[k * 3], info[k * 3 + 1]);
         const ao = info[k * 3 + 2];
         t.col[k * 3] = this.c.r * ao;
         t.col[k * 3 + 1] = this.c.g * ao;
@@ -294,7 +307,7 @@ export class Ground {
   }
 
   /** Heap loose soil: a lumpy half-ellipsoid (radii rx, rz, height ry), turned by yaw, sunk a little. */
-  addMound(x: number, z: number, rx: number, rz: number, ry: number, yaw: number, seed: number, sink = 0.08): void {
+  addMound(x: number, z: number, rx: number, rz: number, ry: number, yaw: number, seed: number, sink = 0.08, soil = EARTH): void {
     const n = new Simplex(seed);
     const R = Math.max(rx, rz) * 1.2;
     const i0 = Math.floor((x - R) / CELL);
@@ -318,6 +331,7 @@ export class Ground {
         const kk = ((j & TMASK) << TSHIFT) | (i & TMASK);
         t.delta[kk] += add;
         t.loose[kk] += add;
+        t.lmat[kk] = soil;
       }
     }
     this.touch(i0, i1, j0, j1);
@@ -327,9 +341,9 @@ export class Ground {
    * Lay out ground over a box: for each corner, shape(x, z, generated height)
    * gives the firm ground's height and the loose soil on it, or null to leave
    * it be. Whatever was pushed there before is replaced (a training drill
-   * starting over).
+   * starting over). `soil` (soil.ts), if given, is what both are made of.
    */
-  sculpt(x0: number, z0: number, x1: number, z1: number, shape: (x: number, z: number, base: number) => { firm: number; loose: number } | null): void {
+  sculpt(x0: number, z0: number, x1: number, z1: number, shape: (x: number, z: number, base: number) => { firm: number; loose: number; soil?: number; tint?: number } | null): void {
     const i0 = Math.floor(x0 / CELL);
     const i1 = Math.ceil(x1 / CELL);
     const j0 = Math.floor(z0 / CELL);
@@ -343,6 +357,11 @@ export class Ground {
         const loose = Math.max(0, s.loose);
         t.delta[k] = s.firm - t.base[k] + loose;
         t.loose[k] = loose;
+        if (s.soil !== undefined) {
+          t.mat[k] = s.soil;
+          t.lmat[k] = looseOf(s.soil);
+          t.tint[k] = s.tint ?? 1;
+        }
       }
     }
     this.touch(i0, i1, j0, j1);
@@ -419,7 +438,7 @@ export class Ground {
     }
     const ni = i1 - i0 + 1;
     const nj = j1 - j0 + 1;
-    const { H, D, L, U, V } = this;
+    const { H, D, L, U, V, M, LM } = this;
     for (let jj = 0; jj < nj; jj++) {
       for (let ii = 0; ii < ni; ii++) {
         const i = i0 + ii;
@@ -430,19 +449,44 @@ export class Ground {
         D[k] = t.delta[kk];
         L[k] = t.loose[kk];
         H[k] = t.base[kk] + D[k];
+        M[k] = t.mat[kk];
+        LM[k] = t.lmat[kk];
         const x = i * CELL - b.cx;
         const z = j * CELL - b.cz;
         U[k] = x * b.ux + z * b.uz;
         V[k] = x * b.vx + z * b.vz;
       }
     }
+    // Loose material moving: the bigger share decides what the pile at `to` is made of.
     const move = (from: number, to: number, m: number) => {
+      if (m > L[to]) LM[to] = LM[from];
       H[from] -= m;
       D[from] -= m;
       L[from] = Math.max(0, L[from] - m);
       H[to] += m;
       D[to] += m;
       L[to] += m;
+    };
+    // Cutting: the loose material on top goes as it is; what is cut from the ground in place swells as it
+    // breaks up. Hard ground gives way only a share at a time (the edge skates on road base), and solid
+    // rock not at all: the blade rides up over it until it is ripped.
+    const cutTo = (from: number, to: number, m: number) => {
+      const lp = Math.min(L[from], m);
+      const give = SOILS[M[from]].bite;
+      const bank = (m - lp) * (give >= 1 ? 1 : give < 0.08 ? 0 : give);
+      m = lp + bank;
+      if (m <= 0) return 0;
+      const mat = M[from];
+      const grown = bank * SOILS[mat].swell;
+      if (grown > lp && grown > L[to]) LM[to] = looseOf(mat);
+      else if (lp > L[to]) LM[to] = LM[from];
+      H[from] -= m;
+      D[from] -= m;
+      L[from] -= lp;
+      H[to] += lp + grown;
+      D[to] += lp + grown;
+      L[to] += lp + grown;
+      return bank;
     };
 
     // Cut: what stands above the edge along it goes just in front of it.
@@ -458,8 +502,7 @@ export class Ground {
       if (ti < 0 || tj < 0 || ti >= ni || tj >= nj) continue;
       const k2 = tj * ni + ti;
       if (k2 === k) continue;
-      move(k, k2, ex);
-      cut += ex;
+      cut += cutTo(k, k2, ex);
     }
 
     // Spill: loose soil piled up the moldboard past its top falls back over it, behind the blade.
@@ -486,8 +529,9 @@ export class Ground {
         lo = a;
         dh = -dh;
       }
-      if (dh <= REPOSE || L[hi] <= 1e-4 || blocked(a, c)) return;
-      move(hi, lo, Math.min(L[hi], (dh - REPOSE) * 0.24));
+      const rep = REPOSE[LM[hi]];
+      if (dh <= rep || L[hi] <= 1e-4 || blocked(a, c)) return;
+      move(hi, lo, Math.min(L[hi], (dh - rep) * 0.24));
     };
     for (let pass = 0; pass < 4; pass++) {
       for (let jj = 0; jj < nj; jj++) {
@@ -499,12 +543,20 @@ export class Ground {
       }
     }
 
-    // Load: loose soil in contact with the blade's face, a few metres deep.
+    // Load: loose soil in contact with the blade's face, a few metres deep; its weight, and what most of it is.
     let load = 0;
+    let mass = 0;
+    const by = this.byMat.fill(0);
     for (let k = 0; k < ni * nj; k++) {
       if (Math.abs(U[k]) > W + 0.25 || V[k] < -0.35 || V[k] > 3.5 || L[k] <= 0) continue;
-      load += Math.min(L[k], Math.max(0, H[k] - this.edgeAt(b, U[k])));
+      const q = Math.min(L[k], Math.max(0, H[k] - this.edgeAt(b, U[k])));
+      load += q;
+      mass += q * SOILS[LM[k]].density;
+      by[LM[k]] += q;
     }
+    let loadSoil = EARTH;
+    for (let m = 1; m < by.length; m++) if (by[m] > by[loadSoil]) loadSoil = m;
+    const density = load > 1e-6 ? mass / load : SOILS[loadSoil].density;
     load *= CELL * CELL;
 
     let changed = cut > 0;
@@ -519,11 +571,90 @@ export class Ground {
           changed = true;
           t.delta[kk] = D[k];
           t.loose[kk] = L[k];
+          t.lmat[kk] = LM[k];
         }
       }
     }
     if (changed) this.touch(i0, i1, j0, j1);
-    return { load, cut: cut * CELL * CELL, area: changed ? [i0 * CELL, j0 * CELL, i1 * CELL, j1 * CELL] : null };
+    return { load, density, loadSoil, cut: cut * CELL * CELL, area: changed ? [i0 * CELL, j0 * CELL, i1 * CELL, j1 * CELL] : null };
+  }
+
+  private readonly byMat = new Float32Array(SOILS.length);
+
+  /** Corner nearest (x, z) and its tile. */
+  private corner(x: number, z: number): [Tile, number] {
+    const i = Math.round(x / CELL);
+    const j = Math.round(z / CELL);
+    return [this.tile(i >> TSHIFT, j >> TSHIFT), ((j & TMASK) << TSHIFT) | (i & TMASK)];
+  }
+
+  /** What the ground is made of in place at (x, z): what the blade has to cut. */
+  bankAt(x: number, z: number): SoilType {
+    const [t, k] = this.corner(x, z);
+    return SOILS[t.mat[k]];
+  }
+
+  /** What the tracks run on at (x, z): loose material if there is a good layer of it, else the ground in place. */
+  surfaceAt(x: number, z: number): SoilType {
+    const [t, k] = this.corner(x, z);
+    return SOILS[t.loose[k] > 0.12 ? t.lmat[k] : t.mat[k]];
+  }
+
+  /**
+   * The ripper's shank tip at (x, z), `depth` (m) below the surface: rock and road
+   * base within its reach (a stripe about 1.5 m wide) break up. Returns how hard
+   * the going is for the shank (0..1): whole rock, or rock already broken, drags
+   * on the dozer; earth hardly does.
+   */
+  rip(x: number, z: number, depth: number): number {
+    if (depth <= 0.05) return 0;
+    let whole = 0;
+    let n = 0;
+    let changed = false;
+    const r = 0.75;
+    const i0 = Math.floor((x - r) / CELL);
+    const i1 = Math.ceil((x + r) / CELL);
+    const j0 = Math.floor((z - r) / CELL);
+    const j1 = Math.ceil((z + r) / CELL);
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        if ((i * CELL - x) ** 2 + (j * CELL - z) ** 2 > r * r) continue;
+        const t = this.tile(i >> TSHIFT, j >> TSHIFT);
+        const k = ((j & TMASK) << TSHIFT) | (i & TMASK);
+        n++;
+        const m = t.mat[k];
+        const to = ripped(m);
+        if (to !== m) {
+          whole++;
+          t.mat[k] = to;
+          t.tint[k] = 1;
+          changed = true;
+        } else if (m === RIPPED_ID) whole += 0.7;
+      }
+    }
+    if (changed) this.touch(i0, i1, j0, j1);
+    return n ? whole / n : 0;
+  }
+
+  /** The colour soil laid over the generated ground shows at (x, z), and how much of it (for the pit mesh). */
+  private tintAt(x: number, z: number, out: Color): number {
+    const fx = x / CELL;
+    const fz = z / CELL;
+    const i = Math.round(fx);
+    const j = Math.round(fz);
+    const t = this.peek(i >> TSHIFT, j >> TSHIFT);
+    if (!t) return 0;
+    const k = ((j & TMASK) << TSHIFT) | (i & TMASK);
+    const bank = SOILS[t.mat[k]];
+    const wb = t.tint[k] * bank.tint;
+    const wl = clamp01(this.looseAt(x, z) / 0.25) * 0.85;
+    const w = 1 - (1 - wb) * (1 - wl);
+    if (w <= 1e-4) return 0;
+    const lc = SOILS[t.lmat[k]].loose;
+    const a = (wb * (1 - wl)) / w;
+    const c = wl / w;
+    out.setRGB(bank.bank.r * a + lc.r * c, bank.bank.g * a + lc.g * c, bank.bank.b * a + lc.b * c);
+    return w;
   }
 
   /** Total soil moved from where it was generated, over a box (for tests: pushing conserves it). */
@@ -568,8 +699,7 @@ export class Ground {
       s.x1 + 2,
       s.z1 + 2,
       (x, z) => this.deltaAt(x, z),
-      (x, z) => clamp01(this.looseAt(x, z) / 0.25) * 0.85,
-      SOIL,
+      (x, z, out) => this.tintAt(x, z, out),
     );
     s.x0 = s.z0 = Infinity;
     s.x1 = s.z1 = -Infinity;
@@ -620,14 +750,27 @@ export class Ground {
         nor[v * 3] = -dx / l;
         nor[v * 3 + 1] = 1 / l;
         nor[v * 3 + 2] = -dz / l;
-        // Colour: loose soil fresh and brown; freshly cut ground a shade darker.
+        // Colour: loose soil fresh, the colour of what it is; freshly cut ground a shade darker;
+        // ground laid out by hand (or ripped) the colour of its material.
         const t2 = t;
         const loose = clamp01(t2.loose[k] / 0.25) * 0.85;
         const cutK = t2.delta[k] < 0 ? clamp01(-t2.delta[k] / 0.3) * (1 - loose) : 0;
-        const dk = 1 - 0.12 * cutK;
-        col[v * 3] = t2.col[k * 3] * dk * (1 - loose) + SOIL.r * loose;
-        col[v * 3 + 1] = t2.col[k * 3 + 1] * dk * (1 - loose) + SOIL.g * loose;
-        col[v * 3 + 2] = t2.col[k * 3 + 2] * dk * (1 - loose) + SOIL.b * loose;
+        const dk = (1 - 0.12 * cutK) * (1 - loose);
+        const lc = SOILS[t2.lmat[k]].loose;
+        let r0 = t2.col[k * 3];
+        let g0 = t2.col[k * 3 + 1];
+        let b0 = t2.col[k * 3 + 2];
+        const tw = t2.tint[k];
+        if (tw > 0) {
+          const bank = SOILS[t2.mat[k]];
+          const w = tw * bank.tint;
+          r0 += (bank.bank.r - r0) * w;
+          g0 += (bank.bank.g - g0) * w;
+          b0 += (bank.bank.b - b0) * w;
+        }
+        col[v * 3] = r0 * dk + lc.r * loose;
+        col[v * 3 + 1] = g0 * dk + lc.g * loose;
+        col[v * 3 + 2] = b0 * dk + lc.b * loose;
         vis[v] = t2.vis[k];
         const s = this.skirtOf[v];
         if (s >= 0) {
@@ -642,14 +785,20 @@ export class Ground {
         }
       }
     }
+    // Upload only the rows changed, adding to any not yet uploaded; a whole refill not yet uploaded
+    // (several updates between two frames) goes up whole.
     const attrs = ['position', 'normal', 'color', 'sunVis'] as const;
+    if (!partial) this.wholePending = true;
     for (const name of attrs) {
       const a = this.geo.getAttribute(name) as BufferAttribute;
-      a.clearUpdateRanges();
-      if (partial) a.addUpdateRange(r0 * (N + 1) * a.itemSize, (r1 - r0 + 1) * (N + 1) * a.itemSize);
+      if (!partial) a.clearUpdateRanges();
+      else if (!this.wholePending) a.addUpdateRange(r0 * (N + 1) * a.itemSize, (r1 - r0 + 1) * (N + 1) * a.itemSize);
       a.needsUpdate = true;
     }
   }
+
+  /** A whole refill of the patch is waiting to be uploaded (cleared once it has been). */
+  private wholePending = false;
 
   /** Generate the nearest missing tile round (x, z), so the patch rarely waits for one. */
   private prewarm(x: number, z: number): void {

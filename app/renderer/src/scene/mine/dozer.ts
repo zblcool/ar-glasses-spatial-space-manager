@@ -111,6 +111,12 @@ export interface DozerState {
   loadSlow: number;
   loadStall: number;
   mode: string;
+  /** The ripper: 0 raised .. 1 down. */
+  ripper: number;
+  /** What the tracks are on and what the blade is cutting (short names), and the faults showing. */
+  ground: string;
+  cutting: string;
+  faults: string[];
   /** For the attitude display on the left pillar. */
   attitude: Attitude;
 }
@@ -134,7 +140,7 @@ export function buildDozer(kit: Kit): Dozer {
   cabInterior(b, kit);
   body(b, kit);
   hood(b, kit);
-  ripper(b, kit);
+  ripperMount(b, kit);
   group.add(b.build('dozer'));
   const panes = glass.build('glass', false, false);
   panes.renderOrder = 2;
@@ -168,6 +174,7 @@ export function buildDozer(kit: Kit): Dozer {
   }
   // Lift cylinders: barrel hung off the hood, rod pinned to the back of the blade.
   const struts: Strut[] = [];
+  const setRipper = ripperLinkage(kit, group, struts);
   for (const s of [-1, 1]) {
     const top = new Object3D();
     top.position.set(s * 0.9, 2.12, -3.42);
@@ -266,6 +273,7 @@ export function buildDozer(kit: Kit): Dozer {
       capPivot.rotation.x = -(0.22 + 0.5 * open + (0.08 + 0.1 * open) * Math.sin(t * (31 + 30 * open)) * Math.sin(t * 7.3) + 0.04 * Math.sin(t * 53));
       lift.rotation.x = armAngle(st.lift);
       tilt.rotation.z = st.tilt;
+      setRipper(st.ripper);
       sticks[0].rotation.set(-st.stickL[1] * 0.3, 0, -st.stickL[0] * 0.3);
       sticks[1].rotation.set(-st.stickR[1] * 0.3, 0, -st.stickR[0] * 0.3);
       running.update(st.beltL, st.beltR);
@@ -579,18 +587,61 @@ function bladeArms(b: Builder, k: Kit): void {
   b.rod(k.chrome, [1.76, 1.22, -3.9], [1.72, 1.72, -4.58], 0.045, 10);
 }
 
-/** Single-shank ripper at the back, raised. */
-function ripper(b: Builder, k: Kit): void {
+/** The single-shank ripper's mount on the back of the body. */
+function ripperMount(b: Builder, k: Kit): void {
   b.box(k.darkSteel, [1.4, 0.65, 0.3], [0, 1.1, 2.3]);
-  for (const s of [-1, 1]) {
-    b.beam(k.yellow, [s * 0.5, 0.78, 2.35], [s * 0.5, 0.72, 3.0], 0.1, 0.18);
-    b.beam(k.yellow, [s * 0.5, 1.32, 2.35], [s * 0.5, 1.38, 3.0], 0.1, 0.18);
-    b.rod(k.yellow, [s * 0.36, 1.55, 2.3], [s * 0.36, 1.32, 2.72], 0.07, 10);
-    b.rod(k.chrome, [s * 0.36, 1.32, 2.72], [s * 0.36, 1.18, 2.98], 0.04, 8);
+}
+
+/** Beam length of the ripper's parallelogram (m), and how far the beams swing down (rad). */
+const RIP_BEAM = 0.65;
+const RIP_SWING = 0.87;
+
+/**
+ * The ripper's moving parts: a parallelogram (two pairs of beams on pins in the
+ * mount) carrying the frame and shank, worked by two cylinders. Lowered, the
+ * frame drops half a metre and the shank slides down in its pocket, putting
+ * the tip about 0.6 m into the ground.
+ */
+function ripperLinkage(k: Kit, group: Group, struts: Strut[]): (r: number) => void {
+  const pins: Object3D[] = [];
+  for (const [y, rise] of [
+    [0.78, -0.06],
+    [1.32, 0.06],
+  ]) {
+    const pin = new Object3D();
+    pin.position.set(0, y, 2.35);
+    const bb = new Builder(1.2);
+    for (const s of [-1, 1]) bb.beam(k.yellow, [s * 0.5, 0, 0], [s * 0.5, rise, RIP_BEAM], 0.1, 0.18);
+    pin.add(bb.build('ripper-beams'));
+    group.add(pin);
+    pins.push(pin);
   }
-  b.box(k.yellow, [1.3, 0.8, 0.32], [0, 1.05, 3.1], [0, 0, 0], 0.03);
-  b.box(k.yellow, [0.14, 1.4, 0.34], [0, 1.0, 3.2], [-0.15, 0, 0], 0.02);
-  b.box(k.wornSteel, [0.12, 0.3, 0.16], [0, 0.3, 3.1], [-0.55, 0, 0], 0.01);
+  const frame = new Object3D();
+  const fb = new Builder(1.2);
+  fb.box(k.yellow, [1.3, 0.8, 0.32], [0, 1.05, 3.1], [0, 0, 0], 0.03);
+  frame.add(fb.build('ripper-frame'));
+  const shank = new Object3D();
+  const sb = new Builder(1.2);
+  sb.box(k.yellow, [0.14, 1.4, 0.34], [0, 1.0, 3.2], [-0.15, 0, 0], 0.02);
+  sb.box(k.wornSteel, [0.12, 0.3, 0.16], [0, 0.3, 3.1], [-0.55, 0, 0], 0.01);
+  shank.add(sb.build('ripper-shank'));
+  frame.add(shank);
+  group.add(frame);
+  for (const s of [-1, 1]) {
+    const top = new Object3D();
+    top.position.set(s * 0.36, 1.55, 2.3);
+    group.add(top);
+    const pin = new Object3D();
+    pin.position.set(s * 0.36, 1.18, 2.98);
+    frame.add(pin);
+    struts.push(new Strut(k, group, top, pin, 0.07, 0.42));
+  }
+  return (r: number) => {
+    const a = RIP_SWING * r;
+    for (const p of pins) p.rotation.x = a;
+    frame.position.set(0, -RIP_BEAM * Math.sin(a), -RIP_BEAM * (1 - Math.cos(a)));
+    shank.position.y = -0.4 * r;
+  };
 }
 
 /** Tracks: idler, sprocket, rollers, and a loop of shoes (instanced) that runs round as the belt moves. */
@@ -806,14 +857,16 @@ class CabDisplay {
     g.fillText(st.gear, cx, cy + 112);
     g.textAlign = 'left';
     // Bars: fuel, coolant, hydraulic oil, DEF.
+    const hot = st.faults.includes('OVERHEAT');
+    const hyd = st.faults.includes('HYD FAULT');
     const bars: Array<[string, number, string, string]> = [
       ['FUEL', 0.68, '#3ddc84', '68%'],
-      ['COOLANT', 0.52, '#7fd4ff', '88°C'],
-      ['HYD OIL', 0.41, '#7fd4ff', '61°C'],
+      ['COOLANT', hot ? 0.97 : 0.52, hot ? '#ff5040' : '#7fd4ff', hot ? '109°C' : '88°C'],
+      ['HYD PRESS', hyd ? 0.03 : 0.74, hyd ? '#ff5040' : '#7fd4ff', hyd ? '4 bar' : '210 bar'],
       ['BLADE LOAD', Math.min(1, st.load / st.loadStall), st.load > st.loadSlow ? '#ff5040' : '#ffb21a', `${st.load.toFixed(1)} / ${st.loadStall.toFixed(0)} m³`],
     ];
     bars.forEach(([label, v, col, val], i) => {
-      const y = 78 + i * 62;
+      const y = 70 + i * 56;
       g.fillStyle = '#9fb7c4';
       g.font = font(18);
       g.fillText(label, 310, y);
@@ -826,6 +879,18 @@ class CabDisplay {
       g.fillStyle = col;
       g.fillRect(310, y + 14, (W - 328) * v, 14);
     });
+    // Ground: what the tracks are on, what the blade is cutting; the ripper.
+    g.font = font(18);
+    g.fillStyle = '#9fb7c4';
+    g.fillText('ON', 310, 300);
+    g.fillText('CUT', 310, 326);
+    g.fillStyle = '#ffffff';
+    g.fillText(st.ground, 350, 300);
+    g.fillText(st.cutting, 350, 326);
+    g.textAlign = 'right';
+    g.fillStyle = st.ripper > 0.25 ? '#ffb21a' : '#9fb7c4';
+    g.fillText(st.ripper > 0.25 ? `RIPPER ▼ ${Math.round(st.ripper * 60)} cm` : st.ripper > 0.02 ? 'RIPPER …' : 'RIPPER ▲', W - 18, 313);
+    g.textAlign = 'left';
     // Blade pitch / tilt readout.
     g.fillStyle = '#16303f';
     g.fillRect(0, H - 48, W, 48);
@@ -834,8 +899,9 @@ class CabDisplay {
     const deg = (st.tilt * 180) / Math.PI;
     g.fillText(`BLADE  ${st.lift >= 0 ? '+' : '−'}${Math.abs(st.lift).toFixed(2)} m   tilt ${deg >= 0 ? '' : '−'}${Math.abs(deg).toFixed(1)}°`, 14, H - 24);
     g.textAlign = 'right';
-    g.fillStyle = '#3ddc84';
-    g.fillText('● ENG OK', W - 14, H - 24);
+    const fault = st.faults.length > 0;
+    g.fillStyle = fault ? (Math.floor(t * 2) % 2 ? '#ff5040' : '#ffd0c8') : '#3ddc84';
+    g.fillText(fault ? `▲ ${st.faults.join(' · ')}` : '● ENG OK', W - 14, H - 24);
     g.textAlign = 'left';
     this.tex.needsUpdate = true;
   }

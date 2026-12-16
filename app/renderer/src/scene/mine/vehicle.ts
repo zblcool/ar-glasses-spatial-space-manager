@@ -2,6 +2,7 @@ import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { BLADE_HALF_W, BLADE_TOP, bladeMatrix, EDGE_Y, EDGE_Z, LIFT_MAX, LIFT_MIN, TILT_MAX } from './dozer';
 import type { Blade } from './ground';
 import { clamp01 } from './noise';
+import { pushFactor, SOIL, SOILS, type SoilType } from './soil';
 
 /** Something the dozer cannot drive through: a circle, or a box turned by yaw (half sizes hx, hz). */
 export interface Obstacle {
@@ -37,6 +38,9 @@ export interface World {
   firm(x: number, z: number): number;
   /** Fraction of the blade's edge up against ground higher than the blade (0..1). */
   wall(b: Blade): number;
+  /** What the tracks run on, and what the ground is made of in place (what the blade cuts), at (x, z). */
+  surface(x: number, z: number): SoilType;
+  bank(x: number, z: number): SoilType;
   obstacles: Obstacle[];
   inBounds(x: number, z: number): boolean;
 }
@@ -82,6 +86,13 @@ export const CARRY_LIFT = 0.3;
 /** Blade hydraulics: lift (m/s) and tilt (rad/s) at full stick. */
 const LIFT_RATE = 0.45;
 const TILT_RATE = 0.22;
+/** The ripper: how fast it goes down or up (full travel per second), and how deep its tip goes fully down (m). */
+const RIPPER_RATE = 0.5;
+export const RIPPER_DEPTH = 0.6;
+/** Where the shank's tip is in the dozer frame (z), behind the tracks. */
+export const RIPPER_Z = 3.15;
+/** With a hydraulic failure the blade sinks back on its own this fast (m/s). */
+const LIFT_DRIFT = 0.04;
 
 interface Pose {
   y: number;
@@ -157,6 +168,19 @@ export class Vehicle {
   noseLift = 0;
   /** Raise (or lower) the blade to this height on its own, until the driver touches the blade stick. */
   carryTo: number | null = null;
+  /** What the tracks run on, and what the blade is cutting (soil.ts). */
+  under: SoilType = SOILS[SOIL];
+  cutting: SoilType = SOILS[SOIL];
+  /** Weight of a cubic metre of what is on the blade (t). */
+  loadDensity = SOILS[SOIL].density;
+  /** The ripper: 0 raised .. 1 fully down, and where it is going. */
+  ripper = 0;
+  ripperDown = false;
+  /** 0..1: how much whole rock (or road base) the shank is tearing through (it drags). */
+  ripLoad = 0;
+  /** Faults an instructor can set: the blade's hydraulics gone (it sinks and will not rise), the engine running hot (power cut). */
+  hydraulicFault = false;
+  overheat = false;
   /** How far the edge may go below the firm ground this step: a blade bites in only when driven forward. */
   private bite = 0.02;
   /** Last commands, for the joysticks. */
@@ -200,17 +224,22 @@ export class Vehicle {
 
   /** Gear and direction as the monitor shows it. */
   /** Load at which the blade starts to slow the dozer, and at which it stalls, in this gear (m^3). */
+  /** Where the push slows (m^3): the gear's pull, times the grip on this ground over the weight of the load. */
   get pushStart(): number {
-    return PUSH_START[this.gear - 1];
+    return PUSH_START[this.gear - 1] * this.pushK;
   }
 
   get pushStall(): number {
-    return PUSH_START[this.gear - 1] + PUSH_SPAN;
+    return (PUSH_START[this.gear - 1] + PUSH_SPAN) * this.pushK;
+  }
+
+  private get pushK(): number {
+    return pushFactor(this.under, this.loadDensity) * (this.overheat ? 0.6 : 1);
   }
 
   /** 0..1: how far the heap on the blade has slowed the push (1 = stalled, belts slipping). */
   get overload(): number {
-    return clamp01((this.load - this.pushStart) / PUSH_SPAN);
+    return clamp01((this.load - this.pushStart) / (PUSH_SPAN * this.pushK));
   }
 
   get gearLabel(): string {
@@ -254,15 +283,30 @@ export class Vehicle {
       lift = Math.max(-1, Math.min(1, d / (LIFT_RATE * 0.25)));
       if (Math.abs(d) < 0.005) this.carryTo = null;
     }
+    if (this.hydraulicFault) {
+      // No pressure: the blade only goes down (lowering it is the right thing to do), and sinks on its own.
+      this.carryTo = null;
+      lift = Math.min(0, lift) - LIFT_DRIFT / LIFT_RATE;
+      if (this.bladeGap < 0.01) lift = Math.max(lift, 0);
+    }
     this.lift = Math.max(LIFT_MIN, Math.min(LIFT_MAX, this.lift + lift * LIFT_RATE * dt));
+    // The ripper follows its lever (not without hydraulics, but it does fall).
+    const rt = this.ripperDown && (running || this.hydraulicFault) ? 1 : this.hydraulicFault ? this.ripper : 0;
+    this.ripper += Math.max(-RIPPER_RATE * dt, Math.min(RIPPER_RATE * dt, rt - this.ripper));
     // The engine and the joystick answer the automatic raise too.
     c = lift === c.lift ? c : { ...c, lift };
     this.tilt = Math.max(-TILT_MAX, Math.min(TILT_MAX, this.tilt + c.tilt * TILT_RATE * dt));
 
-    // Travel: belts follow the stick, slower with a full blade or uphill.
+    // Travel: belts follow the stick, slower with a full blade or uphill, in soft ground, or ripping.
+    this.under = w.surface(this.x, this.z);
     const loadK = clamp01(this.load / CAPACITY);
     let vmax = (c.throttle >= 0 ? FWD : REV)[this.gear - 1];
     if (c.throttle > 0) vmax *= 1 - 0.45 * loadK;
+    vmax *= 1 - this.under.drag;
+    if (this.overheat) vmax *= 0.6;
+    // The shank in the ground: forward it tears through (slowly in rock); backwards it would snap, so it holds.
+    const inGround = this.ripper > 0.25;
+    if (inGround) vmax *= c.throttle >= 0 ? 1 - 0.65 * this.ripLoad - 0.15 * this.ripper : 0.08;
     const climb = Math.max(0, Math.sin(this.pitch) * (c.throttle >= 0 ? 1 : -1));
     vmax *= 1 - Math.min(0.55, climb * 1.6);
     const vt = c.throttle * vmax;
@@ -275,7 +319,10 @@ export class Vehicle {
 
     // The blade bites into firm ground only while it is driven forward; standing (or reversing,
     // back-dragging) it rests on the ground, and pushing it down lifts the dozer's nose instead.
-    this.bite = 0.02 + 0.06 * Math.max(0, this.v);
+    const bx = this.blade.cx;
+    const bz = this.blade.cz;
+    this.cutting = w.bank(bx, bz);
+    this.bite = (0.02 + 0.06 * Math.max(0, this.v)) * this.cutting.bite;
 
     // Ground motion: a blade heaped past capacity stalls it (the belts keep running).
     const overload = this.overload;
@@ -334,7 +381,8 @@ export class Vehicle {
 
     // Engine: up with the sticks, lugging down under load.
     const demand = this.engaged ? Math.max(Math.abs(c.throttle), Math.abs(c.steer) * 0.7, Math.abs(c.lift) * 0.6, Math.abs(c.tilt) * 0.5) : 0;
-    let rpmT = IDLE + 1150 * demand - 280 * loadK * Math.max(0, c.throttle) - 220 * this.slip;
+    let rpmT = IDLE + 1150 * demand - 280 * loadK * Math.max(0, c.throttle) - 220 * this.slip - 260 * this.ripLoad * Math.max(0, c.throttle);
+    if (this.overheat) rpmT = Math.min(rpmT, 1300);
     let rate = 2.5;
     if (this.engine === 'off') {
       rpmT = 0;
@@ -431,7 +479,8 @@ export class Vehicle {
     }
     out.pitch = -Math.atan((bL + bR) / 2);
     out.roll = Math.atan2(hR - hL, GAUGE);
-    out.y = (hL + hR) / 2;
+    // The tracks settle into soft ground (sand, wet clay).
+    out.y = (hL + hR) / 2 - w.surface(x, z).sink;
     const drop = (e: number) => Math.min(ends[e] - past[e], (ends[e] - far[e]) / 2);
     out.dropF = Math.max(drop(0), drop(1));
     out.dropR = Math.max(drop(2), drop(3));
