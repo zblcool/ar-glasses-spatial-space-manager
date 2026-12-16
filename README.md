@@ -28,13 +28,17 @@ Click any screen to put the real mouse on that display and use its apps directly
 │   │   └── src/
 │   │       ├── pose/       HeadTracker (smoothing, recenter, stats), MockHead
 │   │       ├── scene/      Panorama, Ambient (clouds, birds, motes), Grid, Passthrough
-│   │       │   └── mine/   Dozer Cab: open-pit mine, drivable dozer, deformable ground, trucks, excavator (all procedural)
+│   │       │   └── mine/   Dozer Cab: open-pit mine, drivable dozer, deformable ground, trucks, excavator (all procedural),
+│   │       │       │       ground materials, AR guidance, workers, assessed runs and replay
+│   │       │       └── site/   survey import: GeoTIFF, point clouds (XYZ / PLY), LandXML
+│   │       ├── instructor/ the instructor's console (a second window: map, injections, runs)
 │   │       ├── screens/    ScreenSource (test pattern / display capture), VirtualScreen, ScreenManager
 │   │       ├── models/     3D model viewer: ModelGallery, ModelObject, Exploder (exploded view), loadModel, demoModel
 │   │       ├── interaction/ mouse + keyboard + hand pointer (HandTracker, OneEuro)
 │   │       └── ui/         ControlCenter, Cursor3D, Hud (stereo), Overlay, canvasKit
 │   ├── shared/types.ts     PoseSample / HelperStatus / preload API
-│   ├── assets/             drop panorama.jpg here; models/ = 3D model library; public/mediapipe/ = hand-tracking runtime (generated)
+│   ├── assets/             drop panorama.jpg here; models/ = 3D model library; public/mediapipe/ = hand-tracking runtime (generated);
+│   │                       public/sites/ = sample site surveys (make-sample-sites.mjs)
 │   ├── scripts/            dev / build / package scripts (no extra deps)
 │   └── release/            packaged .app (generated, git-ignored)
 └── include/, aarch64/      Viture SDK 2.4.1 (see "SDK location")
@@ -225,7 +229,11 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **Enter** (in the Dozer Cab) | drive the dozer: **W/S** go · **A/D** steer · **↑↓** blade · **←→** tilt · **Q/E** gear · **⌫** back to the start · **N** sound · **Esc** park (or a gamepad) |
 | **U** (in the Dozer Cab) | next view: cab → chase → sand table · **Z / ⇧Z** zoom out / in · **I / K** seat or height · **J / L** round |
 | **Y** / **⇧Y** (in the Dozer Cab) | see through the machine (the 360° view's memory of the ground under it) / next camera on the 360° display |
-| **T** / **⇧T** (in the Dozer Cab, driving) | next training drill (stockpile → pad → trench → off) / start the drill over |
+| **T** / **⇧T** (in the Dozer Cab, driving) | next training drill (stockpile → pad → trench → ground types → off) / start the drill over |
+| **R** · **Space** · **F** · **C** (in the Dozer Cab, driving) | ripper · horn · work lights · seat belt |
+| **O** · **X** / **⇧X** (in the Dozer Cab) | AR guidance on / off · set / clear a reference grade (driving) |
+| **G** / **⇧G** (in the Dozer Cab) | start / end an assessed run (scored, saved) / replay the last run |
+| **P** / **⇧P** (in the Dozer Cab) | instructor console on the laptop / import a site survey (GeoTIFF, point cloud, LandXML) |
 | **O** / **⇧O** | 3D model: open a file / show the built-in demo model |
 | **X** | 3D model: explode ↔ assemble |
 | drag the model (or its name pill) | move it around you, like a screen · with Hands, hold it (tap and keep the finger down, or pinch) and push / pull: farther / nearer |
@@ -249,7 +257,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **9 / 0** | less / more smoothing |
 | **D** | debug overlay (FPS, pose rate, pose latency, helper status) |
 | **H** / **⇧H** | help (in the Dozer Cab: show / fold the key guide / the floating 360° view) · **Esc** deselect · **⇧⌫** reset layout |
-| **F** / **M** / **P** | fullscreen / move window to next display / setup & permissions screen |
+| **F** / **M** / **P** | fullscreen / move window to next display / setup & permissions screen (in the Dozer Cab **P** is the instructor console: leave with **B** first) |
 | **⌃⌥Q** | leave the glasses view (global escape hatch) |
 | hand (Hands on) | point your index finger to move the dot · tap the finger (a quick dip, like a key) = click · tap and keep it down, then move = drag · a quick jab forward, or a pinch, also clicks · hold a screen and push the hand away / pull it back = move it farther / nearer in space |
 
@@ -271,7 +279,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 - **Outside:** the engine hood with the exhaust stack and precleaner, the blade with spoil against it, the tracks and the ripper. Beyond, the pit: 15 m benches with safety berms, rock strata, two haul ramps, a waste dump, a processing plant and power line on the far rim, and mountains in the haze.
 - **What moves:** six haul trucks come down a ramp to a loading point ahead on the left and wait under the excavator for three passes. Then they climb back out over the rim, slower uphill and when loaded, throwing up dust. A light tower, a pickup and a blasthole drill stand nearby.
 
-**Key guide.** A glass card left of the windscreen lists every key with its gamepad button and what it does. Keys light up while you hold them; driving keys are dimmed while parked; beside them are the live gear, view, see-through and drill, and at the top a blade-load bar with a hint when the push is slowing or stalled. **H** folds it to a small tab and back (remembered). It is a 3D panel, so it shows on the glasses in side-by-side stereo too.
+**Key guide.** A glass card left of the windscreen lists every key with its gamepad button and what it does, in two columns (drive and view; safety, 360° and guidance, training). Keys light up while you hold them; driving keys are dimmed while parked; beside them are the live state (gear, ripper, view, belt, lights, see-through, guidance, reference grade, drill, assessed run, replay), and at the top a blade-load bar with a hint when the push is slowing or stalled. **H** folds it to a small tab and back (remembered). It is a 3D panel, so it shows on the glasses in side-by-side stereo too.
 
 **Floating 360° view.** The 360° display's picture also floats right of the windscreen, a mirror of the key guide and big enough to drive by: the stitched bird's-eye view, one camera's picture and the drill's numbers, the same as the display on the dash (it shares its shader, so it costs one quad). **⇧H** folds it to a tab and back (remembered). While it's in front of you the 360° cameras run every frame.
 
@@ -287,11 +295,19 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **Q** / **E** | **LB** / **RB** | gear down / up: 1st to 3rd, about 3.6 / 6.5 / 11.5 km/h forward, a bit more in reverse |
 | **⌫** | **Back** | start over: the dozer goes back to where it started (the soil you moved stays moved) |
 | **N** | **Y** | sound on / off |
+| **R** | **R3** | ripper down / up |
+| **Space** | **L3** | horn (people on foot walk clear) |
+| **F** | | work lights |
+| **C** | | seat belt |
+| **X** / **⇧X** | | set a reference grade at the blade / clear it (see *AR guidance*) |
 | **T** / **⇧T** | **B** | next training drill / start this one over (see *Training yard* below) |
 | **Y** / **⇧Y** | **A** | see through the machine / next camera on the 360° display (these work parked too) |
+| **O** | | AR guidance on / off (works parked too) |
+| **G** / **⇧G** | | start / end an assessed run · replay the last run (work parked too) |
+| **P** / **⇧P** | | instructor console · import a site survey (work parked too) |
 | **Esc** or **Enter** | **Start** | park (the engine keeps idling): the keys go back to their usual jobs |
 
-While you drive, W A S D, Q E N T, the arrow keys, ⌫ and Esc steer the dozer instead of doing their VOW job (moving screens, the aspect toggle, debug); everything else, **B** and **C** included, works as usual. Taking the panorama back with **B** parks the dozer.
+While you drive, W A S D, Q E N T R F X C, Space, the arrow keys, ⌫ and Esc drive the dozer instead of doing their VOW job (moving screens, the aspect toggle, debug, the control center); everything else, **B** included, works as usual. Parked, **C** and **Space** open the control center as usual. Whenever the mine is on screen, U Z I K J L Y O G P are the mine's (views, 360°, guidance, assessment, console), driving or not. Taking the panorama back with **B** parks the dozer.
 
 **Views.** **U** (gamepad **X**) goes from the cab to the chase view to the sand table and back. The other view keys work whenever the mine is on screen, driving or not (VOW doesn't use them), and each view keeps its settings (saved in the browser's local storage):
 
@@ -325,13 +341,104 @@ While you drive, W A S D, Q E N T, the arrow keys, ⌫ and Esc steer the dozer i
 1. **Stockpile:** an irregular, lumpy heap, skewed and turned, a load dumped on one end, a hollow on top and a tongue spilling down one side. Shape it into a neat trapezoid: a flat top 9 × 4 m at 1.2 m, straight 1:2 side slopes, and a clean floor round it (±15 cm).
 2. **Pad:** three dumped loads and three hollows on a 14 × 10 m pad. Spread the loads, fill the hollows and leave it level (±8 cm); push the spare soil off the end.
 3. **Trench:** a 1 m deep trench with its spoil heaped alongside. Push the spoil back in and leave the ground level (±10 cm).
+4. **Ground types:** six lanes of different ground (see *Ground that behaves like what it is* below).
 
 Each drill has its design marked as it would be on site: orange string lines (the stockpile's top, toe and edges) and pink stakes with a band at the design height. Over the ground there's a **cut / fill map**, like a grade-control system's: green is on grade, red is too high (cut), blue is too low (fill), stronger the further off. The 360° display shows the drill, how much is on grade and the best so far, the cut and fill still to do (m³), the time, and the blade's two ends against the design (▼ +0.12: 12 cm above it, cut; ▲ −0.05: below it, fill; ● on grade). At 90 % on grade it says so, with the time. The drills are in `scene/mine/training.ts`: each is a design surface, a seed (the soil laid out at the start) and a scoring box, so new ones are easy to add.
+
+**Ground that behaves like what it is.** The pit isn't one kind of dirt. Each spot of ground knows what it is made of in place and what lies loose on top (`scene/mine/soil.ts`), and the blade, the tracks and the loose soil act on that:
+
+| Ground | Where | What it does |
+|---|---|---|
+| **Earth** | most of the bench | the reference: cuts and pushes easily |
+| **Sand** | patches | cuts easily, runs off the blade ends (stands at 30°), the tracks sink and slip |
+| **Wet clay** | the pit floor, patches | heavy and sticky: the blade bites less, the tracks slip and it stands steep (41°); push smaller loads in 1st |
+| **Shot rock** | the blasted face | heavy, good grip, the blade judders |
+| **Road base** | the haul roads | compacted: the edge skates on it; rip it or cut thin |
+| **Rock** | bench faces | the blade can't cut it at all until it's ripped |
+
+What the dozer can push is its grip on the ground under it against the weight of what's on the blade, so the same blade full of clay on clay stalls sooner than earth on earth. The cab display's **ON / CUT** line names the ground under the tracks and under the edge, and the task card says what to expect.
+
+**The ripper (R, gamepad R3).** The ripper behind the dozer goes down into the ground and, driven forward slowly, breaks rock and road base up into ripped rock, which the blade can then take. It slows the dozer (more the harder the ground); backing up with it in the ground is barely possible and is marked down in an assessed run. Rip in passes about 1.5 m apart, then doze.
+
+The fourth drill, **Ground types**, has six lanes side by side (sand, earth, wet clay, shot rock, road base, rock), each with a low bank to cut level and a windrow to push off the far end: you feel the push limit change from lane to lane, and in the rock lane you have to rip first.
+
 - **Sound.** Everything is synthesised as it plays (`synth.ts`, on the audio thread), and kept quiet. The diesel is built from its six cylinders' firings, so idle has a slightly uneven throb. Add the turbo spooling up under load, the hydraulic pump whining as the blade moves and squealing over relief when you hold the blade against a stop, the drive whine, each track's shoes clanking at the rate they pass (left and right apart), the blade scraping and crackling through soil, a knock when you hit something, and a faint backup alarm from the back. Further off are the nearest haul truck, the excavator, the wind and, in the cab, the fan. Sounds are placed where they come from and turn with your head. In the cab they're muffled by its walls; in the chase view and on the sand table they're open and fade with distance (on the table the mine is heard as from far above). **N** (gamepad **Y**) turns it off. It starts on the first key press or click (browsers hold audio back until then) and stops while the mine isn't showing.
 - **Everything is generated in code** (terrain, models, textures, sky, sound): no downloads and no licences. The mine is built the first time you open it (a few seconds; a toast says so) and kept until the app quits. Its code is in `renderer/src/scene/mine/` and loads only when you open it.
 - **How it's drawn.** The mine is a separate pass with its own clip planes (0.1 m to 12 km), ACES tone mapping, sun shadows and haze. Then the depth buffer is cleared and the workspace is drawn on top, so a cab pillar never hides a screen. Sun shadows are rendered once per frame, not once per eye. The view rig (`view.ts`) is a matrix in front of the head's: the cab, the chase camera, or the room-to-mine transform of the sand table (with a scale in it). On the table, four clip planes cut the mine to the table's edges, and the table's sides and board are drawn after, unclipped. Cinema dims the mine like the panorama, and see-through replaces it. The grid and the floating scenery are hidden while you're in the cab; their own settings are kept.
 - **How the ground works.** Within 48 m of the dozer the ground is a fine 0.5 m mesh (`ground.ts`) that the blade reshapes; it follows the dozer, and what you've pushed is copied into the coarse pit mesh as it moves on. The soil step runs at a steady 30 Hz, so it behaves the same at any frame rate. The driving (`vehicle.ts`) runs in steps of at most 1/60 s.
 - **Tuning:** sun angle and exposure are `SUN_ELEVATION`, `SUN_AZIMUTH` and `EXPOSURE` in `scene/mine/MineScene.ts`. The pit layout (bench widths, ramps, the loading pad) is in `terrain.ts` and the dozer's proportions are in `dozer.ts`. Speeds, turning, slope limits and blade capacity are at the top of `vehicle.ts`; how soil cuts, spills and slumps is in `ground.ts` (`REPOSE` and the push steps); stick deadzone and key ramps are in `input.ts`. Views (defaults, limits, the table's size and place, chase magnification) are at the top of `view.ts`; sound levels are `sp.master` and the per-source gains and cut-offs in `MineScene.hear()`, and the voices themselves are in `synth.ts`. The 360° cameras (mounts, field of view, picture size, how many render a frame, the memory's size) are at the top of `surround.ts`; the drills, their yards and tolerances in `training.ts`. In dev builds, `__vow.mine.viewFrom({ x, y, z })` moves the viewpoint out of the cab (in the dozer's frame) to look at the models from outside, and `viewFrom(null)` puts you back. `__vow.mine.drive({ throttle, steer, lift, tilt })` drives it from the console (`drive(null)` hands back), `teleport(x, z, yaw)` moves it and `state()` reports it. `setView({ mode: 'table', tableScale: 330 })` sets a view. `drill(i)` starts a drill (`-1` stops), `seeThrough(true)` sees through the machine.
+
+### Operator assistance, safety and training (Dozer Cab)
+
+**AR guidance (O).** What a machine-control system and a spotter would tell the operator, drawn in the mine where it applies, not on a screen to look down at (`scene/mine/guidance.ts`). It is on the overlay layer, so the 360° cameras never see it. **O** turns it off and on.
+
+- **Lightbars** over the blade's two ends: how far each end is above or below the target, with arrows to raise or lower and a green bar on grade. The target is the drill's design, or an imported site's design surface, or a reference grade, or else the ground itself.
+- **Reference grade (X, ⇧X while driving).** **X** sets a level grade at the blade's edge where it is now; a **cut / fill halo** then lies on the ground ahead of the blade: red to cut, blue to fill, green on grade. **⇧X** clears it. On a site with a design surface the halo shows the design instead.
+- **Path chevrons** on the ground in a drill: to where the most is left to cut, and on from there to where it should go.
+- **Crest posts**: red and white virtual delineators along the edge of any drop near the dozer; within 6.5 m the card says **CREST … KEEP BACK**.
+- **Rings round people and machines** within 40 m, labelled and coloured by distance (people only while the proximity system is on).
+- **A task card** floating ahead of the cab: the job and its steps, the ground under the tracks, the pre-start checklist in an assessed run, the instructor's messages, and alerts in red (struck person, rollover, fault, person close, side slope, crest).
+
+The guidance is hidden on the sand table (it would be the size of a building there).
+
+**People on foot.** Workers in hi-vis walk short scripts relative to where the dozer is when they appear: into the blind spot behind it, beside the left or right track, in front of the blade, or across its path. They stop a while and go (`scene/mine/workers.ts`). The proximity system warns as they come within 15, 10 and 5 m of the machine's footprint (rings, the cab beeper, the card). **Space** (gamepad **L3**) sounds the horn: anyone within 45 m looks up and walks clear of the machine. If the dozer touches someone, they fall, the machine stops dead and the run records a critical event. The instructor can turn the proximity system off, to train the lookout without it. The workers are scene objects, so the 360° cameras see them: the floating 360° view is the way to check behind.
+
+**Crests, slopes and rollover.** Near a bench edge the crest posts show the drop, and an assessed run marks speed over 4.3 km/h within 9 m of a crest, coming within 6.2 m, and driving to the brink. Across a side slope over 18° the card warns of rollover (an assessed run marks it from 15° while moving, and over 22° as major); past 33° for 1.5 s the machine rolls over: everything stops, the card says so, and the run fails. **⌫** puts it back on its tracks at the start.
+
+**Faults, night and fog.** The instructor can inject two faults. **Hydraulic failure:** the blade won't lift and slowly settles. **Engine overheating:** power is cut. The right response, which an assessed run checks, is to stop within 10 s, lower the blade to the ground (hydraulic fault) and park within 30 s. **Night** and **fog** change the light and how far you can see. **F** (while driving) turns on the work lights: two on the front of the hood and one at the back.
+
+**Assessed runs (G).** **G** starts a run and **G** again ends it; an instructor can do the same from the console, with the operator's name. A run has two parts (`scene/mine/assessment.ts`):
+
+1. **Pre-start checks,** listed on the task card and ticked as you do them:
+   - walk round the machine (the chase view, **U**, and orbit with **J / L** so it's seen from all four sides);
+   - engine on (**Enter**), then look at the gauges on the cab display;
+   - fasten the seat belt (**C**, with the controls taken: parked, **C** still opens the control center);
+   - look well left and right in the 10 s before moving;
+   - sound the horn in the 10 s before moving (**Space**);
+   - lights on in the dark or fog (**F**).
+
+   Moving off with a check undone is marked down.
+2. **Safety rules while working.** Each broken rule deducts points: 2 for a minor event, 5 for moderate, 10 for major and 40 for critical. The rules are:
+   - moving without the belt or the horn;
+   - reversing without checking behind (a look over the shoulder or at the 360° view);
+   - speed or distance near a crest, or driving to the brink;
+   - side slope, steep slope, collisions;
+   - a person within 10 or 5 m while moving;
+   - striking a person, or a rollover (critical);
+   - reversing with the ripper in, travelling with the blade high;
+   - no lights in the dark;
+   - not making safe after a fault.
+
+   The run passes at **75** or more with no critical event. The drill's on-grade score is recorded too.
+
+When the run ends, the record is saved: in the app as JSON and CSV in `~/Library/Application Support/viture-open-walker/runs/`, and in a plain browser as two downloads. The JSON holds the operator, the start time, the score, the checklist, every event (time, rule, severity, text, place), a summary, the conditions, and the track at 10 Hz (position, attitude, blade, ripper, speed, engine speed and the operator's head direction). The CSV is the event list with the score, for a spreadsheet.
+
+**Replay (⇧G).** Plays the last run back: the dozer drives as it did, a beam from the seat shows where the operator was looking, and the events come up on the card as they happened. **⇧G** again (or the console) stops it and puts the machine back where you left it. The console can also replay a saved record.
+
+**Instructor console (P).** **P** opens a second window on the laptop's own screen, for an instructor sitting beside the operator (in a plain browser it opens `instructor.html` in a new tab). It talks to the cab through the main process and shows, live:
+
+- **A top-down map** of the whole pit or site: hillshade with contours, plus a 1 m-contour close-up round the machine. On it are the dozer and where the operator is looking, its trail, the crest near it, other machines, people, and where each deduction happened. Drag to pan, scroll to zoom; **Follow**, **Whole site** and **Refresh map** (fetch the ground again, with the soil you've pushed) are above it.
+- **Assessed run:** the operator's name, start / end, the score and checklist as they go, the event list, **Save record**, **Replay last run**, **Replay a file…** and **Runs folder**.
+- **Inject:** a worker into the rear blind spot, beside either track, in front, or across the path; **Clear**; the hydraulic and overheating faults; fog and night; the proximity system; a message to the cab's task card.
+- **Machine:** engine, driving, speed, blade and blade load, ripper, the ground, the nearest crest, where the operator is looking, the drill.
+- **Drills & site:** start any drill, put the machine back at the start, load a sample site or a survey file, go back to the **Built-in open pit**.
+
+**Site surveys (⇧P).** **⇧P** (or the console) imports a real site in place of the built-in pit, so you can rehearse on the ground you'll work. Everything is read in the app (`scene/mine/site/`), with no libraries:
+
+- **GeoTIFF DEMs** (`.tif`): classic TIFF, little- or big-endian, strips or tiles, uncompressed / Deflate / LZW / PackBits, horizontal and floating-point predictors, 8- to 64-bit integer or float heights, GDAL nodata. Georeferencing comes from ModelTransformation or PixelScale + Tiepoint, with the EPSG code and citation from the GeoKeys. Degrees are converted to metres and feet to metres.
+- **Point clouds:** text `.xyz` / `.csv` / `.txt` / `.pts`, with or without a header (x y z, optional r g b), and `.ply` (ASCII or binary, with colours). The points are gridded by inverse-distance weighting at a cell suited to their spacing.
+- **LandXML** (`.xml`): TIN surfaces, in metres or feet. The existing-ground surface becomes the ground. A design surface (named like *design*, *FG*, *finished*) becomes the target for the lightbars and the cut / fill halo, and the card shows how far the ground is from it.
+
+The survey is cropped to 400 × 400 m round its middle, on cells of 0.5 m or more (at most 900 × 900). Gaps are filled, and heights are made relative to the start: the flattest spot near the middle, or near the design. Beyond the survey the ground eases to its edge height within 70 m, and you can drive up to 40 m past it. On a site, the ground is earth with patches of sand and clay (a survey can't tell); steep faces are rock. The trucks, the props and the drills are left out. The task card shows the file, its format and coordinate system, and what was filled in. The console's **Built-in open pit** brings the mine back.
+
+**Sample sites.** There's no survey to hand? Four samples, generated by `node app/scripts/make-sample-sites.mjs` (deterministic, no dependencies), are in `app/assets/public/sites/` and on the console's buttons:
+
+| File | Format | What it is |
+|---|---|---|
+| `quarry-bench-dem.tif` | GeoTIFF, float32, Deflate + predictor, EPSG:28350, a nodata corner | a 260 × 220 m quarry: six benches, a ramp, a stockpile and a sump |
+| `stockpile-drone.ply` | binary PLY, 26 k coloured points | a drone survey of three stockpiles on a pad |
+| `haul-road-survey.xyz` | text E, N, Z with a header | a surveyed haul road with windrows, climbing a slope |
+| `pad-design.xml` | LandXML, existing ground + "FG Design" | a pad to build at 102.4 m with 1:2 batters and a drain: the lightbars and halo show cut and fill to the design |
 
 ### See-through
 
@@ -569,6 +676,9 @@ Behaviour observed on the real device:
 - Dozer Cab's frame rate has not been measured on the glasses yet; it was only rendered in a software-GL browser. The driving and soil add about 0.3 ms of CPU a frame there. To keep it smooth the pit is drawn in three levels of detail (full near the dozer, ½ and ¼ of the grid from 50° and 110° round the pit), which takes the mine from about 765 k to 520 k triangles a frame; the sky is drawn last so the ground hides most of it; and the 360° cameras (70 m far plane, coarsest terrain, about 240 k triangles) take their pictures every 4th frame unless the 360° display (on the dash or floating) is in view or you see through the machine. The desktop screens are put away in the Dozer Cab. If it drops below 60 fps on an M-series Mac, lower `this.sun.shadow.mapSize` (4096) in `MineScene.ts` first.
 - Dozer Cab's sound was checked by measuring levels and spectra of rendered audio, not by ear on the glasses. If it's too loud or quiet, change `sp.master` in `MineScene.hear()`.
 - Dozer Cab driving was tested with the keyboard and a simulated gamepad, not yet with a real Bluetooth pad. Pads that don't report the standard layout (`mapping: 'standard'`) may have their sticks or buttons swapped.
+- Dozer Cab's ground materials are tuned to feel right, not measured from real soils. The assessed run's rules and thresholds (`assessment.ts`) are a plausible model of common surface-mine dozer practice. They are not any site's procedure or a certified training standard, so set them to your site's rules before using a score for anything.
+- Site import was tested with the four generated samples, not yet with real survey files. BigTIFF, LAS / LAZ and E57 aren't read: export a classic GeoTIFF, or XYZ / PLY points. In a software-GL browser the quarry sample took about 11 s to load, most of it rebuilding the terrain.
+- The instructor console was tested in Electron on Linux, with the macOS-only accessibility call stubbed out, and in a plain browser (two tabs). It hasn't been tried on the Mac with the glasses yet.
 - The `.app` is for personal use on this Mac. Distributing it would mean redistributing `libglasses.dylib` + `libcarina_vio.dylib` (a licensing question for VITURE), plus proper signing and notarization.
 - Virtual displays rely on private `CGVirtualDisplay` API (see above).
 - **Verified with the glasses:** fullscreen on the glasses with live virtual displays, the main-display switch (switched once, restored at quit), the 3D mode switch via `set_display_mode` (0x44 → 0x42 → back), and the bandwidth fallback.
