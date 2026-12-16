@@ -453,7 +453,7 @@ async function boot() {
   const hands = new HandTracker({
     // With gaze aim and the Mac camera the outline would float away from the reticle: the reticle shows the hand instead.
     hand: (points, pressed, armed) => handOutline.update(aimGaze() && hands.camera === 'mac' ? null : points, pressed, armed),
-    pointer: (ndc, pressed, reach) => interaction.handInput(ndc, pressed, reach),
+    pointer: (ndc, pressed, reach, pinch) => interaction.handInput(ndc, pressed, reach, pinch),
     viewTan: () => {
       const ty = Math.tan(MathUtils.degToRad(camera.fov / 2));
       return { x: ty * camera.aspect, y: ty };

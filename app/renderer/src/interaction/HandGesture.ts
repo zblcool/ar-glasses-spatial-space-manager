@@ -54,6 +54,8 @@ const POKE_REST = 0.4;
 /** Pinch = thumb tip to index tip, relative to hand size; two thresholds so it doesn't flicker. */
 export const PINCH_ON = 0.25;
 export const PINCH_OFF = 0.4;
+/** The pinch meter (pinchLevel) starts filling at this ratio: a loosely open thumb and index. */
+const PINCH_METER_FROM = 0.9;
 /**
  * While pressed, the dot follows the hand (the index knuckle, which a tap
  * hardly moves) less this much (view NDC): the wobble of a tap or a poke
@@ -115,6 +117,8 @@ export class HandGesture {
   by: PressKind | null = null;
   /** The finger is straight: a tap would count now. */
   armed = false;
+  /** 0..1: how near thumb and index are to a pinch (1 = at PINCH_ON, it clicks). For the pointer's meter. */
+  pinchLevel = 0;
   /** The point (raw NDC) to draw at the dot, so the hand outline sits on it. */
   readonly anchor = new Vector2();
 
@@ -183,6 +187,7 @@ export class HandGesture {
       pinch: median3(this.pinch3, reading.pinch),
       reach: this.fnear.filter(median3(this.near3, reading.near), t),
     };
+    this.pinchLevel = Math.max(0, Math.min(1, (PINCH_METER_FROM - r.pinch) / (PINCH_METER_FROM - PINCH_ON)));
     const s: Sample = {
       t,
       curl: r.curl,

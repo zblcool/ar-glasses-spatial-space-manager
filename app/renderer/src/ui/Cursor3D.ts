@@ -49,6 +49,29 @@ function ringTexture(hand: boolean, pressed: boolean): CanvasTexture {
   return canvasTexture(c);
 }
 
+/** Pinch meter steps: an arc round the pointer that closes as thumb and index come together. */
+const METER_STEPS = 12;
+
+function meterTexture(k: number): CanvasTexture {
+  const [c, g] = makeCanvas(128, 128);
+  const f = k / METER_STEPS;
+  g.lineCap = 'round';
+  g.lineWidth = 9;
+  g.strokeStyle = 'rgba(0,0,0,0.3)';
+  g.beginPath();
+  g.arc(64, 64, 52, 0, Math.PI * 2);
+  g.stroke();
+  if (f > 0) {
+    g.lineWidth = 6;
+    // Amber while closing, cyan just before it clicks.
+    g.strokeStyle = f >= 0.99 ? 'rgba(120,235,255,1)' : `rgba(255,${Math.round(180 + 50 * f)},${Math.round(60 + 140 * f)},0.95)`;
+    g.beginPath();
+    g.arc(64, 64, 52, -Math.PI / 2, -Math.PI / 2 + f * Math.PI * 2);
+    g.stroke();
+  }
+  return canvasTexture(c);
+}
+
 /**
  * Viture-style pointer: a soft white dot drawn in 3D at whatever the mouse
  * or hand ray hits, so it appears at the right depth in both eyes in stereo mode.
@@ -61,6 +84,10 @@ export class Cursor3D {
   private style: CursorStyle = 'dot';
   private hand = false;
   private readonly dot = dotTexture();
+  /** Pinch meter round the pointer (a child of it, so it moves and scales with it). */
+  private readonly meter: Sprite;
+  private readonly meters = Array.from({ length: METER_STEPS + 1 }, (_, k) => meterTexture(k));
+  private meterStep = -1;
   /** Ring textures by [hand][pressed]. */
   private readonly rings = [
     [ringTexture(false, false), ringTexture(false, true)],
@@ -71,6 +98,21 @@ export class Cursor3D {
     this.sprite = new Sprite(new SpriteMaterial({ map: this.dot, depthTest: false, depthWrite: false, transparent: true, toneMapped: false }));
     this.sprite.renderOrder = 100;
     this.sprite.visible = false;
+    this.meter = new Sprite(new SpriteMaterial({ map: this.meters[0], depthTest: false, depthWrite: false, transparent: true, toneMapped: false }));
+    this.meter.renderOrder = 101;
+    this.meter.visible = false;
+    this.sprite.add(this.meter);
+  }
+
+  /** Hand pinch closeness 0..1 (0 hides the meter). Shown while not pressed: pressed, the pointer itself says so. */
+  setPinch(level: number): void {
+    const k = level < 0.08 || this.pressed ? 0 : Math.round(level * METER_STEPS);
+    if (k === this.meterStep) return;
+    this.meterStep = k;
+    this.meter.visible = k > 0;
+    this.meter.material.map = this.meters[k];
+    // Relative to the pointer: round the dot, or just outside the ring.
+    this.meter.scale.setScalar(this.style === 'ring' ? 1.35 : 2.4);
   }
 
   /** Place at a hit point, or along the ray when nothing was hit. */

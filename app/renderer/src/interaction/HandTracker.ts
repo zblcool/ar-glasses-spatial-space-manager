@@ -52,7 +52,7 @@ export interface HandCallbacks {
    * away from you (log of its apparent size, sign-corrected for the camera),
    * for pushing screens back.
    */
-  pointer(ndc: Vector2 | null, pressed: boolean, reach: number): void;
+  pointer(ndc: Vector2 | null, pressed: boolean, reach: number, pinch: number): void;
   state(state: HandState, detail?: string): void;
   /** tan(half FOV) of the view, horizontally and vertically (glasses camera mapping). */
   viewTan(): { x: number; y: number };
@@ -194,7 +194,7 @@ export class HandTracker {
       const k = this.camera === 'glasses' ? 1 : MAC_OUTLINE_SCALE;
       hand.forEach((l, i) => this.toNdc(l, aspect, this.points[i]).sub(g.anchor).multiplyScalar(k).add(this.ndc));
     }
-    this.cb.pointer(this.ndc, g.pressed, reach);
+    this.cb.pointer(this.ndc, g.pressed, reach, g.pinchLevel);
     this.cb.hand?.(this.points, g.pressed, g.armed);
   }
 
@@ -218,7 +218,7 @@ export class HandTracker {
       this.seen = false;
       if (this.wanted) this.cb.state('no-hand');
     }
-    this.cb.pointer(null, false, 0);
+    this.cb.pointer(null, false, 0, 0);
     this.cb.hand?.(null, false, false);
   }
 }

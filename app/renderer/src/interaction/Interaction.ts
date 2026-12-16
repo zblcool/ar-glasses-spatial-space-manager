@@ -305,7 +305,8 @@ export class Interaction {
    * is pinching, or null when no hand is in view (a press in progress is
    * dropped, not clicked).
    */
-  handInput(ndc: Vector2 | null, pinched: boolean, reach = 0): void {
+  handInput(ndc: Vector2 | null, pinched: boolean, reach = 0, pinch = 0): void {
+    this.cursor.setPinch(ndc ? pinch : 0);
     if (this.handAim === 'gaze') return this.gazeInput(ndc, pinched, reach);
     if (!ndc) {
       if (this.active === 'hand') this.endPress();
