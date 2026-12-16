@@ -1,6 +1,7 @@
 import { CanvasTexture, Color, Group, MathUtils, Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3 } from 'three';
 import { canvasTexture, drawIcon, glassCard, makeCanvas, roundedAlphaMap, UI_FONT, type IconName } from '../ui/canvasKit';
 import type { ScreenSource } from './ScreenSource';
+import { KEY_RETURN } from '../platform';
 
 /** Persisted transform of one screen, relative to the workspace. Angles in degrees, sizes in metres. */
 export interface ScreenLayout {
@@ -185,7 +186,7 @@ export class VirtualScreen {
     const [c, g] = this.pillCanvas;
     g.clearRect(0, 0, c.width, c.height);
     g.font = `600 44px ${UI_FONT}`;
-    const label = this.active ? `${this.source.label} · ⌃⌥⎋` : this.source.label;
+    const label = this.active ? `${this.source.label} · ${KEY_RETURN}` : this.source.label;
     const textW = Math.min(g.measureText(label).width, c.width - 150);
     const w = textW + 140;
     const x = (c.width - w) / 2;

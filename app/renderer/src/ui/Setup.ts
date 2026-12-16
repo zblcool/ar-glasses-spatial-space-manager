@@ -1,4 +1,5 @@
 import type { SetupState } from '../../../shared/types';
+import { KEY_EXIT } from '../platform';
 import { vow } from '../vow';
 
 const POLL_MS = 1000;
@@ -11,7 +12,8 @@ export interface SetupPrefs {
 /**
  * Setup / permissions card. The app starts as a normal window showing it (when
  * the glasses are connected or a permission is missing); "Enter glasses view"
- * goes fullscreen on the glasses. Reopened with P, and by ⌃⌥Q from the glasses.
+ * goes fullscreen on the glasses. Reopened with P, and by KEY_EXIT (⌃⌥Q; Windows: Ctrl+Alt+Shift+Q) from the glasses.
+ * The permission rows are macOS-only: Windows needs no permission for either.
  */
 export class Setup {
   private readonly el = document.getElementById('setup')!;
@@ -96,6 +98,8 @@ export class Setup {
     this.state = s;
 
     const screenOk = s.screen === 'granted';
+    // macOS gates screen capture and window moving; Windows (and Linux) have no such prompts.
+    const mac = s.platform !== 'win32' && s.platform !== 'linux';
     const row = (ok: boolean, title: string, zh: string, why: string, button: string | null, pending = false) => `
       <div class="setup-row">
         <span class="setup-dot ${ok ? 'ok' : pending ? 'wait' : 'bad'}"></span>
@@ -107,20 +111,20 @@ export class Setup {
       <div class="setup-card">
         <h1>Viture Open Walker</h1>
         <p class="setup-sub">Before entering the glasses view · 進入眼鏡畫面之前</p>
-        ${row(
+        ${mac ? row(
           screenOk,
           'Screen Recording',
           '螢幕錄製',
           screenOk ? 'Granted — your displays will show in 3D.' : 'Needed to show your displays inside the 3D space. After granting, press Restart.',
           'grant-screen',
-        )}
-        ${row(
+        ) : ''}
+        ${mac ? row(
           s.accessibility,
           'Accessibility',
           '輔助使用',
           s.accessibility ? 'Granted — windows are kept off the glasses.' : 'Lets the app move windows that open on the glasses onto a virtual display.',
           'grant-ax',
-        )}
+        ) : ''}
         ${row(
           s.glassesConnected,
           'VITURE glasses',
@@ -129,10 +133,17 @@ export class Setup {
           null,
           true,
         )}
-        <p class="setup-note">
+        ${
+          mac
+            ? `<p class="setup-note">
           macOS applies a new permission only after the app restarts. If System Settings already shows it on but this
           page doesn't, press Restart · 權限要重開 App 才會生效。
-        </p>
+        </p>`
+            : `<p class="setup-note">
+          No permissions needed on Windows. Your monitors are mirrored into the 3D space; extra virtual displays are
+          macOS-only · Windows 不需要權限；虛擬螢幕僅支援 macOS。
+        </p>`
+        }
         <label class="setup-check">
           <input type="checkbox" data-pref="autoEnter" ${this.prefs.autoEnter() ? 'checked' : ''} />
           Enter the glasses view automatically next time (skip this card) · 下次自動進入
@@ -143,7 +154,7 @@ export class Setup {
             ${s.glassesConnected ? (screenOk ? 'Enter glasses view · 進入' : 'Enter anyway (displays stay blank)') : 'Continue · 繼續'}
           </button>
         </div>
-        <p class="setup-hint">In the glasses, <kbd>⌃⌥Q</kbd> always brings you back here · 在眼鏡裡隨時按 ⌃⌥Q 回到這裡</p>
+        <p class="setup-hint">In the glasses, <kbd>${KEY_EXIT}</kbd> always brings you back here · 在眼鏡裡隨時按 ${KEY_EXIT} 回到這裡</p>
       </div>`;
   }
 }

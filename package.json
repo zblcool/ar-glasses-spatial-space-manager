@@ -7,7 +7,7 @@
     "dev:mock": "npm --prefix app run dev:mock",
     "build": "npm --prefix app run build",
     "start": "npm --prefix app start",
-    "helper": "make -C helper",
+    "helper": "node helper/build.mjs",
     "cameras": "node tools/camera-viewer/server.mjs",
     "scan": "node tools/scan.mjs",
     "package": "npm --prefix app run package"

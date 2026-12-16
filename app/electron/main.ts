@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, screen, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, screen, session, shell, systemPreferences } from 'electron';
 import { createWriteStream, existsSync, mkdirSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -28,10 +28,21 @@ interface Settings {
   virtualDisplayHz?: number;
 }
 
+/**
+ * macOS asks for Screen Recording and Accessibility; Windows has neither prompt (screen
+ * capture is always allowed and there is no Accessibility trust), and the display helper
+ * (virtual displays) is macOS-only.
+ */
+const IS_MAC = process.platform === 'darwin';
+const EXE = process.platform === 'win32' ? '.exe' : '';
+
 /** Global shortcut that brings the cursor back from a mirrored display. */
 const RETURN_SHORTCUT = 'Control+Alt+Escape';
-/** Global escape hatch: leave immersive fullscreen and show the setup screen. */
-const EXIT_SHORTCUT = 'Control+Alt+Q';
+/**
+ * Global escape hatch: leave immersive fullscreen and show the setup screen. Windows adds
+ * Shift: there AltGr is Ctrl+Alt, and AltGr+Q types "@" on German and other layouts.
+ */
+const EXIT_SHORTCUT = process.platform === 'win32' ? 'Control+Alt+Shift+Q' : 'Control+Alt+Q';
 
 const userFile = (name: string) => path.join(app.getPath('userData'), name);
 
@@ -50,12 +61,12 @@ async function writeJson(file: string, value: unknown): Promise<void> {
   await rename(`${file}.tmp`, file);
 }
 
-/** Native helper binary: next to the app in a packaged build, else helper/build/ in the repo. */
+/** Native helper binary: next to the app in a packaged build, else helper/build/ in the repo (.exe on Windows). */
 function resolveBinary(name: string, override?: string): string | null {
   const candidates = [
     override,
-    path.join(process.resourcesPath ?? '', `helper/${name}`),
-    path.resolve(APP_ROOT, `../helper/build/${name}`),
+    path.join(process.resourcesPath ?? '', `helper/${name}${EXE}`),
+    path.resolve(APP_ROOT, `../helper/build/${name}${EXE}`),
   ].filter((p): p is string => !!p);
   return candidates.find((p) => existsSync(p)) ?? null;
 }
@@ -82,7 +93,8 @@ const isGlasses = (d: Electron.Display) => /viture/i.test(d.label ?? '');
 
 /**
  * Mirror everything written to stdout/stderr (our logs and the helpers' stderr)
- * into ~/Library/Logs/viture-open-walker/main.log, so problems in the packaged
+ * into main.log in the app's log folder (macOS: ~/Library/Logs/viture-open-walker,
+ * Windows: %APPDATA%\viture-open-walker\logs), so problems in the packaged
  * app — which has no terminal — can be diagnosed afterwards.
  */
 function startFileLog(): string {
@@ -108,6 +120,7 @@ function startFileLog(): string {
 }
 
 function screenPermission(): SetupState['screen'] {
+  if (!IS_MAC) return 'granted';
   try {
     return systemPreferences.getMediaAccessStatus('screen') as SetupState['screen'];
   } catch {
@@ -115,10 +128,19 @@ function screenPermission(): SetupState['screen'] {
   }
 }
 
+/** macOS Accessibility trust (moving other apps' windows); not a thing elsewhere. */
+const accessibilityTrusted = (prompt = false) => (IS_MAC ? systemPreferences.isTrustedAccessibilityClient(prompt) : true);
+
+/** Open a macOS Privacy & Security pane (no-op elsewhere). */
+const openPrivacyPane = (pane: 'Privacy_ScreenCapture' | 'Privacy_Accessibility') => {
+  if (IS_MAC) void shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`);
+};
+
 function setupState(): SetupState {
   return {
+    platform: process.platform,
     screen: screenPermission(),
-    accessibility: systemPreferences.isTrustedAccessibilityClient(false),
+    accessibility: accessibilityTrusted(),
     glassesConnected: screen.getAllDisplays().some(isGlasses),
     immersive,
   };
@@ -350,7 +372,9 @@ function helperArgs(settings: Settings, dof: 3 | 6): string[] {
 async function main() {
   await app.whenReady();
   const logFile = startFileLog();
-  console.log(`[main] logging to ${logFile}; screen recording: ${screenPermission()}, accessibility: ${systemPreferences.isTrustedAccessibilityClient(false)}`);
+  console.log(`[main] logging to ${logFile}; screen recording: ${screenPermission()}, accessibility: ${accessibilityTrusted()}, platform: ${process.platform}`);
+  // Windows/Linux would show Electron's default File/Edit/View menu bar (and Alt would focus it).
+  if (!IS_MAC) Menu.setApplicationMenu(null);
   const settings = (await readJson<Settings>(userFile('settings.json'))) ?? {};
   const saveSettings = (patch: Partial<Settings>) => {
     Object.assign(settings, patch);
@@ -405,12 +429,8 @@ async function main() {
   const emptyDisplays: DisplaysState = { status: 'off', displays: [], permission: 'unknown', accessibility: null, immersive: false };
   ipcMain.handle('displays:get', () => displays?.getState() ?? emptyDisplays);
   ipcMain.on('displays:enter', (_e, id: number, u: number, v: number) => displays?.warp(id, u, v));
-  ipcMain.on('displays:open-settings', () =>
-    void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'),
-  );
-  ipcMain.on('displays:open-accessibility', () =>
-    void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'),
-  );
+  ipcMain.on('displays:open-settings', () => openPrivacyPane('Privacy_ScreenCapture'));
+  ipcMain.on('displays:open-accessibility', () => openPrivacyPane('Privacy_Accessibility'));
   // 3D and virtual displays don't fit in the display bandwidth together (M2): pause
   // the virtual displays before going 3D, bring them back after returning to 2D.
   ipcMain.on('glasses:3d', (_e, on: boolean) => {
@@ -438,11 +458,11 @@ async function main() {
   ipcMain.on('setup:request-screen', () => {
     // Asking for sources triggers the system prompt (first time); then show the settings page.
     void desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }).catch(() => {});
-    void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+    openPrivacyPane('Privacy_ScreenCapture');
   });
   ipcMain.on('setup:request-ax', () => {
-    systemPreferences.isTrustedAccessibilityClient(true); // shows the system prompt
-    void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+    accessibilityTrusted(true); // shows the system prompt
+    openPrivacyPane('Privacy_Accessibility');
   });
   ipcMain.on('app:relaunch', () => {
     app.relaunch();
@@ -474,7 +494,8 @@ async function main() {
 
   const vdCount = Number(process.env.VOW_VIRTUAL_DISPLAYS ?? settings.virtualDisplays ?? 2);
   displays = new Displays({
-    binary: vdCount > 0 ? resolveBinary('viture-display-helper') : null,
+    binary: vdCount > 0 && IS_MAC ? resolveBinary('viture-display-helper') : null,
+    unavailable: IS_MAC ? undefined : 'virtual displays are macOS-only (screen mirroring works)',
     args: [
       '--count', String(vdCount),
       '--width', String(settings.virtualDisplayWidth ?? 1920),

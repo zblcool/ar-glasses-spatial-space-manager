@@ -166,7 +166,9 @@ export class Guidance {
     sh.lineTo(0, 0.45);
     sh.lineTo(-0.55, -0.05);
     sh.closePath();
-    const chev = new ShapeGeometry(sh).rotateX(-Math.PI / 2);
+    // Laid flat, tip toward +z: the instances turn +z to the way to go (the shape's tip is +y, which
+    // rotateX(-90°) alone would leave pointing back along the path).
+    const chev = new ShapeGeometry(sh).rotateX(-Math.PI / 2).rotateY(Math.PI);
     this.chevrons = new InstancedMesh(chev, new MeshBasicMaterial({ transparent: true, opacity: 0.85, depthWrite: false, toneMapped: false, side: DoubleSide }), MAX_CHEVRONS);
     this.chevrons.instanceMatrix.setUsage(DynamicDrawUsage);
     this.chevrons.frustumCulled = false;

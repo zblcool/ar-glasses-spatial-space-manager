@@ -1,8 +1,8 @@
 # Viture Open Walker
 
-An MVP spatial desktop for macOS (Apple Silicon) with **VITURE Luma Ultra** glasses. It shows a 360° panorama rendered with three.js. Several virtual screens float in that space, and you can freely move and resize each one. The camera follows your head through the glasses' pose tracking.
+An MVP spatial desktop for macOS (Apple Silicon) and Windows (x64) with **VITURE Luma Ultra** glasses. It shows a 360° panorama rendered with three.js. Several virtual screens float in that space, and you can freely move and resize each one. The camera follows your head through the glasses' pose tracking.
 
-**Every display is in the room.** The laptop panel, external monitors, and two **real macOS virtual displays** the app creates each become a screen. The only exception is the glasses themselves, since that's what you're looking at.
+**Every display is in the room.** The laptop panel, external monitors, and (on macOS) two **real virtual displays** the app creates each become a screen. The only exception is the glasses themselves, since that's what you're looking at.
 
 While the app is on the glasses, VOW Virtual 1 becomes the macOS **main display**, so the menu bar, the Dock and new windows land inside the 3D space. Windows on the glasses display are moved off it.
 
@@ -12,10 +12,12 @@ Click any screen to put the real mouse on that display and use its apps directly
 
 ```
 .
-├── helper/                 native helpers (arm64)
-│   ├── Makefile
+├── helper/                 native helpers (macOS arm64; the pose helper also Windows x64)
+│   ├── build.mjs           npm run helper: make on macOS, CMake on Windows (--win: MinGW cross-build)
+│   ├── Makefile, CMakeLists.txt
 │   └── src/
 │       ├── main.c, usb_enum.*      viture-pose-helper (Viture SDK → JSON poses)
+│       ├── compat.h, usb_enum_win.c  its POSIX / Win32 layer (threads, clocks, USB enumeration)
 │       └── display_helper.m        viture-display-helper (virtual displays, main-display
 │                                   switch + restore, cursor warp, keep-glasses-clear)
 │       └── camera_helper.m         viture-camera-helper (all three cameras → binary stream)
@@ -40,13 +42,13 @@ Click any screen to put the real mouse on that display and use its apps directly
 │   ├── assets/             drop panorama.jpg here; models/ = 3D model library; public/mediapipe/ = hand-tracking runtime (generated);
 │   │                       public/sites/ = sample site surveys (make-sample-sites.mjs)
 │   ├── scripts/            dev / build / package scripts (no extra deps)
-│   └── release/            packaged .app (generated, git-ignored)
+│   └── release/            packaged .app / Windows folder + .zip (generated, git-ignored)
 └── include/, aarch64/      Viture SDK 2.4.1 (see "SDK location")
 ```
 
 ## Prerequisites
 
-- An Apple Silicon Mac running macOS 13 or later.
+- An Apple Silicon Mac running macOS 13 or later, or a Windows 10/11 x64 PC (see [Windows](#windows)).
 - Xcode Command Line Tools recent enough to build arm64 (Apple clang 15 or later; tested with clang 21 / macOS SDK 26.5). Very old tools, such as clang 12 with the 10.15 SDK, can't link arm64 binaries. If yours are that old, update them with `softwareupdate --list`.
 - Node.js ≥ 22.12 (Electron 44 requires it).
 - The Viture glasses SDK 2.4.1 (headers + `libglasses.dylib` + `libcarina_vio.dylib`).
@@ -56,8 +58,10 @@ Click any screen to put the real mouse on that display and use its apps directly
 The Makefile looks for the SDK in `vendor/viture-sdk/` first (`include/` and `aarch64/` inside it). If that isn't there, it uses the repository root, which is where the SDK is unpacked right now. You can override this:
 
 ```bash
-make -C helper SDK_DIR=/path/to/sdk
+SDK_DIR=/path/to/sdk npm run helper        # or: make -C helper SDK_DIR=/path/to/sdk
 ```
+
+On Windows the same `SDK_DIR` (or `vendor\viture-sdk\`) holds the Windows SDK: `include\` and the x64 libraries (see [Windows](#windows)).
 
 ## Install
 
@@ -68,7 +72,8 @@ npm install          # installs app/ deps and downloads the Electron binary
 ## Build the helper
 
 ```bash
-make -C helper       # → helper/build/viture-pose-helper (+ copies of the two SDK dylibs)
+npm run helper       # macOS: make -C helper → helper/build/viture-pose-helper (+ copies of the two SDK dylibs)
+                     # Windows: CMake → helper/build/viture-pose-helper.exe (+ the SDK DLLs); see "Windows"
 ```
 
 The two SDK dylibs are copied next to the binary. `libglasses` loads `libcarina_vio.dylib` from **its own directory** using `dladdr` + `dlopen`, so both files must stay together.
@@ -98,10 +103,10 @@ Helper flags: `--dof 3|6` (default 3), `--max-hz N` (default 250, 0 = no cap), `
 ```
 
 - `"p"` is only included in 6DoF mode (`--dof 6`).
-- `t` is the wall-clock time (epoch ms, `CLOCK_REALTIME`) when the pose was read from the SDK.
+- `t` is the wall-clock time (epoch ms; `CLOCK_REALTIME`, on Windows `GetSystemTimePreciseAsFileTime`) when the pose was read from the SDK.
 - Coordinates are the SDK's OpenGL frame (x right, y up, z backward), which is the same frame three.js uses.
 - Everything else goes to stderr. The helper also points fd 1 at stderr, so any stray SDK `printf` can't corrupt the stream.
-- On SIGTERM/SIGINT the helper calls `stop → shutdown → destroy`, then exits 0.
+- On SIGTERM/SIGINT the helper calls `stop → shutdown → destroy`, then exits 0. A `quit` line on stdin (or stdin closing, on Windows) does the same: Windows has no catchable SIGTERM, so that is how the app stops it there.
 
 ## Run
 
@@ -109,14 +114,14 @@ Helper flags: `--dof 3|6` (default 3), `--max-hz N` (default 250, 0 = no cap), `
 
 ```bash
 npm run dev          # mock automatically if helper/build/viture-pose-helper doesn't exist
-npm run dev:mock     # force mock (MOCK_HEAD=1) even if the helper is built
+npm run dev:mock     # force mock (--mock, i.e. MOCK_HEAD=1) even if the helper is built
 ```
 
 In mock mode, dragging empty space turns your head, and so do the arrow keys when no screen is selected. Poses are generated at 120 Hz and have the same `PoseSample` shape the helper produces.
 
 ### Real mode (glasses)
 
-1. `make -C helper`
+1. `npm run helper`
 2. Plug in the Luma Ultra.
 3. Run `npm run dev`.
 
@@ -149,6 +154,31 @@ The main-display switch and window sweep run only while fullscreen on the glasse
 **Log file.** Main-process and helper output is mirrored to `~/Library/Logs/viture-open-walker/main.log`. The packaged app has no terminal, so read this when something goes wrong.
 
 `npm run build && npm start` still runs the built bundles unpackaged.
+
+### Windows
+
+The app also runs on Windows 10/11 (x64). What differs from macOS:
+
+- **No permissions to grant.** Windows has no Screen Recording or Accessibility prompts, so the setup card only shows the glasses.
+- **No virtual displays.** VOW Virtual 1/2, the main-display switch and keeping windows off the glasses use macOS APIs (`CGVirtualDisplay`). Your real monitors are still mirrored into the 3D space (view only: clicking one doesn't move the mouse there).
+- **Global shortcuts:** **Ctrl+Alt+Esc** (bring the window back) and **Ctrl+Alt+Shift+Q** (leave the glasses view). Shift is added because AltGr is Ctrl+Alt on Windows, and AltGr+Q types `@` on German and other layouts.
+- Everything else (the panorama, screens, the Dozer Cab, the 3D model viewer, Hands with a webcam) is the same code.
+- Logs: `%APPDATA%\viture-open-walker\logs\main.log`; settings and runs in `%APPDATA%\viture-open-walker\`.
+
+**Build on Windows.** Install Node.js ≥ 22.12, then either *Visual Studio 2022 Build Tools* with "Desktop development with C++" (includes CMake) or CMake + MinGW-w64. Put the **Windows** VITURE SDK in `vendor\viture-sdk\` (`include\` and the x64 libraries: `glasses.lib` + `glasses.dll` and the DLLs it loads, in `x64\`, `lib\` / `bin\` or similar; `helper/CMakeLists.txt` lists the folders it searches) or point `SDK_DIR` at it.
+
+```powershell
+npm install
+npm run helper       # helper\build\viture-pose-helper.exe + the SDK DLLs
+npm run dev          # or: npm run dev:mock
+npm run package      # app\release\Viture Open Walker-win32-x64\ (+ .zip)
+```
+
+**Package for Windows from a Mac (or Linux).** `npm run package -- --win` downloads Electron for Windows (cached by Electron's own downloader), cross-compiles the helper with MinGW-w64 (`brew install mingw-w64`; it needs the Windows SDK DLLs in `SDK_DIR`) and writes the same folder and .zip. `--no-helper` packages without the helper: mouse only, simulated head.
+
+The Windows package is a self-contained folder: `Viture Open Walker.exe` (Electron, renamed), `resources\app\` (the built code and assets) and `resources\helper\` (the helper and the SDK DLLs; check the SDK's licence before sharing it). It isn't signed, so SmartScreen asks once (More info → Run anyway). It still has Electron's icon.
+
+**Status.** The Windows pose helper and the package are built and checked here by cross-compiling (MinGW, against a stand-in SDK) and by running the packaged app code; they have **not yet been run on a real Windows PC with the glasses**. The VITURE SDK for Windows has to come from VITURE.
 
 ### All displays, main display, and mouse control
 
@@ -222,16 +252,17 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 
 | Input | Action |
 |---|---|
-| **C** / **Space** | control center (anchor mode, recenter, 3D, 6DoF, scenery, scene, grid, cinema, see-through, 3D model, explode, open model, hands, hand camera, hand aim, debug) |
+| **C** / **Space** | control center (anchor mode, recenter, 3D, 6DoF, scenery, scene, grid, cinema, see-through, 3D model, explode, open model, hands, hand camera, hand aim, debug) · in the Dozer Cab: **Tab** |
 | **T** | Cinema on/off (selected screen, or the one you look at) |
 | **V** | See-through: camera → outlines only → off |
 | **B** | Dozer Cab: sit in a dozer at an open-pit mine · **B** again: back to the panorama |
 | **Enter** (in the Dozer Cab) | drive the dozer: **W/S** go · **A/D** steer · **↑↓** blade · **←→** tilt · **Q/E** gear · **⌫** back to the start · **N** sound · **Esc** park (or a gamepad) |
+| **Tab** · **⇧R** (in the Dozer Cab) | control center · recenter (C, Space and R are the machine's there, parked or driving) |
 | **U** (in the Dozer Cab) | next view: cab → chase → sand table · **Z / ⇧Z** zoom out / in · **I / K** seat or height · **J / L** round |
 | **Y** / **⇧Y** (in the Dozer Cab) | see through the machine (the 360° view's memory of the ground under it) / next camera on the 360° display |
-| **T** / **⇧T** (in the Dozer Cab, driving) | next training drill (stockpile → pad → trench → ground types → off) / start the drill over |
-| **R** · **Space** · **F** · **C** (in the Dozer Cab, driving) | ripper · horn · work lights · seat belt |
-| **O** · **X** / **⇧X** (in the Dozer Cab) | AR guidance on / off · set / clear a reference grade (driving) |
+| **T** / **⇧T** (in the Dozer Cab) | next training drill (stockpile → pad → trench → ground types → off) / start the drill over |
+| **R** · **Space** · **F** · **C** (in the Dozer Cab, parked or driving) | ripper · horn · work lights · seat belt |
+| **O** · **X** / **⇧X** (in the Dozer Cab) | AR guidance on / off · set / clear a reference grade |
 | **G** / **⇧G** (in the Dozer Cab) | start / end an assessed run (scored, saved) / replay the last run |
 | **P** / **⇧P** (in the Dozer Cab) | instructor console on the laptop / import a site survey (GeoTIFF, point cloud, LandXML) |
 | **M** (in the Dozer Cab) | climb across to the other machine: the dozer ↔ the articulated dump truck (at a standstill) |
@@ -242,7 +273,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | wheel over the model | scale · **⌥ wheel**: distance |
 | click a screen | put the real mouse on that display, at that point |
 | **3** | 3D (SBS) on/off: glasses 3D mode when tracking, otherwise a side-by-side preview |
-| **⌃⌥⎋** | bring the mouse back (global) |
+| **⌃⌥⎋** | bring the mouse back (global; Windows: **Ctrl+Alt+Esc**) |
 | drag the pill / screen | move it around you (yaw/pitch); ⌥-drag never enters a display |
 | drag a bottom-corner arc | resize (keeps aspect unless free-resize is on); shows the diagonal in inches |
 | wheel over screen | scale · **⌥ wheel**: distance (push back / pull in) |
@@ -259,7 +290,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **D** | debug overlay (FPS, pose rate, pose latency, helper status) |
 | **H** / **⇧H** | help (in the Dozer Cab: show / fold the key guide / the floating 360° view) · **Esc** deselect · **⇧⌫** reset layout |
 | **F** / **M** / **P** | fullscreen / move window to next display / setup & permissions screen (in the Dozer Cab **M** is the other machine and **P** the instructor console: leave with **B** first) |
-| **⌃⌥Q** | leave the glasses view (global escape hatch) |
+| **⌃⌥Q** | leave the glasses view (global escape hatch; Windows: **Ctrl+Alt+Shift+Q**) |
 | hand (Hands on) | point your index finger to move the dot · tap the finger (a quick dip, like a key) = click · tap and keep it down, then move = drag · a quick jab forward, or a pinch, also clicks · hold a screen and push the hand away / pull it back = move it farther / nearer in space |
 
 ### Depth: push / pull, Cinema, grid, scene
@@ -278,9 +309,9 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 - **The cab:** corner posts, glass with a film of dust (and a clean arc where the wiper reaches), mirrors, a suspension seat, joysticks on the armrest consoles, pedals, a dash cluster, and a live monitor on the right post (engine RPM, gear, fuel / coolant / hydraulic oil / DEF, blade pitch and tilt). Also a hard hat, logbook, extinguisher and flask. The engine is off until you first take the controls.
 - **The attitude display** on the left post, like a fighter's: an attitude ball with a pitch ladder and the horizon tilting with the roll; a roll pointer that turns amber and then red as you near the roll limit; the heading on a tape at the bottom. Beside the ball are pitch and roll against their limits, elevation, speed and **BLADE** (how far the cutting edge is above the firm ground, **CONTACT**, or how deep it's cutting). It flashes **TOO STEEP**, **SLOPE**, **EDGE**, **IMPACT**, **BLADE STALL**, **HEAVY BLADE** / **OVERLOAD** (the heap on the blade is slowing or stopping the push; it tells you to shift to 1st, or in 1st to lift) and **NOSE LIFT**.
 - **Outside:** the engine hood with the exhaust stack and precleaner; the semi-U blade with spoil against it (a curved moldboard with its wings angled forward, a bolted three-piece cutting edge with end bits, box beams and ribs on the back, push arms on trunnions, the tilt cylinder and brace); the tracks and the ripper. Beyond, the pit: 15 m benches with safety berms, rock strata, two haul ramps, a waste dump, a processing plant and power line on the far rim, and mountains in the haze.
-- **What moves:** six haul trucks come down a ramp to a loading point ahead on the left and wait under the excavator for three passes. Then they climb back out over the rim, slower uphill and when loaded, throwing up dust. A light tower, a pickup and a blasthole drill stand nearby.
+- **What moves:** six haul trucks come down a ramp to a loading point ahead on the left and wait under the excavator for three passes. Then they climb back out over the rim, slower uphill and when loaded, throwing up dust. When something is parked in their lane they steer round it (see *The trucks give way* below). A light tower, a pickup and a blasthole drill stand nearby.
 
-**Key guide.** A glass card left of the windscreen lists every key with its gamepad button and what it does, in two columns (drive and view; safety, 360° and guidance, training). Keys light up while you hold them; driving keys are dimmed while parked; beside them are the live state (gear, ripper, view, belt, lights, see-through, guidance, reference grade, drill, assessed run, replay), and at the top a blade-load bar with a hint when the push is slowing or stalled. **H** folds it to a small tab and back (remembered). It is a 3D panel, so it shows on the glasses in side-by-side stereo too.
+**Key guide.** A glass card left of the windscreen lists every key with its gamepad button and what it does, in two columns (drive and view; safety, 360° and guidance, training). Keys light up while you hold them; the drive and steer keys are dimmed while parked; beside them are the live state (gear, ripper, view, belt, lights, see-through, guidance, reference grade, drill, assessed run, replay), and at the top a blade-load bar with a hint when the push is slowing or stalled. **H** folds it to a small tab and back (remembered). It is a 3D panel, so it shows on the glasses in side-by-side stereo too.
 
 **Floating 360° view.** The 360° display's picture also floats right of the windscreen, a mirror of the key guide and big enough to drive by: the stitched bird's-eye view, one camera's picture and the drill's numbers, the same as the display on the dash (it shares its shader, so it costs one quad). **⇧H** folds it to a tab and back (remembered). While it's in front of you the 360° cameras run every frame.
 
@@ -295,7 +326,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **←** / **→** | right stick left / right | tilt the blade (one corner lower to cut a slope or a ditch) |
 | **Q** / **E** | **LB** / **RB** | gear down / up: 1st to 3rd, about 3.6 / 6.5 / 11.5 km/h forward, a bit more in reverse |
 | **⌫** | **Back** | start over: the dozer goes back to where it started (the soil you moved stays moved) |
-| **N** | **Y** | sound on / off |
+| **N** (or **⇧N**) | **Y** | sound on / off |
 | **R** | **R3** | ripper down / up |
 | **Space** | **L3** | horn (people on foot walk clear) |
 | **F** | | work lights |
@@ -306,9 +337,9 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **O** | | AR guidance on / off (works parked too) |
 | **G** / **⇧G** | | start / end an assessed run · replay the last run (work parked too) |
 | **P** / **⇧P** | | instructor console · import a site survey (work parked too) |
-| **Esc** or **Enter** | **Start** | park (the engine keeps idling): the keys go back to their usual jobs |
+| **Esc** or **Enter** | **Start** | park (the engine keeps idling). Parked, **Enter** drives again and **Esc** is VOW's again (deselect) |
 
-While you drive, W A S D, Q E N T R F X C, Space, the arrow keys, ⌫ and Esc drive the dozer instead of doing their VOW job (moving screens, the aspect toggle, debug, the control center); everything else, **B** included, works as usual. Parked, **C** and **Space** open the control center as usual. Whenever the mine is on screen, U Z I K J L Y O G P are the mine's (views, 360°, guidance, assessment, console), driving or not. Taking the panorama back with **B** parks the dozer.
+**The mine keeps its keys while it is on screen, parked or driving,** so a key never means one thing parked and another driving: W A S D, Q E N T R F X C, Space, the arrow keys and ⌫ belong to the machine, and U Z I K J L Y O G P to the mine's views, 360°, guidance, assessment and console. Parked, the drive and steer keys (W A S D, the arrows) only show a hint (*Enter to drive*); the ripper, horn, lights, belt, drills and grade work parked too. VOW keeps **Tab** (the control center, in place of C / Space), **⇧R** (recenter, in place of R), **H**, **B**, **V**, **3**, **9** / **0**, and **Esc** while parked. Taking the panorama back with **B** parks the machine.
 
 **Views.** **U** (gamepad **X**) goes from the cab to the chase view to the sand table and back. The other view keys work whenever the mine is on screen, driving or not (VOW doesn't use them), and each view keeps its settings (saved in the browser's local storage):
 
@@ -327,7 +358,7 @@ While you drive, W A S D, Q E N T R F X C, Space, the arrow keys, ⌫ and Esc dr
 - **The blade meets the ground.** The cutting edge is checked against the firm ground under it (loose soil doesn't hold it up). Pushed down at a standstill or when backing up, it rests on the ground and lifts the dozer's nose (up to 12°) instead of digging; driving forward, it bites in. While it cuts, a fine judder comes through the cab; carried clear, it doesn't. The **BLADE** readout on the attitude display shows which it is.
 - **Pushing soil.** Lower the blade a little and drive: the edge cuts the ground, the soil heaps up against the moldboard, spills off the ends into windrows, falls back over the top when the pile is too high, and stays where you leave it. Back up and the pile is still there; drive into it again to push it further, or over a bench edge. Loose soil slumps to its angle of repose (about 34°). The amount of soil is kept exactly. A full blade slows the dozer; an overload stalls it with the tracks slipping. How much it can push depends on the gear, as on a real dozer (a lower gear gives more pull): the push slows from 18 / 15 / 12 m³ on the blade in 1st / 2nd / 3rd and stalls at 24 / 21 / 18 m³. The monitor's **BLADE LOAD** shows the load against the stall in this gear and turns red where it starts to slow. Cut too deep and the heap grows faster than it spills; against a face of firm ground higher than the blade it stops outright (**BLADE STALL**). Either way, raise the blade a little, back up a metre, or shift down to 1st. Small rocks in front of the blade get pushed and roll; marker stakes get knocked flat.
 - **What stops you.** Big boulders, the trucks, the excavator, the pickup, the light towers, the drill and the power poles: you bump into them and stop. Too steep a slope (more than about 32° nose up or down, 30° sideways) and the dozer won't climb it. At the edge of a bench it stops with the tracks at the brink, as an operator would, and from there only lets you back away (the blade can still reach over the edge). The boundary is a little beyond the pit's rim.
-- **The trucks give way.** A truck with the dozer in its lane stops short and waits; one in the other lane passes. The excavator holds its swing while the dozer works within 16 m of it.
+- **The trucks give way, then go round.** A truck with something standing in its lane (the dozer, the parked articulated truck) stops short. If it is still there after a couple of seconds, the truck plans a way past (`traffic.ts`): it looks for the smallest swing to either side, up to 11 m, that clears the obstacle and its neighbours with some room, stays on drivable ground (no berm or bench face) and doesn't meet an oncoming truck; if the obstacle only just pokes into the lane it creeps past without swinging out. It eases out over about 16 m, passes at a crawl and eases back into its lane. Trucks behind it follow it through, and an oncoming truck in the other lane waits for it. If there is no way past (the lane blocked from wall to wall) it waits; if it gets stuck halfway it gives up and waits too. The excavator holds its swing while the dozer works within 16 m of it.
 
 **360° view and see-through.** Like the surround-view system on a modern dozer, four wide cameras (120°) sit on the machine: over the grille looking past the blade, on the ripper frame looking back, and on the cab roof's edges looking down each side. A display on the right of the dash shows them:
 
@@ -337,7 +368,7 @@ While you drive, W A S D, Q E N T R F X C, Space, the arrow keys, ⌫ and Esc dr
 - **Seeing through the machine (Y, gamepad A).** No camera can see the ground under the machine, so the system remembers what the cameras saw: the stitched ground is kept in a map that stays put in the mine (40 × 40 m round the dozer). As you drive over ground the front camera saw a moment ago, that picture is what shows under the tracks. Press **Y** and the machine turns to glass (its edges drawn in amber, fainter close to you so the cab doesn't get in the way) and the remembered ground is drawn under it, with a faint metre grid and a cyan edge to show it's the cameras' picture, not the ground itself. The screens in the cab stay solid. Ground no camera has seen yet (right after a jump, under where the machine started) is shown dark with stripes. On the display, the machine becomes an outline over that ground. It works in every view: from the cab, look down between your feet; from the chase view, see the tracks' footprint. The cameras film only the mine, never the machine itself, so the blade doesn't hide the ground in front of it either.
 - **How it's made** (`scene/mine/surround.ts`): each camera renders the mine (without the machine) from its mount into a small 384 × 288 HDR picture, one camera a frame in turn (15 Hz each at 60 fps). A shader then projects every texel of the ground map into the cameras that saw it, using the ground's real heights, and writes the result into the map, keeping the old picture where no camera sees (under the machine, and beyond 13 m). The map moves with the dozer in whole texels (7.8 cm), so it doesn't blur. The display, the see-through ground and the training's marks are on their own render layer, which the cameras don't see.
 
-**Training yard.** Two yards are laid out on the dozer's bench, one either side of the start (about 60 m off along the bench, between the safety berm and the bench road), for practice. **T** (gamepad **B**) while driving starts the next drill and puts the dozer at its start, blade carried; **⇧T** lays the drill out again from scratch; after the last drill **T** turns the training off (the soil stays as you left it).
+**Training yard.** Two yards are laid out on the dozer's bench, one either side of the start (about 60 m off along the bench, between the safety berm and the bench road), for practice. **T** (gamepad **B**) starts the next drill and puts the dozer at its start, blade carried; **⇧T** lays the drill out again from scratch; after the last drill **T** turns the training off (the soil stays as you left it).
 
 1. **Stockpile:** an irregular, lumpy heap, skewed and turned, a load dumped on one end, a hollow on top and a tongue spilling down one side. Shape it into a neat trapezoid: a flat top 9 × 4 m at 1.2 m, straight 1:2 side slopes, and a clean floor round it (±15 cm).
 2. **Pad:** three dumped loads and three hollows on a 14 × 10 m pad. Spread the loads, fill the hollows and leave it level (±8 cm); push the spare soil off the end.
@@ -381,6 +412,8 @@ The mine has a second machine to drive: a generic 40 t articulated dump truck (*
 |---|---|---|
 | **Enter** | **Start** | take the controls (cranks the engine the first time) · again: park (N, park brake) |
 | **E** / **Q** | **RB** / **LB** | selector F → N → R (changes direction only at a standstill; R sounds the reversing alarm) |
+| **N** | | selector straight to N (neutral): what the loader waits for |
+| **⇧N** | **Y** | sound on / off |
 | **W** / **S** | left stick up / down | accelerator / service brake |
 | **A** / **D** | left stick left / right | steer (the hitch folds) |
 | **↑** / **↓** | right stick | raise / lower the body (hold) |
@@ -391,10 +424,10 @@ The mine has a second machine to drive: a generic 40 t articulated dump truck (*
 
 The views (**U**, chase, sand table), the AR guidance, assessed runs, replay and the instructor console work in the truck as in the dozer. The 360° cameras and see-through belong to the dozer. The key guide shows the truck's keys and a payload bar.
 
-**The haul drill (T in the truck).** This drill is laid out on the pit floor of the built-in pit (`scene/mine/haul.ts`). A **wheel loader** (generic 25 t class, about a 6 m³ bucket, `loader.ts`) works a muck pile of shot rock. It runs the V-pattern loading cycle by itself: it digs, backs out turning, drives in to the truck's side raising the arms, tips the bucket over the body, and backs away. You haul three loads:
+**The haul drill (T in the truck).** This drill is laid out on the pit floor of the built-in pit (`scene/mine/haul.ts`). A **wheel loader** (generic 25 t class, about a 6 m³ bucket, `loader.ts`) works a muck pile of shot rock. It runs the V-pattern loading cycle by itself: it digs, backs out turning, drives in to the truck's side raising the arms, tips the bucket over the body, and backs away. It is a high-lift loader (the arm pivot at 2.4 m, 3.5 m arms): it lifts the bucket clear of the rim *before* it closes in, dumps from above the body and keeps the bucket up and curled back until it has backed off, so nothing passes through the body's sides (checked vertex by vertex against the body's walls, floor and chassis in every phase). You haul three loads:
 
-1. **To the loader.** Follow the cyan chevrons. The limit is 30 km/h, and 10 km/h within 25 m of the loading and dump zones.
-2. **Spot.** Stop with the front wheels on the green bar beside the loader. You have 2.5 m along and 1.5 m across, the truck must be straight, and the selector in **N** (Q). The loader only comes in to a truck that is spotted, still and in neutral.
+1. **To the loader.** Follow the cyan chevrons on the ground (their tips point the way to go). The limit is 30 km/h, and 10 km/h within 25 m of the loading and dump zones.
+2. **Spot.** Stop with the front wheels on the green bar beside the loader. You have 2.5 m along and 1.5 m across, the truck must be straight, and the selector in **N** (**N**, or **Q** from F). The loader only comes in to a truck that is spotted, still and in neutral.
 3. **Load.** The loader puts in four passes. Keep still: moving while it is at the truck is a major event. Watch the payload climb on the display. When it is done, it toots twice.
 4. **Check the payload.** Look at the payload display. The check is ticked once you have looked at it for most of a second. On the second load the loader overfills the truck (43–44 t). The display and the card say **OVERLOADED**: sound the horn (**Space**) and the loader comes back and skims the extra off with its bucket, back into the band.
 5. **Haul to the dump bay.** Follow the amber chevrons round to the numbered bay (one per load). Stop heading into the bay with the front wheels on its green bar, brake on. Raise the body (hold **↑**): the rock slides out behind the tail into the marked box and builds a real heap in the ground. Then lower the body fully (**↓**) before you move off.
@@ -728,6 +761,8 @@ Behaviour observed on the real device:
 - The articulated truck and the haul drill were tested by driving all three loads with a scripted autopilot in a headless browser. They haven't been driven on the Mac with the glasses, a keyboard or a gamepad yet. The truck's physics is simplified: the tyres don't slip and the suspension is simple. The wheel loader is scripted and doesn't steer round things in its way. It only waits when the truck moves while being loaded. A truck parked on its path is driven through.
 - The `.app` is for personal use on this Mac. Distributing it would mean redistributing `libglasses.dylib` + `libcarina_vio.dylib` (a licensing question for VITURE), plus proper signing and notarization.
 - Virtual displays rely on private `CGVirtualDisplay` API (see above).
+- **Windows has not been run on real hardware yet.** The Windows pose helper was cross-compiled with MinGW against a stand-in SDK (same headers, stub DLLs) and the packaged folder's app code was started with Electron under Linux; nobody has run `npm run helper` with MSVC, or the package, on a Windows PC with the glasses. Whether the VITURE SDK's Windows build behaves like the macOS one (the Carina callbacks, `set_display_mode`) is unverified. On Windows there are no virtual displays, mirrored monitors are view only, and the display named "VITURE" is assumed to be the glasses (as on macOS).
+- AI trucks steer round a parked machine when there's room (tested with the ADT and the dozer parked in either lane, in bends and straights, and dropped into a truck's path mid-pass); they don't reverse or re-route along other roads, so a lane blocked from wall to wall stops them until it is cleared.
 - **Verified with the glasses:** fullscreen on the glasses with live virtual displays, the main-display switch (switched once, restored at quit), the 3D mode switch via `set_display_mode` (0x44 → 0x42 → back), and the bandwidth fallback.
 - **Not yet verified with the glasses:** 6DoF, moving windows off the glasses in practice, and stereo comfort (IPD / convergence).
 

@@ -80,12 +80,33 @@ interface Truck {
   timer: number;
   spin: number;
   dustAcc: number;
+  /**
+   * Pulling round a machine stopped on the road: the sideways shift (m, + right of travel), eased
+   * from off0 at r0 to off at s0, held to s1, eased back into lane by r1 (all along the road, m).
+   */
+  by: Bypass | null;
+  /** How long a stopped machine has held it up (s). */
+  wait: number;
+  /** How long it has stood, pulling round something, before it could swing out (s). */
+  stall: number;
   /** Where it was drawn last: centre and heading (for collisions). */
   cx: number;
   cy: number;
   cz: number;
   yaw: number;
 }
+
+interface Bypass {
+  off0: number;
+  r0: number;
+  s0: number;
+  s1: number;
+  r1: number;
+  off: number;
+}
+
+/** Something a truck must not drive into: a machine, or the stretch a truck pulling round one is using. */
+type Blocker = Dozer & { self: Truck | null };
 
 /** A haul truck's footprint half sizes (m). */
 const TRUCK_HX = 3.75;
@@ -110,7 +131,26 @@ export interface Dozer {
   yaw: number;
   hx: number;
   hz: number;
+  /** Moving: the trucks wait for it; stopped a while, they pull round it if the road leaves room. */
+  moving?: boolean;
 }
+
+/** Ease in and out of a bypass over this length (m) each side, and look this far ahead for something in the way. */
+const BYPASS_RAMP = 16;
+const LOOK_AHEAD = 40;
+/** Seconds behind a stopped machine before pulling round it; seconds stood still before giving a plan up. */
+const BYPASS_WAIT = 2.5;
+const BYPASS_GIVE_UP = 12;
+/**
+ * Room kept from a machine (m), to the side and ahead: driving, and creeping past one at bypass speed
+ * (also kept from the stretch a truck pulling round has taken: the lanes leave half a metre between trucks).
+ */
+const ROOM = 1.2;
+const ROOM_AHEAD = 4;
+const ROOM_PASSING = 0.2;
+const ROOM_AHEAD_PASSING = 1.5;
+/** Half the truck's track, outside tyre to outside tyre (m): the ground under it when it pulls out. */
+const TRACK_HX = 3;
 
 /** Excavator loading cycle: [time, swing (0 = dig, 1 = truck), boom, stick, bucket]. */
 const CYCLE: Array<[number, number, number, number, number]> = [
@@ -187,7 +227,7 @@ export class Traffic {
     const r = rng(77);
     for (let i = 0; i < N_TRUCKS; i++) {
       const s = i === 0 ? this.loadS : (route.length * (i + 0.35 + r() * 0.3)) / N_TRUCKS;
-      this.trucks.push({ s, v: i === 0 ? 0 : 4, load: s > this.loadS ? 1 : 0, state: i === 0 ? 'loading' : 'drive', timer: 0, spin: r() * 6, dustAcc: 0, cx: 0, cy: 0, cz: 0, yaw: 0 });
+      this.trucks.push({ s, v: i === 0 ? 0 : 4, load: s > this.loadS ? 1 : 0, state: i === 0 ? 'loading' : 'drive', timer: 0, spin: r() * 6, dustAcc: 0, by: null, wait: 0, stall: 0, cx: 0, cy: 0, cz: 0, yaw: 0 });
     }
 
     // Excavator on the pad, digging along the face (+theta), the truck to its side.
@@ -318,6 +358,21 @@ export class Traffic {
     const { a, b, c, d } = this.tmp;
     // Order by position along the road, for following distance.
     const active = this.trucks.filter((t) => t.state !== 'away').sort((p, q) => p.s - q.s);
+    // What can be in a truck's way: the machines, and the stretch of road each truck pulling round one
+    // has still to cover (the others, either way, wait clear of it rather than meet it head on).
+    const blockers = this.blockers;
+    blockers.length = 0;
+    for (const m of machines) blockers.push(this.blocker(m.x, m.y, m.z, m.yaw, m.hx, m.hz, !!m.moving, null));
+    for (const tr of active) {
+      const by = tr.by;
+      if (!by) continue;
+      for (let s = tr.s - 4; s < by.r1 + 4; s += 5) {
+        this.pointAt(tr, s, a);
+        this.pointAt(tr, s + 2, b);
+        blockers.push(this.blocker(a.x, a.y, a.z, Math.atan2(b.x - a.x, b.z - a.z), TRUCK_HX, 4, true, tr));
+      }
+    }
+    this.pool.used = 0;
     for (const tr of this.trucks) {
       if (tr.state === 'away') {
         tr.timer -= dt;
@@ -344,23 +399,40 @@ export class Traffic {
       const idx = active.indexOf(tr);
       const ahead = active[idx + 1];
       if (ahead) stopAt = Math.min(stopAt, ahead.s - SPACING);
-      // The dozer in the truck's path ahead (not just beside the road): stop short of it and wait.
+      // A machine in the truck's path ahead (not just beside the road): stop short of it. If it stays
+      // stopped, pull round it where the road leaves room (clear ground, nothing coming); else wait.
+      // (While pulling round, blocked() follows the swung-out path, with less side room at creep speed.)
       let brake = 2;
-      for (const dozer of machines) {
-        for (let d = 0; d <= 36; d += 2) {
-          route.at(tr.s + d, a);
-          const dx = dozer.x - a.x;
-          const dz = dozer.z - a.z;
-          if (Math.abs(a.y - dozer.y) > 6 || dx * dx + dz * dz > 22 * 22) continue;
-          route.at(tr.s + d + 2, b);
-          const yaw = Math.atan2(b.x - a.x, b.z - a.z);
-          // The truck's box, with room to spare.
-          if (boxesOverlap(dx, dz, yaw, TRUCK_HX + 1.2, TRUCK_HZ + 4, dozer.yaw, dozer.hx, dozer.hz)) {
-            stopAt = Math.min(stopAt, tr.s + d - 2);
-            brake = 4;
-            break;
+      let hit = this.blocked(tr, tr.s, LOOK_AHEAD, blockers, !!tr.by);
+      if (hit && !hit.m.moving && !(ahead && ahead.s < hit.s + TRUCK_HZ)) {
+        // (A truck queued ahead of it at the same machine goes round first.) Already pulling round
+        // something, it plans on from where it is: further out, or back into lane.
+        tr.wait += dt;
+        if (tr.wait > BYPASS_WAIT) {
+          tr.wait = 0;
+          const plan = this.planBypass(tr, hit, blockers);
+          if (plan) {
+            tr.by = plan;
+            tr.stall = 0;
+            hit = this.blocked(tr, tr.s, LOOK_AHEAD, blockers, true);
           }
         }
+      } else tr.wait = 0;
+      // Held up before it had swung out (something came into the gap): give the plan up, think again.
+      if (tr.by && tr.v < 0.1 && Math.abs(this.lateral(tr, tr.s)) < 0.3) tr.stall += dt;
+      else tr.stall = 0;
+      if (tr.stall > BYPASS_GIVE_UP) {
+        tr.by = null;
+        tr.stall = 0;
+      }
+      if (hit) {
+        // Short of a moving machine; well short of a stopped one, to leave room to swing out.
+        stopAt = Math.min(stopAt, hit.s - (hit.m.moving || tr.by ? 2 : 6));
+        brake = 4;
+      }
+      if (tr.by) {
+        vmax = Math.min(vmax, 3);
+        if (tr.s > tr.by.r1) tr.by = null;
       }
       const allow = Math.sqrt(2 * 1.3 * Math.max(0, stopAt - tr.s));
       const target = Math.min(vmax, allow);
@@ -383,6 +455,149 @@ export class Traffic {
     this.excWaits = near;
     if (!near) this.updateExcavator(dt);
     this.place(dt, c, d);
+  }
+
+  private readonly blockers: Blocker[] = [];
+  private readonly pool = { list: [] as Blocker[], used: 0 };
+  private statics: readonly Obstacle[] = [];
+  private readonly pa = new Vector3();
+  private readonly pb = new Vector3();
+
+  /** A blocker from the pool (they are rebuilt every step). */
+  private blocker(x: number, y: number, z: number, yaw: number, hx: number, hz: number, moving: boolean, self: Truck | null): Blocker {
+    const p = this.pool;
+    let o = p.list[p.used];
+    if (!o) p.list.push((o = { x: 0, y: 0, z: 0, yaw: 0, hx: 0, hz: 0, moving: false, self: null }));
+    p.used++;
+    o.x = x;
+    o.y = y;
+    o.z = z;
+    o.yaw = yaw;
+    o.hx = hx;
+    o.hz = hz;
+    o.moving = moving;
+    o.self = self;
+    return o;
+  }
+
+  /** Fixed things beside the road (light towers, poles, rocks): a truck pulling round a machine keeps off them. */
+  setStatic(obstacles: readonly Obstacle[]): void {
+    this.statics = obstacles;
+  }
+
+  /** The truck's sideways shift at s along the road (its bypass, eased in and out). */
+  private lateral(tr: Truck, s: number): number {
+    const by = tr.by;
+    if (!by) return 0;
+    const ease = (k: number) => {
+      const x = Math.max(0, Math.min(1, k));
+      return x * x * (3 - 2 * x);
+    };
+    if (s <= by.s0) return by.off0 + (by.off - by.off0) * ease((s - by.r0) / Math.max(1, by.s0 - by.r0));
+    if (s <= by.s1) return by.off;
+    return by.off * ease((by.r1 - s) / Math.max(1, by.r1 - by.s1));
+  }
+
+  /** A point on the truck's path at s (on its lane, shifted sideways where it is pulling round something). */
+  private pointAt(tr: Truck, s: number, out: Vector3, off = this.lateral(tr, s)): Vector3 {
+    this.route.at(s, out);
+    if (off === 0) return out;
+    const n = this.route.at(s + 1, this.pa).sub(this.route.at(s - 1, this.pb));
+    const l = Math.hypot(n.x, n.z) || 1;
+    const x = out.x + (-n.z / l) * off;
+    const z = out.z + (n.x / l) * off;
+    out.y += this.terrain.height(x, z) - this.terrain.height(out.x, out.z);
+    out.x = x;
+    out.z = z;
+    return out;
+  }
+
+  /** The first blocker the truck's box would meet going from s0 over `dist` metres (with room to spare: less creeping past), and where. */
+  private blocked(tr: Truck, s0: number, dist: number, blockers: readonly Blocker[], passing: boolean): { s: number; m: Blocker } | null {
+    const { a, b } = this.tmp;
+    const room = passing ? ROOM_PASSING : ROOM;
+    const ahead = passing ? ROOM_AHEAD_PASSING : ROOM_AHEAD;
+    for (let d = 0; d <= dist; d += 2) {
+      const s = s0 + d;
+      this.pointAt(tr, s, a);
+      let yaw = NaN;
+      for (const m of blockers) {
+        if (m.self === tr) continue;
+        const dx = m.x - a.x;
+        const dz = m.z - a.z;
+        if (Math.abs(a.y - m.y) > 6 || dx * dx + dz * dz > 24 * 24) continue;
+        if (Number.isNaN(yaw)) {
+          this.pointAt(tr, s + 2, b);
+          yaw = Math.atan2(b.x - a.x, b.z - a.z);
+        }
+        if (boxesOverlap(dx, dz, yaw, TRUCK_HX + (m.self ? ROOM_PASSING : room), TRUCK_HZ + ahead, m.yaw, m.hx, m.hz)) return { s, m };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * A way past a stopped machine first met at hit.s: creeping by in lane if that leaves room, else the
+   * smallest sideways shift, either side, whose path (eased out from where the truck is, and back into
+   * lane once the lane is clear) clears it and everything else, stays on ground about as level as the
+   * road (not over a bench edge or up the wall), and meets no other truck: none standing on it, none
+   * coming that could not stop short of it.
+   */
+  private planBypass(tr: Truck, hit: { s: number; m: Blocker }, blockers: readonly Blocker[]): Bypass | null {
+    const { a, b, c } = this.tmp;
+    // Back in lane once the lane itself is clear of stopped machines again (one may be several boxes: the truck's two units).
+    // (From where it is: pulling round one thing already, the lane beside it may be taken too.)
+    const off0 = this.lateral(tr, tr.s);
+    const was = tr.by;
+    tr.by = null;
+    let last = hit.s;
+    for (let s = tr.s + 2; s < hit.s + 60; s += 2) {
+      const h = this.blocked(tr, s, 0, blockers, false);
+      if (h && !h.m.moving) last = Math.max(last, s);
+    }
+    const s0 = Math.max(hit.s - 2, tr.s + 10);
+    const r0 = Math.max(tr.s, s0 - BYPASS_RAMP);
+    const s1 = Math.max(s0, last + 2);
+    const r1 = s1 + BYPASS_RAMP;
+    const t = this.terrain;
+    const others = this.trucks.filter((o) => o !== tr && o.state !== 'away' && !(o.s < tr.s && o.s > tr.s - 80)); // (not those following it)
+    const offs = [0];
+    for (let o = 1; o <= 11; o++) offs.push(o, -o);
+    for (const off of offs) {
+      tr.by = { off0, r0, s0, s1, r1, off };
+      let ok = true;
+      for (let s = r0; s <= r1 && ok; s += 2) {
+        const p = this.pointAt(tr, s, a);
+        const q = this.route.at(s, b);
+        this.route.at(s + 2, c).sub(q);
+        const l = Math.hypot(c.x, c.z) || 1;
+        const rx = -c.z / l;
+        const rz = c.x / l;
+        const yaw = Math.atan2(c.x, c.z);
+        // Level enough across the truck's width, and close to the road's own height.
+        for (const w of [-TRACK_HX, 0, TRACK_HX]) if (Math.abs(t.height(p.x + rx * w, p.z + rz * w) - q.y) > 0.9) ok = false;
+        // Nothing fixed in the way.
+        for (const st of this.statics) {
+          const dx = st.x - p.x;
+          const dz = st.z - p.z;
+          if (ok && dx * dx + dz * dz < 20 * 20 && boxesOverlap(dx, dz, yaw, TRUCK_HX + 0.6, TRUCK_HZ, st.yaw ?? 0, st.hx ?? st.r ?? 0, st.hz ?? st.r ?? 0)) ok = false;
+        }
+        // No truck standing there, or coming on too fast to stop short of it (its box stretched over its stopping distance).
+        for (const ot of others) {
+          if (!ok) break;
+          const reach = ot.v > 0.5 ? (ot.v * ot.v) / 8 + 8 : 1;
+          const fx = ot.cx + Math.sin(ot.yaw) * reach * 0.5;
+          const fz = ot.cz + Math.cos(ot.yaw) * reach * 0.5;
+          const dx = fx - p.x;
+          const dz = fz - p.z;
+          if (dx * dx + dz * dz < 40 * 40 && boxesOverlap(dx, dz, yaw, TRUCK_HX + ROOM_PASSING, TRUCK_HZ + 1, ot.yaw, TRUCK_HX, TRUCK_HZ + reach * 0.5)) ok = false;
+        }
+      }
+      if (ok && this.blocked(tr, tr.s, r1 - tr.s, blockers, true)) ok = false;
+      tr.by = was;
+      if (ok) return { off0, r0, s0, s1, r1, off };
+    }
+    return null;
   }
 
   private updateExcavator(dt: number): void {
@@ -443,8 +658,8 @@ export class Traffic {
         this.shadows.setMatrixAt(i, zero);
         return;
       }
-      this.route.at(tr.s + 3.3, f);
-      this.route.at(tr.s - 3.3, r);
+      this.pointAt(tr, tr.s + 3.3, f);
+      this.pointAt(tr, tr.s - 3.3, r);
       centre.addVectors(f, r).multiplyScalar(0.5);
       // +Z of the model points backward: look from the rear axle toward the front.
       m.lookAt(r, f, up);

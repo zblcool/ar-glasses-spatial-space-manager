@@ -2,6 +2,7 @@ import { Vector2 } from 'three';
 import type { HandLandmarker, NormalizedLandmark } from '@mediapipe/tasks-vision';
 import { HandGesture, handNearness, indexCurl, pinchRatio, type P3 } from './HandGesture';
 import { OneEuro } from './OneEuro';
+import { IS_WINDOWS } from '../platform';
 
 /** Hand landmarks used (MediaPipe numbering). */
 const INDEX_MCP = 5;
@@ -273,7 +274,9 @@ function clamp(v: number, limit: number): number {
 
 export function describe(err: unknown): string {
   if (err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
-    return 'camera access denied — allow it in System Settings → Privacy & Security → Camera';
+    return IS_WINDOWS
+      ? 'camera access denied — allow desktop apps in Settings → Privacy & security → Camera'
+      : 'camera access denied — allow it in System Settings → Privacy & Security → Camera';
   }
   if (err instanceof DOMException && err.name === 'NotFoundError') return 'no camera found';
   if (err instanceof Error && err.message === NO_VIDEO) return NO_VIDEO;

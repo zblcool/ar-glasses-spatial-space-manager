@@ -1,4 +1,6 @@
 // `npm run dev`: Vite dev server for the renderer + bundled main/preload + Electron.
+// `npm run dev:mock` (= --mock): same, with a simulated head instead of the glasses
+// (an argument rather than MOCK_HEAD=1 in package.json, which Windows shells don't understand).
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -18,7 +20,7 @@ await buildElectron({ mode: 'development' });
 const child = spawn(electronBin, ['.'], {
   cwd: APP_DIR,
   stdio: 'inherit',
-  env: { ...process.env, VITE_DEV_SERVER_URL: url },
+  env: { ...process.env, VITE_DEV_SERVER_URL: url, ...(process.argv.includes('--mock') ? { MOCK_HEAD: '1' } : {}) },
 });
 
 const shutdown = async (code) => {

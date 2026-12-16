@@ -41,7 +41,7 @@ interface Row {
   codes: string[];
   label: string;
   pad: string;
-  /** Only works while driving. */
+  /** Only works while driving (the drive and blade keys; parked they say how to drive). */
   drive?: boolean;
   value?: (s: GuideState) => string;
 }
@@ -70,22 +70,23 @@ const COLUMNS: Section[][] = [
         { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Steer left / right', pad: 'L stick ↔', drive: true },
         { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Blade up / down', pad: 'R stick ↕', drive: true },
         { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Blade tilt', pad: 'R stick ↔', drive: true },
-        { keys: ['Q', 'E'], codes: ['KeyQ', 'KeyE'], label: 'Gear down / up', pad: 'LB RB', drive: true, value: (s) => s.gear },
-        { keys: ['R'], codes: ['KeyR'], label: 'Ripper down / up', pad: 'R3', drive: true, value: (s) => (s.ripper ? 'Down' : 'Up') },
+        { keys: ['Q', 'E'], codes: ['KeyQ', 'KeyE'], label: 'Gear down / up', pad: 'LB RB', value: (s) => s.gear },
+        { keys: ['R'], codes: ['KeyR'], label: 'Ripper down / up', pad: 'R3', value: (s) => (s.ripper ? 'Down' : 'Up') },
         { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: '', value: () => 'Dozer' },
-        { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back', drive: true },
-        { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: 'Y', drive: true },
+        { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back' },
+        { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: 'Y' },
       ],
       truck: [
         { keys: ['Enter'], codes: ['Enter'], label: 'Drive / park', pad: 'Start', value: (s) => (s.driving ? (s.source === 'pad' ? 'Pad' : 'Driving') : 'Parked') },
-        { keys: ['E', 'Q'], codes: ['KeyE', 'KeyQ'], label: 'Selector F · N · R', pad: 'RB LB', drive: true, value: (s) => s.gear },
+        { keys: ['E', 'Q'], codes: ['KeyE', 'KeyQ'], label: 'Selector F · N · R', pad: 'RB LB', value: (s) => s.gear },
+        { keys: ['N'], codes: ['KeyN'], label: 'Selector to N', pad: '' },
         { keys: ['W'], codes: ['KeyW'], label: 'Accelerator', pad: 'L stick ↑', drive: true },
         { keys: ['S'], codes: ['KeyS'], label: 'Brake', pad: 'L stick ↓', drive: true },
         { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Steer left / right', pad: 'L stick ↔', drive: true },
         { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Body raise / lower', pad: 'R stick ↕', drive: true, value: (s) => `${Math.round(s.body)}°` },
         { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: '', value: () => 'Truck' },
-        { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back', drive: true },
-        { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: 'Y', drive: true },
+        { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back' },
+        { keys: ['⇧N'], codes: [''], label: 'Sound on / off', pad: 'Y' },
       ],
     },
     {
@@ -96,6 +97,8 @@ const COLUMNS: Section[][] = [
         { keys: ['Z', '⇧Z'], codes: ['KeyZ', ''], label: 'Zoom out / in', pad: 'LT RT' },
         { keys: ['I', 'K'], codes: ['KeyI', 'KeyK'], label: 'Seat / height', pad: 'D-pad ↕' },
         { keys: ['J', 'L'], codes: ['KeyJ', 'KeyL'], label: 'Orbit', pad: 'D-pad ↔' },
+        { keys: ['Tab'], codes: ['Tab'], label: 'Control center', pad: '' },
+        { keys: ['⇧R'], codes: [''], label: 'Recenter view', pad: '' },
       ],
     },
   ],
@@ -104,9 +107,9 @@ const COLUMNS: Section[][] = [
       title: 'SAFETY',
       color: '#ff7a6a',
       rows: [
-        { keys: ['Space'], codes: ['Space'], label: 'Horn', pad: 'L3', drive: true },
-        { keys: ['C'], codes: ['KeyC'], label: 'Seat belt', pad: '', drive: true, value: (s) => onOff(s.belt) },
-        { keys: ['F'], codes: ['KeyF'], label: 'Work lights', pad: '', drive: true, value: (s) => onOff(s.lights) },
+        { keys: ['Space'], codes: ['Space'], label: 'Horn', pad: 'L3' },
+        { keys: ['C'], codes: ['KeyC'], label: 'Seat belt', pad: '', value: (s) => onOff(s.belt) },
+        { keys: ['F'], codes: ['KeyF'], label: 'Work lights', pad: '', value: (s) => onOff(s.lights) },
       ],
     },
     {
@@ -116,7 +119,7 @@ const COLUMNS: Section[][] = [
         { keys: ['Y'], codes: ['KeyY'], label: 'See through machine', pad: 'A', value: (s) => onOff(s.seeThrough) },
         { keys: ['⇧Y'], codes: [''], label: '360° camera', pad: '' },
         { keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) },
-        { keys: ['X', '⇧X'], codes: ['KeyX', ''], label: 'Set / clear grade', pad: '', drive: true, value: (s) => s.grade },
+        { keys: ['X', '⇧X'], codes: ['KeyX', ''], label: 'Set / clear grade', pad: '', value: (s) => s.grade },
       ],
       truck: [
         { keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) },
@@ -127,16 +130,16 @@ const COLUMNS: Section[][] = [
       title: 'TRAINING',
       color: '#c9a0ff',
       rows: [
-        { keys: ['T'], codes: ['KeyT'], label: 'Next drill', pad: 'B', drive: true, value: (s) => s.drill || 'Free' },
-        { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '', drive: true },
+        { keys: ['T'], codes: ['KeyT'], label: 'Next drill', pad: 'B', value: (s) => s.drill || 'Free' },
+        { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '' },
         { keys: ['G'], codes: ['KeyG'], label: 'Assessed run', pad: '', value: (s) => (s.assessing ? 'On' : '') },
         { keys: ['⇧G'], codes: [''], label: 'Replay last run', pad: '', value: (s) => (s.replaying ? 'Playing' : '') },
         { keys: ['P'], codes: ['KeyP'], label: 'Instructor console', pad: '' },
         { keys: ['⇧P'], codes: [''], label: 'Import a site survey', pad: '' },
       ],
       truck: [
-        { keys: ['T'], codes: ['KeyT'], label: 'Haul drill', pad: 'B', drive: true, value: (s) => s.drill || 'Free' },
-        { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '', drive: true },
+        { keys: ['T'], codes: ['KeyT'], label: 'Haul drill', pad: 'B', value: (s) => s.drill || 'Free' },
+        { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '' },
         { keys: ['G'], codes: ['KeyG'], label: 'Assessed run', pad: '', value: (s) => (s.assessing ? 'On' : '') },
         { keys: ['⇧G'], codes: [''], label: 'Replay last run', pad: '', value: (s) => (s.replaying ? 'Playing' : '') },
         { keys: ['P'], codes: ['KeyP'], label: 'Instructor console', pad: '' },

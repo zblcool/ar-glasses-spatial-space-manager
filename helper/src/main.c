@@ -12,31 +12,37 @@
  *                   Uses xr_device_provider_set_display_mode, which the SDK
  *                   documents for Carina; switch_dimension is documented as
  *                   Gen1/Gen2-only. The original mode is restored on exit.
+ *   quit            stop cleanly (restore the display mode, shut the SDK down).
+ *                   On Windows this is how the app stops it: there is no SIGTERM
+ *                   (Node's kill() terminates outright), and closing stdin also stops it.
  *
  * Coordinates are the SDK's OpenGL frame (x right, y up, z backward), which is
  * also three.js's frame, so the quaternion can be applied to a camera as-is.
- * `t` is CLOCK_REALTIME in milliseconds at the moment the pose was read from
+ * `t` is wall-clock time in milliseconds at the moment the pose was read from
  * the SDK, so the renderer can compare it to performance.timeOrigin+now().
+ *
+ * Builds on macOS (Makefile) and Windows (CMakeLists.txt); compat.h has the OS parts.
  *
  * Everything that is not a JSON line goes to stderr. The SDK's own logging may
  * write to stdio, so fd 1 is redirected to stderr at startup and JSON lines are
  * written to a private duplicate of the original stdout.
  */
 
+/* glibc hides clock_gettime, nanosleep and sigaction under a strict -std=c11 (macOS and Windows don't). */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <errno.h>
-#include <fcntl.h>
 #include <math.h>
-#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
-#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
-#include <unistd.h>
 
+#include "compat.h"
 #include "usb_enum.h"
 #include "viture_device_carina.h"
 #include "viture_glasses_provider.h"
@@ -59,15 +65,15 @@ static struct {
 static volatile sig_atomic_t g_stop = 0;
 static int g_json_fd = -1;
 
-static pthread_mutex_t g_imu_mtx = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  g_imu_cond = PTHREAD_COND_INITIALIZER;
-static uint64_t        g_imu_seq = 0;
+static vow_mutex_t g_imu_mtx = VOW_MUTEX_INIT;
+static vow_cond_t  g_imu_cond = VOW_COND_INIT;
+static uint64_t    g_imu_seq = 0;
 
-static atomic_int g_device_present = 1;
-static atomic_int g_monitor_run = 0;
+static vow_atomic_int g_device_present = 1;
+static vow_atomic_int g_monitor_run = 0;
 
 /* Pending stdin command, applied on the pose thread: -1 none, 0 = 2D, 1 = 3D. */
-static atomic_int g_cmd_3d = -1;
+static vow_atomic_int g_cmd_3d = -1;
 
 /* ---- utilities ----------------------------------------------------------- */
 
@@ -81,30 +87,11 @@ static void logf_err(const char *fmt, ...)
     va_end(ap);
 }
 
-static double now_epoch_ms(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
-}
+static double now_epoch_ms(void) { return vow_epoch_ms(); }
+static double now_mono_s(void) { return vow_mono_s(); }
+static void sleep_s(double s) { vow_sleep_s(s); }
 
-static double now_mono_s(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
-}
-
-static void sleep_s(double s)
-{
-    if (s <= 0) return;
-    struct timespec ts;
-    ts.tv_sec = (time_t)s;
-    ts.tv_nsec = (long)((s - (double)ts.tv_sec) * 1e9);
-    while (nanosleep(&ts, &ts) == -1 && errno == EINTR && !g_stop) {}
-}
-
-/* Sleep in small slices so SIGTERM is honoured promptly. */
+/* Sleep in small slices so a stop (SIGTERM, "quit") is honoured promptly. */
 static void sleep_interruptible(double s)
 {
     double end = now_mono_s() + s;
@@ -120,7 +107,7 @@ static void emit_line(const char *buf, size_t len)
 {
     size_t off = 0;
     while (off < len) {
-        ssize_t n = write(g_json_fd, buf + off, len - off);
+        long n = vow_write(g_json_fd, buf + off, len - off);
         if (n < 0) {
             if (errno == EINTR) continue;
             /* EPIPE: the parent closed our stdout. Shut down cleanly. */
@@ -178,27 +165,23 @@ static void on_imu(float *imu, double timestamp)
 {
     (void)imu;
     (void)timestamp;
-    pthread_mutex_lock(&g_imu_mtx);
+    vow_mutex_lock(&g_imu_mtx);
     g_imu_seq++;
-    pthread_cond_signal(&g_imu_cond);
-    pthread_mutex_unlock(&g_imu_mtx);
+    vow_cond_signal(&g_imu_cond);
+    vow_mutex_unlock(&g_imu_mtx);
 }
 
 /* Wait until a new IMU sample arrives or `timeout_s` elapses. */
 static void wait_for_imu(uint64_t *last_seq, double timeout_s)
 {
-    struct timespec deadline;
-    clock_gettime(CLOCK_REALTIME, &deadline);
-    long ns = deadline.tv_nsec + (long)(timeout_s * 1e9);
-    deadline.tv_sec += ns / 1000000000L;
-    deadline.tv_nsec = ns % 1000000000L;
-
-    pthread_mutex_lock(&g_imu_mtx);
+    double end = now_mono_s() + timeout_s;
+    vow_mutex_lock(&g_imu_mtx);
     while (g_imu_seq == *last_seq && !g_stop) {
-        if (pthread_cond_timedwait(&g_imu_cond, &g_imu_mtx, &deadline) == ETIMEDOUT) break;
+        double left = end - now_mono_s();
+        if (left <= 0 || vow_cond_wait_s(&g_imu_cond, &g_imu_mtx, left)) break;
     }
     *last_seq = g_imu_seq;
-    pthread_mutex_unlock(&g_imu_mtx);
+    vow_mutex_unlock(&g_imu_mtx);
 }
 
 /* ---- device presence monitor (separate thread so IOKit enumeration never
@@ -207,8 +190,8 @@ static void wait_for_imu(uint64_t *last_seq, double timeout_s)
 static void *monitor_fn(void *arg)
 {
     int pid = *(int *)arg;
-    while (atomic_load(&g_monitor_run) && !g_stop) {
-        atomic_store(&g_device_present, is_device_present(pid));
+    while (vow_atomic_load(&g_monitor_run) && !g_stop) {
+        vow_atomic_store(&g_device_present, is_device_present(pid));
         sleep_interruptible(1.0);
     }
     return NULL;
@@ -222,8 +205,12 @@ static void *stdin_fn(void *arg)
     char line[128];
     int v;
     while (fgets(line, sizeof line, stdin)) {
-        if (sscanf(line, "display3d %d", &v) == 1) atomic_store(&g_cmd_3d, v ? 1 : 0);
+        if (sscanf(line, "display3d %d", &v) == 1) vow_atomic_store(&g_cmd_3d, v ? 1 : 0);
+        else if (!strncmp(line, "quit", 4)) g_stop = 1;
     }
+#ifdef _WIN32
+    g_stop = 1; /* EOF: the app is gone (no SIGTERM or SIGPIPE on Windows to tell us) */
+#endif
     return NULL; /* EOF: parent closed stdin; SIGTERM handles shutdown */
 }
 
@@ -325,11 +312,11 @@ static enum session_result run_session(int pid)
     emit_display_mode(original_mode, original_mode);
     logf_err("tracking %s (pid 0x%04X) in %dDoF, max %.0f Hz", name, pid, g_cfg.dof, g_cfg.max_hz);
 
-    atomic_store(&g_device_present, 1);
-    atomic_store(&g_monitor_run, 1);
-    pthread_t monitor;
+    vow_atomic_store(&g_device_present, 1);
+    vow_atomic_store(&g_monitor_run, 1);
+    vow_thread_t monitor;
     int monitor_pid = pid;
-    int have_monitor = pthread_create(&monitor, NULL, monitor_fn, &monitor_pid) == 0;
+    int have_monitor = vow_thread_start(&monitor, monitor_fn, &monitor_pid) == 0;
 
     enum session_result result = SESSION_STOPPED;
     const double min_interval = g_cfg.max_hz > 0 ? 1.0 / g_cfg.max_hz : 0.0;
@@ -346,7 +333,7 @@ static enum session_result run_session(int pid)
         wait_for_imu(&imu_seq, 0.004);
         if (g_stop) break;
 
-        int want3d = atomic_exchange(&g_cmd_3d, -1);
+        int want3d = vow_atomic_exchange(&g_cmd_3d, -1);
         if (want3d >= 0 && current_mode >= 0) {
             int target = counterpart_mode(current_mode, want3d);
             int r = target == current_mode ? VITURE_GLASSES_SUCCESS : xr_device_provider_set_display_mode(h, target);
@@ -360,7 +347,7 @@ static enum session_result run_session(int pid)
         double wait_left = last_emit + min_interval - now_mono_s();
         if (wait_left > 0) sleep_s(wait_left);
 
-        if (!atomic_load(&g_device_present)) {
+        if (!vow_atomic_load(&g_device_present)) {
             logf_err("device 0x%04X disappeared from USB", pid);
             result = SESSION_LOST;
             break;
@@ -414,10 +401,10 @@ static enum session_result run_session(int pid)
         stats_emitted++;
 
         if (now - stats_start >= 5.0) {
-            pthread_mutex_lock(&g_imu_mtx);
+            vow_mutex_lock(&g_imu_mtx);
             stats_imu = (unsigned)(g_imu_seq - imu_seq_stats);
             imu_seq_stats = g_imu_seq;
-            pthread_mutex_unlock(&g_imu_mtx);
+            vow_mutex_unlock(&g_imu_mtx);
             logf_err("rate: %.1f poses/s emitted, %.1f IMU callbacks/s",
                      stats_emitted / (now - stats_start), stats_imu / (now - stats_start));
             stats_emitted = 0;
@@ -426,13 +413,13 @@ static enum session_result run_session(int pid)
     }
 
     /* Leave the glasses in the mode we found them in. */
-    if (original_mode >= 0 && current_mode != original_mode && atomic_load(&g_device_present)) {
+    if (original_mode >= 0 && current_mode != original_mode && vow_atomic_load(&g_device_present)) {
         int r = xr_device_provider_set_display_mode(h, original_mode);
         logf_err("restoring display mode 0x%02X: %s", original_mode, result_str(r));
     }
 
-    atomic_store(&g_monitor_run, 0);
-    if (have_monitor) pthread_join(monitor, NULL);
+    vow_atomic_store(&g_monitor_run, 0);
+    if (have_monitor) vow_thread_join(monitor);
 
     /* Lifecycle teardown order from viture_glasses_provider.h. */
     rc = xr_device_provider_stop(h);
@@ -472,13 +459,17 @@ int main(int argc, char **argv)
 
     /* Keep a private handle on the real stdout for JSON, then point fd 1 at
      * stderr so any stray printf (ours or the SDK's) cannot corrupt the stream. */
-    g_json_fd = dup(STDOUT_FILENO);
-    if (g_json_fd < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) {
+    g_json_fd = vow_dup(VOW_STDOUT_FD);
+    if (g_json_fd < 0 || vow_dup2(VOW_STDERR_FD, VOW_STDOUT_FD) < 0) {
         perror("dup");
         return 1;
     }
-    fcntl(g_json_fd, F_SETFD, FD_CLOEXEC);
+    vow_private_fd(g_json_fd);
 
+#ifdef _WIN32
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+#else
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_signal;
@@ -486,11 +477,11 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGHUP, &sa, NULL);
-
-    pthread_t stdin_thread;
-    pthread_create(&stdin_thread, NULL, stdin_fn, NULL);
-    pthread_detach(stdin_thread);
     signal(SIGPIPE, SIG_IGN);
+#endif
+
+    vow_thread_t stdin_thread;
+    if (vow_thread_start(&stdin_thread, stdin_fn, NULL) == 0) vow_thread_detach(stdin_thread);
 
     xr_device_provider_set_log_level(g_cfg.log_level);
     xr_device_provider_set_log_hook(sdk_log_hook);
@@ -552,6 +543,6 @@ int main(int argc, char **argv)
     }
 
     logf_err("exiting");
-    close(g_json_fd);
+    vow_close(g_json_fd);
     return 0;
 }

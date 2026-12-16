@@ -52,7 +52,11 @@ export class HelperProcess {
     this.start();
   }
 
-  /** SIGTERM the helper so it can stop/shutdown the SDK; SIGKILL after a grace period. */
+  /**
+   * Ask the helper to stop/shutdown the SDK (restoring the glasses' 2D mode); kill it
+   * after a grace period. POSIX: SIGTERM. Windows has no signals a child can catch
+   * (kill() is TerminateProcess), so the helper is told to quit on stdin instead.
+   */
   stop(graceMs = 2000): Promise<void> {
     this.stopping = true;
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -68,7 +72,12 @@ export class HelperProcess {
         clearTimeout(kill);
         resolve();
       });
-      child.kill('SIGTERM');
+      if (process.platform === 'win32') {
+        child.stdin.write('quit\n');
+        child.stdin.end();
+      } else {
+        child.kill('SIGTERM');
+      }
     });
   }
 
@@ -82,7 +91,8 @@ export class HelperProcess {
     this.startedAt = Date.now();
     this.lastStderr = '';
 
-    const child = spawn(this.opts.binary, this.opts.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    // windowsHide: the helper is a console program; without it Windows opens a console window for it.
+    const child = spawn(this.opts.binary, this.opts.args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     this.child = child;
 
     let buf = '';

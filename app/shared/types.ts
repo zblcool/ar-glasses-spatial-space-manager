@@ -135,6 +135,8 @@ export interface DisplaysState {
 
 /** Permission / onboarding state for the setup screen. */
 export interface SetupState {
+  /** process.platform of the main process ('darwin', 'win32', ...). */
+  platform: string;
   screen: DisplaysState['permission'];
   accessibility: boolean;
   /** The VITURE display is connected. */

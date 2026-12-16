@@ -26,21 +26,26 @@ export const LOADER = {
   track: 1.15,
   tyreR: 0.92,
   tyreW: 0.62,
-  /** Lift arm pivot (front unit frame) and length to the bucket pin. */
-  pivotY: 2.25,
+  /**
+   * Lift arm pivot (front unit frame) and length to the bucket pin: a high-lift arm, so at full
+   * lift the bucket's teeth stay over the truck's side (about 3.6 m) as it tips.
+   */
+  pivotY: 2.4,
   pivotZ: 0.95,
-  arm: 3.3,
+  arm: 3.5,
   bucketW: 3.3,
 };
 
 /** Arm angles (rad, + up) and bucket angles (to the ground, + rolled back). */
-const ARM_LOW = -0.54;
+const ARM_LOW = -0.56;
 const ARM_CARRY = -0.38;
-const ARM_DUMP = 0.66;
-const ARM_SKIM = 0.42;
+const ARM_DUMP = 0.88;
+const ARM_SKIM = 0.6;
 const BUCKET_DIG = -0.05;
 const BUCKET_CARRY = 0.72;
-const BUCKET_DUMP = -0.85;
+const BUCKET_DUMP = -0.68;
+/** Tipped no further forward than this as it backs away from the truck (teeth up, clear of the side). */
+const BUCKET_CLEAR = -0.1;
 const ARM_RATE = 0.42;
 const BUCKET_RATE = 1.2;
 const V_FWD = 3.4;
@@ -394,10 +399,11 @@ export class Loader {
       }
       case 'approach':
         // Up as it drives in: the bucket over the side as it arrives.
-        armT = ARM_CARRY + (ARM_DUMP - ARM_CARRY) * smooth(0.1, 0.8, progress);
+        // (The arm lifts at its own pace: the last stretch, over the side, waits for it to be nearly up.)
+        armT = ARM_CARRY + (ARM_DUMP - ARM_CARRY) * smooth(0, 0.45, progress);
         tiltT = BUCKET_CARRY - 0.25 * smooth(0.6, 1, progress);
         work = 0.8;
-        if (this.drive(dt, V_FWD * 0.75) && this.arm > ARM_DUMP - 0.05) this.go('dump', null);
+        if (this.drive(dt, progress > 0.6 && this.arm < ARM_DUMP - 0.08 ? 0.35 : V_FWD * 0.75) && this.arm > ARM_DUMP - 0.05) this.go('dump', null);
         break;
       case 'dump': {
         armT = ARM_DUMP;
@@ -419,9 +425,12 @@ export class Loader {
         break;
       }
       case 'retreat':
-        armT = this.s > 2 ? ARM_LOW + 0.1 : ARM_DUMP;
-        tiltT = this.s > 1.5 ? 0 : BUCKET_DUMP;
+        // Like an operator: curl the bucket back first (teeth up out of the body), then back
+        // away with the arm still up, and only lower it once clear of the truck's side.
+        armT = this.s > 2.5 ? ARM_LOW + 0.1 : ARM_DUMP;
+        tiltT = this.s > 1.5 ? 0 : 0.1;
         work = 0.4;
+        if (this.s < 0.05 && this.tilt < BUCKET_CLEAR) break;
         if (this.drive(dt, V_REV)) {
           this.passDone = true;
           this.go('ready', null);
@@ -449,7 +458,8 @@ export class Loader {
         break;
       }
       case 'skimOut':
-        armT = ARM_CARRY;
+        // Out with the arm still up; down to carry once clear of the side.
+        armT = this.s > 2.5 ? ARM_CARRY : ARM_SKIM + 0.08;
         tiltT = BUCKET_CARRY;
         work = 0.5;
         if (this.drive(dt, V_REV)) {
@@ -628,7 +638,7 @@ function frontUnit(b: Builder, k: Kit): void {
   const R = LOADER.tyreR;
   // Frame: side plates from the front to the hinge; the arm towers.
   for (const s of [-1, 1]) {
-    b.add(k.yellow, prismX([[-0.75, 0.7], [-0.75, 1.3], [0.5, 1.5], [0.7, 2.45], [1.2, 2.45], [1.25, 1.4], [1.85, 1.3], [1.85, 0.8], [0.3, 0.65]], s * 0.78 - 0.07, s * 0.78 + 0.07, 0.02));
+    b.add(k.yellow, prismX([[-0.75, 0.7], [-0.75, 1.3], [0.5, 1.5], [0.7, 2.6], [1.2, 2.6], [1.25, 1.4], [1.85, 1.3], [1.85, 0.8], [0.3, 0.65]], s * 0.78 - 0.07, s * 0.78 + 0.07, 0.02));
     b.add(k.yellow, prismX([[-0.75, 0.75], [-0.75, 1.25], [1.85, 1.25], [1.85, 0.8]], s * 0.45 - 0.09, s * 0.45 + 0.09, 0.02));
     b.cyl(k.darkSteel, 0.16, 0.16, 0.24, [s * 0.78, LOADER.pivotY, LOADER.pivotZ], [0, 0, Math.PI / 2], 14);
   }

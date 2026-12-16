@@ -48,7 +48,7 @@ const ZONE_R = 25;
 const SPOT_TOL = { along: 2.5, across: 1.5, yaw: (12 * Math.PI) / 180 };
 const DUMP_TOL = { along: 3, across: 2, yaw: (15 * Math.PI) / 180 };
 /** Loader to the truck: from the body's centreline to the loader's hinge, and back to where it waits. */
-const LOADER_OUT = 5.14;
+const LOADER_OUT = 4.94;
 const LOADER_BACK = 7;
 
 type Phase = 'toLoader' | 'loading' | 'loaded' | 'toDump' | 'dumping' | 'done';

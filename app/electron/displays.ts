@@ -17,6 +17,8 @@ const MAX_CAPTURE_WIDTH = 2560;
 
 export interface DisplaysOptions {
   binary: string | null;
+  /** Why there are no virtual displays on this platform (shown instead of "not built"). */
+  unavailable?: string;
   args: string[];
   /** CGDirectDisplayID of the display the app window is on (excluded from mirroring). */
   hostDisplay: () => number | null;
@@ -59,7 +61,7 @@ export class Displays {
     this.startCursorPoll();
     if (!this.opts.binary) {
       this.vdStatus = 'unavailable';
-      this.vdDetail = 'viture-display-helper not built (make -C helper)';
+      this.vdDetail = this.opts.unavailable ?? 'viture-display-helper not built (npm run helper)';
       this.refresh();
       return;
     }
@@ -304,6 +306,7 @@ export class Displays {
 }
 
 function screenPermission(): DisplaysState['permission'] {
+  if (process.platform !== 'darwin') return 'granted'; // only macOS gates screen capture
   try {
     return systemPreferences.getMediaAccessStatus('screen') as DisplaysState['permission'];
   } catch {

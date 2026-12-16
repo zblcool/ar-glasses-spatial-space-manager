@@ -38,7 +38,7 @@ import { MineSound } from './sound';
 import { silentParams, type Send } from './synth';
 import { Terrain, VIEW_SCALE } from './terrain';
 import { gravelTexture, rockTexture, setAnisotropy } from './textures';
-import { Traffic, type MachineSound } from './traffic';
+import { Traffic, type Dozer as RoadBox, type MachineSound } from './traffic';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
 import { SOILS } from './soil';
@@ -60,8 +60,8 @@ const SHADOW_MAP = 4096;
 const BEYOND_RIM = 40;
 /** Side slope a dozer goes over at (held for 1.5 s): well past any it should work on (about 15-20 degrees). */
 const TIP_ROLL = (33 * Math.PI) / 180;
-/** The articulated truck, parked to begin with on the bench behind the dozer, facing along it. */
-const TRUCK_PARK = { x: -2, z: 12.5, yaw: -Math.PI / 2 };
+/** The articulated truck, parked to begin with on the bench beside the dozer (on its right, off the haul road), facing the same way. */
+const TRUCK_PARK = { x: 9, z: -3, yaw: 0 };
 /** The truck goes over at this side slope; tipping with its body up (the load high), much sooner. */
 const TRUCK_TIP = (26 * Math.PI) / 180;
 const TRUCK_TIP_BODY = (14 * Math.PI) / 180;
@@ -168,12 +168,13 @@ export class MineScene {
   machine: 'dozer' | 'truck' = 'dozer';
   /** The machine driven, this frame (the truck: midway along it): for the ground, people, the chase view. */
   private readonly act = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, pitch: 0, roll: 0 };
-  private readonly machineBoxes_: Array<{ x: number; y: number; z: number; yaw: number; hx: number; hz: number }> = [];
+  private readonly machineBoxes_: RoadBox[] = [];
   private readonly boxTmp: Obstacle[] = [];
   /** The task card rides in whichever cab: the truck's is shifted to its eye. */
   private readonly cardMatrix = new Matrix4();
   private readonly cardShift = new Matrix4().makeTranslation(ADT_EYE.x - EYE.x, ADT_EYE.y - EYE.y, ADT_EYE.z - EYE.z);
   private lastTip = 0;
+  private parkedHintAt = -10;
   /** When each machine was last left (its moving parts and screens settle, then stop being drawn). */
   private dozerLeft = -1;
   private truckLeft = 0;
@@ -319,6 +320,7 @@ export class MineScene {
     this.dust = new Dust();
     this.scene.add(this.dust.mesh);
     this.traffic = new Traffic(terrain, this.ground, kit, this.dust);
+    this.traffic.setStatic(this.props.obstacles);
     this.scene.add(this.traffic.group);
     this.haul = new HaulDrill(kit, this.ground, this.dust);
     this.haul.heap();
@@ -676,9 +678,17 @@ export class MineScene {
       case 'view':
         this.view.next();
         break;
+      case 'neutral': // (the dozer has no selector: N is its sound, as ⇧N)
       case 'sound':
         this.sound.muted = !this.sound.muted;
-        this.onToast(this.sound.muted ? 'Engine sound off' : 'Engine sound on');
+        this.onToast(this.sound.muted ? 'Engine sound off · N: on' : 'Engine sound on · N: off');
+        break;
+      case 'parked':
+        // A drive or blade key while parked: say how to drive (not every press).
+        if (this.t - this.parkedHintAt > 4) {
+          this.parkedHintAt = this.t;
+          this.onToast(`${this.machine === 'truck' ? 'Truck' : 'Dozer'} parked · Enter to drive (or a gamepad) · Tab: control center`);
+        }
         break;
       case 'seeThrough': {
         const sv = this.surround;
@@ -773,6 +783,17 @@ export class MineScene {
       case 'stop':
         k.dir = 0;
         this.onToast('Truck parked: N, park brake · Enter to drive');
+        return true;
+      case 'neutral': {
+        // N: straight to neutral (as while the loader fills it), at any speed.
+        const was = k.dir;
+        k.dir = 0;
+        this.onToast(was === 0 ? 'Selector already N (neutral) · ⇧N: sound' : 'Selector N (neutral) · E: forward · Q: reverse');
+        return true;
+      }
+      case 'sound':
+        this.sound.muted = !this.sound.muted;
+        this.onToast(this.sound.muted ? 'Sound off · ⇧N: on' : 'Sound on · ⇧N: off');
         return true;
       case 'gearUp':
       case 'gearDown': {
@@ -1115,15 +1136,17 @@ export class MineScene {
   }
 
   /** Both machines' footprints, for the haul trucks and the excavator to keep clear of. */
-  private machineBoxes(): Array<{ x: number; y: number; z: number; yaw: number; hx: number; hz: number }> {
+  private machineBoxes(): RoadBox[] {
     const out = this.machineBoxes_;
     out.length = 0;
-    const fp = this.vehicle.footprint(0);
-    out.push({ x: fp.x, y: this.vehicle.y, z: fp.z, yaw: this.vehicle.yaw, hx: fp.hx ?? 0, hz: fp.hz ?? 0 });
+    const v = this.vehicle;
+    const fp = v.footprint(0);
+    out.push({ x: fp.x, y: v.y, z: fp.z, yaw: v.yaw, hx: fp.hx ?? 0, hz: fp.hz ?? 0, moving: Math.abs(v.speed) > 0.3 || Math.abs(v.w) > 0.05 });
     const tmp = this.boxTmp;
     tmp.length = 0;
     this.truck.boxes(tmp);
-    for (const o of tmp) out.push({ x: o.x, y: o.y0 + 1, z: o.z, yaw: o.yaw ?? 0, hx: o.hx ?? 0, hz: o.hz ?? 0 });
+    const moving = this.truck.speed > 0.3;
+    for (const o of tmp) out.push({ x: o.x, y: o.y0 + 1, z: o.z, yaw: o.yaw ?? 0, hx: o.hx ?? 0, hz: o.hz ?? 0, moving });
     return out;
   }
 

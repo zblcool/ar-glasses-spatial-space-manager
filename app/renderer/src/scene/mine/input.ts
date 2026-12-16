@@ -23,7 +23,9 @@ export type DriveEvent =
   | 'grade'
   | 'instructor'
   | 'site'
-  | 'machine';
+  | 'machine'
+  | 'neutral'
+  | 'parked';
 
 /** Camera commands, each -1..1: zoom out (+) / in (-), up (+) / down (-), round right (+) / left (-). */
 export interface LookControls {
@@ -34,13 +36,17 @@ export interface LookControls {
 
 /**
  * Camera keys (and Y, the 360 view; G, the assessed run; ⇧G, its replay; O, the AR guidance;
- * P, the instructor's console; ⇧P, a site survey; M, the other machine): taken whenever the mine
- * is on screen, driving or not. (C, the seat belt, is a driving key: parked, C still opens the
- * control center.)
+ * P, the instructor's console; ⇧P, a site survey; M, the other machine).
  */
 const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL', 'KeyY', 'KeyG', 'KeyO', 'KeyP', 'KeyM']);
 
-/** Keys the dozer takes while driving (event.code, so any keyboard layout). */
+/**
+ * The machine's keys (event.code, so any keyboard layout). The mine takes these and LOOK_KEYS
+ * whenever it is on screen, driving or parked, so a key always does the same thing in the cab
+ * (Space is the horn, never the control center; F the work lights, never fullscreen; and so on).
+ * Parked, the drive and blade keys only say how to drive. Left to the workspace: Tab (the
+ * control center, in the mine), ⇧R (recenter), H, B, V, 3, 9, 0, Esc while parked.
+ */
 const DRIVE_KEYS = new Set([
   'KeyW',
   'KeyA',
@@ -78,8 +84,8 @@ function dz(v: number): number {
  * joysticks of a real dozer: left stick travel and steering, right stick
  * the blade (forward lowers it, sideways tilts it).
  *
- * Keys are caught before the workspace sees them, and only while the mine is
- * on screen and (except Enter) while driving.
+ * Keys are caught before the workspace sees them, while the mine is on screen,
+ * parked or driving (see DRIVE_KEYS).
  */
 export class DriveInput {
   /** The mine is on screen: keys may be taken. */
@@ -147,6 +153,8 @@ export class DriveInput {
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
     const c = e.code;
+    // ⇧R recenters the view (the workspace's R); plain R is the ripper.
+    if (c === 'KeyR' && e.shiftKey) return;
     if (LOOK_KEYS.has(c)) {
       if (c === 'KeyU') {
         if (!e.repeat) this.events.push('view');
@@ -165,25 +173,19 @@ export class DriveInput {
       e.stopImmediatePropagation();
       return;
     }
+    if (!DRIVE_KEYS.has(c)) return;
     if (!this.driving) {
-      if (c !== 'Enter' && c !== 'NumpadEnter') return;
-      this.start('keys');
+      // Esc parked: the workspace's (closes the control center).
+      if (c === 'Escape') return;
+      if (c === 'Enter' || c === 'NumpadEnter') this.start('keys');
+      else if (!e.repeat) this.events.push(this.action(c, e) ?? 'parked');
+      if (c === 'Space') this.keys.add(c); // the horn sounds while held
     } else {
-      if (!DRIVE_KEYS.has(c)) return;
       if (!e.repeat) {
         if (c === 'Enter' || c === 'NumpadEnter' || c === 'Escape') this.stop();
-        else if (c === 'KeyQ') this.events.push('gearDown');
-        else if (c === 'KeyE') this.events.push('gearUp');
-        else if (c === 'Backspace') this.events.push('reset');
-        else if (c === 'KeyN') this.events.push('sound');
-        else if (c === 'KeyT') this.events.push(e.shiftKey ? 'redrill' : 'drill');
-        else if (c === 'KeyR') this.events.push('ripper');
-        else if (c === 'KeyF') this.events.push('lights');
-        else if (c === 'Space') this.events.push('horn');
-        else if (c === 'KeyC') this.events.push('belt');
-        else if (c === 'KeyX') {
-          this.shiftHeld = e.shiftKey;
-          this.events.push('grade');
+        else {
+          const ev = this.action(c, e);
+          if (ev) this.events.push(ev);
         }
       }
       if (this.driving) this.keys.add(c);
@@ -191,6 +193,35 @@ export class DriveInput {
     e.preventDefault();
     e.stopImmediatePropagation();
   };
+
+  /** What a machine key does (the same parked or driving); null for the drive and blade keys. */
+  private action(c: string, e: KeyboardEvent): DriveEvent | null {
+    switch (c) {
+      case 'KeyQ':
+        return 'gearDown';
+      case 'KeyE':
+        return 'gearUp';
+      case 'Backspace':
+        return 'reset';
+      case 'KeyN':
+        // N: the truck's selector to neutral (the dozer has none: its sound); ⇧N: sound, either machine.
+        return e.shiftKey ? 'sound' : 'neutral';
+      case 'KeyT':
+        return e.shiftKey ? 'redrill' : 'drill';
+      case 'KeyR':
+        return 'ripper';
+      case 'KeyF':
+        return 'lights';
+      case 'Space':
+        return 'horn';
+      case 'KeyC':
+        return 'belt';
+      case 'KeyX':
+        this.shiftHeld = e.shiftKey;
+        return 'grade';
+    }
+    return null;
+  }
 
   private onUp = (e: KeyboardEvent): void => {
     if (e.code === 'KeyZ') this.lookKeys.delete('ZoomIn');

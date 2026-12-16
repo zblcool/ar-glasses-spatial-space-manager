@@ -7,6 +7,7 @@ import { DisplayCaptureSource } from '../screens/ScreenSource';
 import { anglesFromDirection, VirtualScreen } from '../screens/VirtualScreen';
 import type { ControlAction, ControlCenter } from '../ui/ControlCenter';
 import type { Cursor3D } from '../ui/Cursor3D';
+import { KEY_EXIT, KEY_RETURN } from '../platform';
 
 type Drag =
   | { kind: 'look'; x: number; y: number }
@@ -576,7 +577,7 @@ export class Interaction {
       if (hit?.kind === 'screen' && hit.screen === d.screen && hit.uv && id !== null) {
         this.hooks.enterDisplay(id, hit.uv.x, hit.uv.y);
         this.cursor.hide();
-        this.hooks.toast(`Mouse is on ${d.screen.source.label} — click again to use it · ⌃⌥⎋ returns`);
+        this.hooks.toast(`Mouse is on ${d.screen.source.label} — click again to use it · ${KEY_RETURN} returns`);
       }
     } else if (wasClick && (!d || d.kind === 'look')) {
       // Click on empty space: deselect and close the control center.
@@ -662,7 +663,9 @@ export class Interaction {
 
     switch (e.key) {
       case 'Tab':
-        this.screens.cycle(e.shiftKey ? -1 : 1);
+        // In the Dozer Cab (screens put away) Tab is the control center: Space and C are the machine's there.
+        if (this.screens.isSuspended) this.hooks.toggleControlCenter();
+        else this.screens.cycle(e.shiftKey ? -1 : 1);
         break;
       case 'g':
       case 'G': {
@@ -799,9 +802,9 @@ export class Interaction {
 }
 
 export const HELP: Array<[string, string]> = [
-  ['C / ␣', 'control center (anchor modes, 3D, 6DoF…)'],
+  ['C / ␣', 'control center (anchor modes, 3D, 6DoF…) · in the Dozer Cab: Tab'],
   ['click', 'a screen: put the mouse on that display'],
-  ['⌃⌥⎋', 'bring the mouse back (works anywhere)'],
+  [KEY_RETURN, 'bring the mouse back (works anywhere)'],
   ['drag', 'pill / screen: move · empty: look (no glasses)'],
   ['corner', 'drag the arc to resize'],
   ['tap', 'Hands on: the dot is your index fingertip · tap (dip the finger, like a key) = click · keep it down = drag · a quick jab forward or a pinch also clicks'],
@@ -811,11 +814,13 @@ export const HELP: Array<[string, string]> = [
   ['B', 'Dozer Cab: sit in a dozer at an open-pit mine (the screens are put away) · B again: panorama'],
   ['H  ⇧H', 'Dozer Cab: show / fold the key guide · the floating 360° view'],
   ['Enter', 'Dozer Cab: drive · W/S go · A/D steer · ↑↓ blade · ←→ tilt · Q/E gear · ⌫ back to start · N sound · Esc park (or a gamepad)'],
+  ['Tab  ⇧R', 'Dozer Cab: control center · recenter (the cab keeps Space, C, F, T, R, X for the machine, parked or driving)'],
   ['U', 'Dozer Cab: next view (cab · chase · sand table) · Z/⇧Z zoom · I/K seat or height · J/L round'],
   ['Y  ⇧Y', 'Dozer Cab: see through the machine (360° cameras) · next camera on the 360° display'],
-  ['T  ⇧T', 'Dozer Cab, driving: next training drill (stockpile · pad · trench · ground types) · start it over'],
-  ['R ␣ F C', 'Dozer Cab, driving: ripper down / up · horn (people walk clear) · work lights · seat belt'],
-  ['O  X ⇧X', 'Dozer Cab: AR guidance on / off (lightbars, crest markers, people) · driving: set / clear a reference grade'],
+  ['T  ⇧T', 'Dozer Cab: next training drill (stockpile · pad · trench · ground types) · start it over · in the truck: the haul drill'],
+  ['R ␣ F C', 'Dozer Cab: ripper down / up · horn (people walk clear) · work lights · seat belt'],
+  ['N  ⇧N', 'Dozer Cab, truck: selector to N (neutral) · sound on / off (the dozer: N is its sound)'],
+  ['O  X ⇧X', 'Dozer Cab: AR guidance on / off (lightbars, crest markers, people) · set / clear a reference grade'],
   ['G  ⇧G', 'Dozer Cab: start / end an assessed run (pre-start checks, scoring, record saved) · replay the last run'],
   ['P  ⇧P', 'Dozer Cab: instructor console (a window on the laptop) · import a site survey (GeoTIFF, point cloud, LandXML)'],
   ['O  ⇧O', '3D model: open a file · the demo model'],
@@ -835,7 +840,7 @@ export const HELP: Array<[string, string]> = [
   ['D', 'debug overlay'],
   ['F', 'fullscreen   M  next display'],
   ['P', 'setup / permissions (in the Dozer Cab: the instructor console)'],
-  ['⌃⌥Q', 'leave the glasses view (works anywhere)'],
+  [KEY_EXIT, 'leave the glasses view (works anywhere)'],
   ['⇧⌫', 'reset layout'],
   ['Esc', 'close / deselect   H  this help'],
 ];

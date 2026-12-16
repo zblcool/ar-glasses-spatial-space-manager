@@ -2,6 +2,8 @@ node_modules/
 app/dist/
 app/dist-electron/
 helper/build/
+helper/build-cmake/
+helper/build-mingw/
 .DS_Store
 app/release/
 app/assets/public/mediapipe/

@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "dev:mock": "MOCK_HEAD=1 node scripts/dev.mjs",
+    "dev:mock": "node scripts/dev.mjs --mock",
     "build": "node scripts/build.mjs",
     "start": "electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
