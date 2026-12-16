@@ -38,6 +38,9 @@ export interface SynthParams {
   /** Blade in the soil, 0..1. Backup alarm on (0/1). */
   scrape: number;
   backup: number;
+  /** The horn held (0/1); the cab's warning beeper: 0 off, 1 slow (caution), 2 fast (danger). */
+  horn: number;
+  beep: number;
   engine: Send;
   trackL: Send;
   trackR: Send;
@@ -66,6 +69,8 @@ export function silentParams(): SynthParams {
     beltR: 0,
     scrape: 0,
     backup: 0,
+    horn: 0,
+    beep: 0,
     engine: s(),
     trackL: s(),
     trackR: s(),
@@ -339,7 +344,7 @@ export class DozerSynth {
   private readonly scrape: Scrape;
   private readonly buses: Record<'engine' | 'trackL' | 'trackR' | 'blade' | 'rear' | 'truck' | 'exc', Bus>;
   /** Oscillator phases (turns) and slow states. */
-  private ph = new Float64Array(12);
+  private ph = new Float64Array(16);
   private boost = 0;
   private gust = 0;
   private windL = 0;
@@ -352,6 +357,7 @@ export class DozerSynth {
   private hiss = 0;
   private hiss2 = 0;
   private alarmT = 0;
+  private beepT = 0;
   private readonly impact: Reso[];
   private impactHit = 0;
   private impactNoise = 0;
@@ -399,6 +405,9 @@ export class DozerSynth {
     }
     s.crank = p.crank;
     s.backup = p.backup;
+    s.beep = p.beep;
+    // The horn sounds at once and stops at once (with a few ms of ramp, no click).
+    s.horn += (p.horn - s.horn) * (1 - Math.exp(-n / (0.008 * sr)));
     s.truck.rpm += (p.truck.rpm - s.truck.rpm) * kf;
     s.truck.load += (p.truck.load - s.truck.load) * k;
     s.truck.speed += (p.truck.speed - s.truck.speed) * k;
@@ -439,6 +448,8 @@ export class DozerSynth {
     const hissA = lpA(2600, sr);
     const master = s.master;
     const alarmOn = s.backup > 0.5;
+    const horn = s.horn;
+    const beep = s.beep;
     const r = this.rnd;
     for (let i = 0; i < n; i++) {
       // ---- the dozer's engine bay: engine, turbo, pump, drive, starter
@@ -461,6 +472,14 @@ export class DozerSynth {
         ph[4] += (150 + 20 * sin1(ph[5])) * dt;
         ph[5] += ((rpm / 60) * 3) * dt;
         e += (sin1(ph[4]) * 0.5 + sin1(ph[4] * 2) * 0.3 + nz * 0.15) * 0.05 * (0.75 + 0.25 * sin1(ph[5]));
+      }
+      if (horn > 0.001) {
+        // Air horn: two reedy tones a third apart, rich in harmonics, with a little flutter.
+        ph[9] += 415 * (1 + 0.004 * sin1(ph[11])) * dt;
+        ph[10] += 523 * dt;
+        ph[11] += 6.5 * dt;
+        const saw = (x: number) => 2 * (x - Math.floor(x + 0.5));
+        e += (saw(ph[9]) * 0.55 + saw(ph[10]) * 0.45 + nz * 0.05) * 0.16 * horn;
       }
       e = b.engine.filter(e);
 
@@ -516,8 +535,17 @@ export class DozerSynth {
       this.fanR += fanA * (nL - this.fanR);
       const fg = s.fan * 0.5;
 
-      let l = e * b.engine.gl + tl * b.trackL.gl + trR * b.trackR.gl + bl * b.blade.gl + al * b.rear.gl + t * b.truck.gl + x * b.exc.gl + im * b.engine.gl + this.windL2 * wg + this.fanL * fg;
-      let rr = e * b.engine.gr + tl * b.trackL.gr + trR * b.trackR.gr + bl * b.blade.gr + al * b.rear.gr + t * b.truck.gr + x * b.exc.gr + im * b.engine.gr + this.windR2 * wg + this.fanR * fg;
+      // ---- the cab's warning beeper, right in front of the operator
+      let bp = 0;
+      if (beep > 0) {
+        this.beepT = (this.beepT + dt * (beep > 1.5 ? 4 : 1.6)) % 1;
+        const on = this.beepT < 0.45 ? Math.min(1, this.beepT / 0.005, (0.45 - this.beepT) / 0.005) : 0;
+        ph[12] += 2400 * dt;
+        bp = sin1(ph[12]) * on * 0.035;
+      } else this.beepT = 0;
+
+      let l = bp + e * b.engine.gl + tl * b.trackL.gl + trR * b.trackR.gl + bl * b.blade.gl + al * b.rear.gl + t * b.truck.gl + x * b.exc.gl + im * b.engine.gl + this.windL2 * wg + this.fanL * fg;
+      let rr = bp + e * b.engine.gr + tl * b.trackL.gr + trR * b.trackR.gr + bl * b.blade.gr + al * b.rear.gr + t * b.truck.gr + x * b.exc.gr + im * b.engine.gr + this.windR2 * wg + this.fanR * fg;
       // Block any offset (below ~15 Hz), then a gentle limiter: nothing ever spikes.
       this.dcL = l - this.dcxL + 0.998 * this.dcL;
       this.dcxL = l;

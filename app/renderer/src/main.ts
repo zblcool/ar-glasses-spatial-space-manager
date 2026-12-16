@@ -1,7 +1,7 @@
 import { Euler, MathUtils, PMREMGenerator, Quaternion, PerspectiveCamera, Scene, SRGBColorSpace, StereoCamera, Texture, Vector2, Vector3, WebGLRenderer } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { DisplaysState, HelperStatus, Prefs } from '../../shared/types';
-import type { MineScene } from './scene/mine/MineScene';
+import type { InstructorCommand, MineScene } from './scene/mine/MineScene';
 import { HandTracker, type HandCamera, type HandState } from './interaction/HandTracker';
 import { Interaction } from './interaction/Interaction';
 import { HeadTracker } from './pose/HeadTracker';
@@ -115,6 +115,7 @@ async function boot() {
         mine = new Mine(renderer);
         mine.setBrightness(dim);
         mine.onToast = (msg) => overlay.toast(msg);
+        wireMine(mine);
         if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · B: panorama');
       })
       .catch((err) => {
@@ -126,6 +127,31 @@ async function boot() {
         pushControlState();
       })
       .finally(() => (mineLoading = false));
+  }
+
+  /** The Dozer Cab's runs, the instructor's console and site surveys: through the app's IPC. */
+  function wireMine(m: MineScene) {
+    m.onRecord = (r, csv) =>
+      void vow
+        .saveRun(r, csv)
+        .then((where) => where && overlay.toast(`Run saved: ${where}`))
+        .catch((err) => overlay.toast(`Run not saved: ${err}`));
+    m.onInstructor = () => {
+      vow.openInstructor();
+      overlay.toast("Instructor's console opened on the laptop: it watches the run and can send in people, faults and weather");
+    };
+    m.onSiteRequest = () =>
+      void vow
+        .openSite()
+        .then((f) => f && m.loadSite(f.name, f.data))
+        .catch((err) => overlay.toast(`Site not imported: ${err}`));
+    m.onConsole = (msg) => vow.sendInstructorState(msg);
+    vow.onInstructorCommand((cmd) => {
+      if (!cmd || typeof cmd !== 'object' || typeof (cmd as { type?: unknown }).type !== 'string') return;
+      const c = cmd as InstructorCommand;
+      if (c.type === 'site') void m.loadSite(c.name, c.data).catch((err) => overlay.toast(`Site not imported: ${err}`));
+      else m.command(c);
+    });
   }
 
   const screens = new ScreenManager();
@@ -620,7 +646,11 @@ async function boot() {
     keyGuide.update(withMine ? mine!.guideState() : null);
     if (withMine && !surroundPanel) surroundPanel = new SurroundPanel(screens.workspace, mine!.surround.display);
     surroundPanel?.update(withMine);
-    if (withMine) mine!.surroundWatched = surroundPanel!.watched(camera);
+    if (withMine) {
+      mine!.surroundWatched = surroundPanel!.watched(camera);
+      // Looked at squarely (the assessment's check behind), not just somewhere in sight.
+      mine!.surroundLooked = surroundPanel!.watched(camera, 20);
+    }
 
     /** The mine (own clip planes, tone mapping, shadows) first, then the workspace over it. */
     const draw = (eye: PerspectiveCamera) => {

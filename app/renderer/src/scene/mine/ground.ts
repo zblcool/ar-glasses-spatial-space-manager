@@ -689,6 +689,18 @@ export class Ground {
 
   private built = false;
 
+  /** Forget every tile (the terrain under them changed): they are made again from it as needed. */
+  reset(): void {
+    this.tiles.clear();
+    this.lastKey = NaN;
+    this.lastTile = null;
+    this.built = false;
+    this.stale.x0 = this.stale.z0 = Infinity;
+    this.stale.x1 = this.stale.z1 = -Infinity;
+    this.dirty.i0 = this.dirty.j0 = Infinity;
+    this.dirty.i1 = this.dirty.j1 = -Infinity;
+  }
+
   /** Copy pushed soil into the coarse pit mesh (for where the patch no longer is). */
   flush(): void {
     const s = this.stale;

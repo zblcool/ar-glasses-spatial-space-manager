@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 // Renderer only; main/preload are bundled by scripts/electron-build.mjs.
@@ -13,5 +14,12 @@ export default defineConfig({
     target: 'chrome140',
     // three.js alone is ~500 kB; this is a local desktop app, not a web page.
     chunkSizeWarningLimit: 1000,
+    // Two pages: the app, and the instructor's console (a second window on the laptop).
+    rolldownOptions: {
+      input: {
+        main: fileURLToPath(new URL('./renderer/index.html', import.meta.url)),
+        instructor: fileURLToPath(new URL('./renderer/instructor.html', import.meta.url)),
+      },
+    },
   },
 });

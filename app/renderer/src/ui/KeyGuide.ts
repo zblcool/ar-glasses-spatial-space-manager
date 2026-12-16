@@ -16,6 +16,16 @@ export interface GuideState {
   slow: number;
   /** Gear 1..3. */
   gearN: number;
+  ripper: boolean;
+  lights: boolean;
+  belt: boolean;
+  /** AR guidance in the cab. */
+  guidance: boolean;
+  /** The reference grade, e.g. '12.40 m', or ''. */
+  grade: string;
+  /** An assessed run is on. */
+  assessing: boolean;
+  replaying: boolean;
   held: (code: string) => boolean;
 }
 
@@ -36,52 +46,84 @@ interface Section {
   rows: Row[];
 }
 
-const SECTIONS: Section[] = [
-  {
-    title: 'DRIVE',
-    color: '#ffb43c',
-    rows: [
-      { keys: ['Enter'], codes: ['Enter'], label: 'Drive / park', pad: 'Start', value: (s) => (s.driving ? (s.source === 'pad' ? 'Pad' : 'Driving') : 'Parked') },
-      { keys: ['W', 'S'], codes: ['KeyW', 'KeyS'], label: 'Forward / reverse', pad: 'L stick ↕', drive: true },
-      { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Steer left / right', pad: 'L stick ↔', drive: true },
-      { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Blade up / down', pad: 'R stick ↕', drive: true },
-      { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Blade tilt', pad: 'R stick ↔', drive: true },
-      { keys: ['Q', 'E'], codes: ['KeyQ', 'KeyE'], label: 'Gear down / up', pad: 'LB RB', drive: true, value: (s) => s.gear },
-      { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back', drive: true },
-      { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: 'Y', drive: true },
-    ],
-  },
-  {
-    title: 'VIEW',
-    color: '#6ec8ff',
-    rows: [
-      { keys: ['U'], codes: ['KeyU'], label: 'Cab · chase · table', pad: 'X', value: (s) => ({ cab: 'Cab', chase: 'Chase', table: 'Table' })[s.view] },
-      { keys: ['Z', '⇧Z'], codes: ['KeyZ', ''], label: 'Zoom out / in', pad: 'LT RT' },
-      { keys: ['I', 'K'], codes: ['KeyI', 'KeyK'], label: 'Seat / height', pad: 'D-pad ↕' },
-      { keys: ['J', 'L'], codes: ['KeyJ', 'KeyL'], label: 'Orbit', pad: 'D-pad ↔' },
-    ],
-  },
-  {
-    title: '360° & TRAINING',
-    color: '#7be0a0',
-    rows: [
-      { keys: ['Y'], codes: ['KeyY'], label: 'See through machine', pad: 'A', value: (s) => (s.seeThrough ? 'On' : 'Off') },
-      { keys: ['⇧Y'], codes: [''], label: '360° camera', pad: '' },
-      { keys: ['T'], codes: ['KeyT'], label: 'Next drill', pad: 'B', drive: true, value: (s) => s.drill || 'Free' },
-      { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '', drive: true },
-    ],
-  },
+const onOff = (b: boolean) => (b ? 'On' : 'Off');
+
+/** Two columns of sections. */
+const COLUMNS: Section[][] = [
+  [
+    {
+      title: 'DRIVE',
+      color: '#ffb43c',
+      rows: [
+        { keys: ['Enter'], codes: ['Enter'], label: 'Drive / park', pad: 'Start', value: (s) => (s.driving ? (s.source === 'pad' ? 'Pad' : 'Driving') : 'Parked') },
+        { keys: ['W', 'S'], codes: ['KeyW', 'KeyS'], label: 'Forward / reverse', pad: 'L stick ↕', drive: true },
+        { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Steer left / right', pad: 'L stick ↔', drive: true },
+        { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Blade up / down', pad: 'R stick ↕', drive: true },
+        { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Blade tilt', pad: 'R stick ↔', drive: true },
+        { keys: ['Q', 'E'], codes: ['KeyQ', 'KeyE'], label: 'Gear down / up', pad: 'LB RB', drive: true, value: (s) => s.gear },
+        { keys: ['R'], codes: ['KeyR'], label: 'Ripper down / up', pad: 'R3', drive: true, value: (s) => (s.ripper ? 'Down' : 'Up') },
+        { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back', drive: true },
+        { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: 'Y', drive: true },
+      ],
+    },
+    {
+      title: 'VIEW',
+      color: '#6ec8ff',
+      rows: [
+        { keys: ['U'], codes: ['KeyU'], label: 'Cab · chase · table', pad: 'X', value: (s) => ({ cab: 'Cab', chase: 'Chase', table: 'Table' })[s.view] },
+        { keys: ['Z', '⇧Z'], codes: ['KeyZ', ''], label: 'Zoom out / in', pad: 'LT RT' },
+        { keys: ['I', 'K'], codes: ['KeyI', 'KeyK'], label: 'Seat / height', pad: 'D-pad ↕' },
+        { keys: ['J', 'L'], codes: ['KeyJ', 'KeyL'], label: 'Orbit', pad: 'D-pad ↔' },
+      ],
+    },
+  ],
+  [
+    {
+      title: 'SAFETY',
+      color: '#ff7a6a',
+      rows: [
+        { keys: ['Space'], codes: ['Space'], label: 'Horn', pad: 'L3', drive: true },
+        { keys: ['C'], codes: ['KeyC'], label: 'Seat belt', pad: '', drive: true, value: (s) => onOff(s.belt) },
+        { keys: ['F'], codes: ['KeyF'], label: 'Work lights', pad: '', drive: true, value: (s) => onOff(s.lights) },
+      ],
+    },
+    {
+      title: '360° & AR GUIDANCE',
+      color: '#7be0a0',
+      rows: [
+        { keys: ['Y'], codes: ['KeyY'], label: 'See through machine', pad: 'A', value: (s) => onOff(s.seeThrough) },
+        { keys: ['⇧Y'], codes: [''], label: '360° camera', pad: '' },
+        { keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) },
+        { keys: ['X', '⇧X'], codes: ['KeyX', ''], label: 'Set / clear grade', pad: '', drive: true, value: (s) => s.grade },
+      ],
+    },
+    {
+      title: 'TRAINING',
+      color: '#c9a0ff',
+      rows: [
+        { keys: ['T'], codes: ['KeyT'], label: 'Next drill', pad: 'B', drive: true, value: (s) => s.drill || 'Free' },
+        { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '', drive: true },
+        { keys: ['G'], codes: ['KeyG'], label: 'Assessed run', pad: '', value: (s) => (s.assessing ? 'On' : '') },
+        { keys: ['⇧G'], codes: [''], label: 'Replay last run', pad: '', value: (s) => (s.replaying ? 'Playing' : '') },
+        { keys: ['P'], codes: ['KeyP'], label: 'Instructor console', pad: '' },
+        { keys: ['⇧P'], codes: [''], label: 'Import a site survey', pad: '' },
+      ],
+    },
+  ],
 ];
 
-const W = 900;
+const COL_W = 860;
+const COL_GAP = 28;
 const PAD = 34;
-const ROW_H = 58;
+const W = 2 * PAD + 2 * COL_W + COL_GAP;
+const ROW_H = 54;
 const HEAD_H = 122;
-const SEC_HEAD = 52;
-const SEC_GAP = 18;
-const FOOT_H = 70;
-const H = HEAD_H + SECTIONS.reduce((a, s) => a + SEC_HEAD + s.rows.length * ROW_H + SEC_GAP, 0) + FOOT_H;
-const PANEL_W = 0.42;
+const SEC_HEAD = 50;
+const SEC_GAP = 16;
+const FOOT_H = 66;
+const colH = (c: Section[]) => c.reduce((a, s) => a + SEC_HEAD + s.rows.length * ROW_H + SEC_GAP, 0);
+const H = HEAD_H + Math.max(...COLUMNS.map(colH)) + FOOT_H;
+const PANEL_W = 0.74;
 const PILL_W = 240;
 const PILL_H = 64;
 const STORE = 'vow.mine.keyGuide';
@@ -100,11 +142,11 @@ export class KeyGuide {
   private open = localStorage.getItem(STORE) !== '0';
   private sig = '';
 
-  constructor(parent: Object3D, yawDeg = 43, pitchDeg = 4, dist = 1.05) {
+  constructor(parent: Object3D, yawDeg = 53, pitchDeg = 4, dist = 1.05) {
     const mat = (c: HTMLCanvasElement) =>
       new MeshBasicMaterial({ map: canvasTexture(c), transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
     this.panel = new Mesh(new PlaneGeometry(PANEL_W, PANEL_W * (H / W)), mat(this.canvas[0]));
-    const pillW = PANEL_W * (PILL_W / W) * 1.3;
+    const pillW = 0.42 * (PILL_W / 900) * 1.3;
     this.pill = new Mesh(new PlaneGeometry(pillW, pillW * (PILL_H / PILL_W)), mat(this.pillCanvas[0]));
     for (const m of [this.panel, this.pill]) m.renderOrder = 40;
     // Panel top stays where the folded tab sits.
@@ -134,8 +176,9 @@ export class KeyGuide {
     this.pill.visible = !this.open;
     if (!this.open) return;
     let held = '';
-    for (const s of SECTIONS) for (const r of s.rows) for (const c of r.codes) held += c && state.held(c) ? '1' : '0';
-    const sig = [state.driving, state.source, state.view, state.seeThrough, state.drill, state.gear, Math.round(state.push * 20), state.slow, held].join('|');
+    for (const col of COLUMNS) for (const s of col) for (const r of s.rows) for (const c of r.codes) held += c && state.held(c) ? '1' : '0';
+    const st = state;
+    const sig = [st.driving, st.source, st.view, st.seeThrough, st.drill, st.gear, Math.round(st.push * 20), st.slow, st.ripper, st.lights, st.belt, st.guidance, st.grade, st.assessing, st.replaying, held].join('|');
     if (sig === this.sig) return;
     this.sig = sig;
     this.draw(state);
@@ -165,26 +208,29 @@ export class KeyGuide {
     // Blade load bar: what stalls a push.
     this.loadBar(g, s, PAD, 94, W - 2 * PAD);
 
-    let y = HEAD_H;
-    for (const sec of SECTIONS) {
-      g.fillStyle = sec.color;
-      g.font = `700 24px ${UI_FONT}`;
-      g.fillText(sec.title, PAD + 6, y + SEC_HEAD / 2 + 2);
-      g.fillStyle = 'rgba(255,255,255,0.35)';
-      g.font = `500 20px ${UI_FONT}`;
-      g.textAlign = 'right';
-      g.fillText('Gamepad', W - PAD - 8, y + SEC_HEAD / 2 + 2);
-      g.textAlign = 'left';
-      y += SEC_HEAD;
-      roundRect(g, PAD - 8, y - 4, W - 2 * PAD + 16, sec.rows.length * ROW_H + 8, 20);
-      g.fillStyle = 'rgba(255,255,255,0.05)';
-      g.fill();
-      for (const r of sec.rows) {
-        this.row(g, r, s, sec.color, y);
-        y += ROW_H;
+    COLUMNS.forEach((col, i) => {
+      const x0 = PAD + i * (COL_W + COL_GAP);
+      let y = HEAD_H;
+      for (const sec of col) {
+        g.fillStyle = sec.color;
+        g.font = `700 24px ${UI_FONT}`;
+        g.fillText(sec.title, x0 + 6, y + SEC_HEAD / 2 + 2);
+        g.fillStyle = 'rgba(255,255,255,0.35)';
+        g.font = `500 20px ${UI_FONT}`;
+        g.textAlign = 'right';
+        g.fillText('Gamepad', x0 + COL_W - 8, y + SEC_HEAD / 2 + 2);
+        g.textAlign = 'left';
+        y += SEC_HEAD;
+        roundRect(g, x0 - 8, y - 4, COL_W + 16, sec.rows.length * ROW_H + 8, 20);
+        g.fillStyle = 'rgba(255,255,255,0.05)';
+        g.fill();
+        for (const r of sec.rows) {
+          this.row(g, r, s, sec.color, x0, y);
+          y += ROW_H;
+        }
+        y += SEC_GAP;
       }
-      y += SEC_GAP;
-    }
+    });
 
     g.fillStyle = 'rgba(255,255,255,0.55)';
     g.font = `500 23px ${UI_FONT}`;
@@ -194,19 +240,20 @@ export class KeyGuide {
     this.panel.material.map!.needsUpdate = true;
   }
 
-  private row(g: CanvasRenderingContext2D, r: Row, s: GuideState, color: string, y: number): void {
+  private row(g: CanvasRenderingContext2D, r: Row, s: GuideState, color: string, x0: number, y: number): void {
     const dim = r.drive && !s.driving;
     const cy = y + ROW_H / 2;
     g.globalAlpha = dim ? 0.42 : 1;
-    let x = PAD + 4;
+    let x = x0 + 4;
     r.keys.forEach((k, i) => {
       x += this.keycap(g, k, x, cy, !!r.codes[i] && s.held(r.codes[i]), color) + 8;
     });
     g.fillStyle = '#fff';
     g.font = `500 27px ${UI_FONT}`;
-    g.fillText(r.label, Math.max(x + 10, PAD + 196), cy + 1);
+    const lx = Math.max(x + 10, x0 + 200);
+    g.fillText(r.label, lx, cy + 1);
     const lw = g.measureText(r.label).width;
-    let right = W - PAD - 8;
+    let right = x0 + COL_W - 8;
     if (r.pad) {
       g.font = `600 21px ${UI_FONT}`;
       const pw = g.measureText(r.pad).width + 22;
@@ -222,7 +269,7 @@ export class KeyGuide {
     if (v) {
       g.font = `700 23px ${UI_FONT}`;
       const vw = g.measureText(v).width;
-      const minX = Math.max(x + 10, PAD + 196) + lw + 16;
+      const minX = lx + lw + 16;
       if (right - vw >= minX) {
         g.fillStyle = color;
         g.fillText(v, right - vw, cy + 1);

@@ -71,7 +71,69 @@ const browserFallback: VowApi = {
   lastModel: async () => null,
   modelLibrary: async () => [],
   readLibraryModel: async () => null,
+  // Dozer Cab, in a plain browser: downloads, file inputs, and a BroadcastChannel to the console tab.
+  saveRun: async (record, csv) => {
+    const r = record as { operator?: string; started?: string };
+    const base = `run-${String(r.started ?? Date.now()).replace(/[:.]/g, '-')}-${String(r.operator ?? 'operator').replace(/[^A-Za-z0-9]+/g, '-')}`;
+    download(`${base}.json`, JSON.stringify(record), 'application/json');
+    download(`${base}.csv`, csv, 'text/csv');
+    return `${base}.json (downloaded)`;
+  },
+  openRun: async () => {
+    const f = await pickFile('.json');
+    if (!f) return null;
+    try {
+      return JSON.parse(await f.text());
+    } catch {
+      return null;
+    }
+  },
+  showRuns: () => {},
+  openSite: async () => {
+    const f = await pickFile('.tif,.tiff,.xyz,.csv,.txt,.pts,.ply,.xml,.landxml');
+    return f ? { name: f.name, data: await f.arrayBuffer() } : null;
+  },
+  readSiteSample: async (name) => {
+    const r = await fetch(new URL(`sites/${encodeURIComponent(name)}`, document.baseURI));
+    return r.ok ? { name, data: await r.arrayBuffer() } : null;
+  },
+  openInstructor: () => void window.open('instructor.html', 'vow-instructor', 'width=1280,height=820'),
+  sendInstructorState: (state) => channel().postMessage({ kind: 'state', state }),
+  onInstructorState: (cb) => listen('state', cb),
+  sendInstructorCommand: (cmd) => channel().postMessage({ kind: 'command', cmd }),
+  onInstructorCommand: (cb) => listen('command', cb),
 };
+
+let bc: BroadcastChannel | null = null;
+const channel = () => (bc ??= new BroadcastChannel('vow-instructor'));
+function listen(kind: 'state' | 'command', cb: (v: unknown) => void): () => void {
+  const on = (e: MessageEvent<{ kind: string; state?: unknown; cmd?: unknown }>) => {
+    if (e.data?.kind === kind) cb(kind === 'state' ? e.data.state : e.data.cmd);
+  };
+  // A channel of its own: a BroadcastChannel never hears its own messages.
+  const c = new BroadcastChannel('vow-instructor');
+  c.addEventListener('message', on);
+  return () => c.close();
+}
+
+function download(name: string, text: string, type: string): void {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function pickFile(accept: string): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = accept;
+    input.onchange = () => resolve(input.files?.[0] ?? null);
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+}
 
 /** Browser preview: a plain file input (pick the model plus its textures / .mtl together). */
 function pickModelInBrowser(): Promise<ModelPayload | null> {

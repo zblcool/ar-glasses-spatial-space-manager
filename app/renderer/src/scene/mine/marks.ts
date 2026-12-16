@@ -102,6 +102,13 @@ export class TrackMarks {
     this.last[side] = end;
   }
 
+  /** No prints at all (new ground). */
+  clear(): void {
+    this.pos.fill(0);
+    this.last[0] = this.last[1] = null;
+    this.dirtyAll = true;
+  }
+
   /** Start fresh ribbons (after the dozer is put back). */
   lift(): void {
     this.last[0] = this.last[1] = null;

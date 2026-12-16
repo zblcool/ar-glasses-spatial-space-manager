@@ -81,9 +81,7 @@ export class Props {
     group.name = 'props';
     const dirt = new MeshStandardMaterial({ color: '#b08860', map: gravel, roughness: 1, envMapIntensity: 0.6 });
 
-    // Spoil the blade has been pushing: a heap just in front of it, windrows off its corners.
-    ground.addMound(0, -6.95, 2.75, 1.55, 1.3, 0, 3, 0.08);
-    for (const s of [-1, 1]) ground.addMound(s * 3.15, -6.1, 0.7, 1.6, 0.45, s * 0.25, 4 + s, 0.05);
+    this.heap();
 
     this.makeRocks(t, rock);
 
@@ -141,6 +139,12 @@ export class Props {
     plant(b, t, k, dirt);
     group.add(b.build('props'));
     group.add(powerLine(t, this.obstacles));
+  }
+
+  /** Spoil the blade has been pushing: a heap just in front of it, windrows off its corners. */
+  heap(): void {
+    this.ground.addMound(0, -6.95, 2.75, 1.55, 1.3, 0, 3, 0.08);
+    for (const s of [-1, 1]) this.ground.addMound(s * 3.15, -6.1, 0.7, 1.6, 0.45, s * 0.25, 4 + s, 0.05);
   }
 
   /** Top of any rock under (x, z), or -Infinity. */

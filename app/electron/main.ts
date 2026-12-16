@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { AppConfig, DisplaysState, HelperStatus, PanoramaPayload, Prefs, SetupState } from '../shared/types';
 import { Displays } from './displays';
 import { HelperProcess } from './helper';
+import { registerMineIpc } from './mine';
 import { registerModelIpc } from './models';
 
 // app/ in dev and `npm start`; the packaged (linked) app's loader points this at the repository.
@@ -387,6 +388,14 @@ async function main() {
   ipcMain.handle('prefs:load', () => readJson<Partial<Prefs>>(userFile('prefs.json')));
   ipcMain.handle('prefs:save', (_e, prefs: Prefs) => writeJson(userFile('prefs.json'), prefs));
   registerModelIpc(() => win, userFile('model.json'), path.join(APP_ROOT, 'assets/models'), readJson, writeJson);
+  registerMineIpc({
+    getWindow: () => win,
+    runsDir: userFile('runs'),
+    preload: path.join(APP_ROOT, 'dist-electron/preload.cjs'),
+    devUrl: DEV_SERVER_URL,
+    distDir: path.join(APP_ROOT, 'dist'),
+    samplesDir: path.join(APP_ROOT, 'assets/public/sites'),
+  });
 
   // Screen capture of mirrored displays and the camera (Hands): allow media requests from our own page only.
   const ownPage = (url: string) => (DEV_SERVER_URL ? url.startsWith(DEV_SERVER_URL) : url.startsWith('file://'));

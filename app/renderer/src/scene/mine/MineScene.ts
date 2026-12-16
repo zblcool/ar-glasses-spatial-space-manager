@@ -14,6 +14,8 @@ import {
   Quaternion,
   Scene,
   ShaderChunk,
+  SpotLight,
+  ConeGeometry,
   Vector3,
   type Camera,
   type Texture,
@@ -29,6 +31,7 @@ import { TrackMarks } from './marks';
 import { Kit } from './materials';
 import { Props } from './props';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
+import type { SiteSurface } from './site/surface';
 import { DRILL_COUNT, Training } from './training';
 import { MineSound } from './sound';
 import { silentParams, type Send } from './synth';
@@ -38,7 +41,10 @@ import { Traffic, type MachineSound } from './traffic';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
 import { SOILS } from './soil';
-import { CAPACITY, CARRY_LIFT, PITCH_MAX, RIPPER_DEPTH, RIPPER_Z, ROLL_MAX, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
+import { Assessment, Replay, type Observed, type RunEvent, type RunRecord } from './assessment';
+import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
+import { Workers, type WorkerEvent, type WorkerScript } from './workers';
+import { CAPACITY, CARRY_LIFT, PITCH_MAX, RIPPER_DEPTH, RIPPER_Z, ROLL_MAX, footprintDistance, sideOf, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
 import { ViewRig, type ViewPrefs, type ViewSubject } from './view';
 
 /** Sun: from behind and to the left of the dozer's start, mid-morning. */
@@ -49,6 +55,8 @@ const EXPOSURE = 0.62;
 const SHADOW_MAP = 4096;
 /** How far from the pit centre the dozer may go: 40 m past the rim. */
 const BEYOND_RIM = 40;
+/** Side slope a dozer goes over at (held for 1.5 s): well past any it should work on (about 15-20 degrees). */
+const TIP_ROLL = (33 * Math.PI) / 180;
 
 /**
  * "Dozer Cab": you sit in the operator's seat of a crawler dozer on a working
@@ -66,6 +74,52 @@ const BEYOND_RIM = 40;
  */
 /** The soil steps at this fixed interval (s). */
 const SOIL_DT = 1 / 30;
+
+/** What an instructor (the console on the laptop) can do to a run. */
+export type InstructorCommand =
+  | { type: 'assess'; on: boolean; operator?: string }
+  | { type: 'worker'; script: WorkerScript }
+  | { type: 'clearWorkers' }
+  | { type: 'fault'; what: 'hydraulic' | 'overheat'; on: boolean }
+  | { type: 'weather'; fog?: boolean; night?: boolean }
+  | { type: 'detection'; on: boolean }
+  | { type: 'drill'; i: number }
+  | { type: 'reset' }
+  | { type: 'message'; text: string }
+  | { type: 'replay'; on: boolean }
+  | { type: 'save' }
+  | { type: 'map' }
+  | { type: 'replayRecord'; record: RunRecord }
+  | { type: 'site'; name: string; data: ArrayBuffer }
+  | { type: 'pit' };
+
+/** From the cab to the instructor's console. */
+export type ConsoleMessage =
+  | { kind: 'snapshot'; snap: MineSnapshot }
+  /** `whole`: the whole site (else the close-up round the machine). */
+  | { kind: 'map'; whole: boolean; cx: number; cz: number; half: number; n: number; heights: number[]; lo: number; hi: number; site: string };
+
+/** The run as the instructor's console shows it (sent a few times a second). */
+export interface MineSnapshot {
+  t: number;
+  dozer: { x: number; z: number; y: number; yaw: number; speed: number; gear: string; load: number; stall: number; lift: number; ripper: number; rpm: number; engine: string; ground: string; cutting: string; pitch: number; roll: number; driving: boolean };
+  head: { yaw: number; pitch: number };
+  view: string;
+  belt: boolean;
+  lights: boolean;
+  weather: { fog: boolean; night: boolean };
+  faults: { hydraulic: boolean; overheat: boolean };
+  detection: boolean;
+  workers: Array<{ x: number; z: number; state: string; level: number; name: string }>;
+  machines: Array<{ x: number; z: number; name: string }>;
+  edges: number[];
+  edge: number;
+  drill: { name: string; score: number } | null;
+  drills: string[];
+  assessment: { active: boolean; phase: string; score: number; passed: boolean; elapsed: number; checks: Array<{ label: string; done: boolean; optional?: boolean }>; events: RunEvent[] } | null;
+  replay: { t: number; duration: number } | null;
+  hasRecord: boolean;
+}
 
 export class MineScene {
   readonly scene = new Scene();
@@ -87,6 +141,8 @@ export class MineScene {
   private surroundDue = false;
   /** The floating 360° panel is in front of the eyes (set by the app each frame): run the cameras every frame. */
   surroundWatched = false;
+  /** ... and looked at squarely (set by the app each frame). */
+  surroundLooked = false;
   readonly training: Training;
   readonly vehicle = new Vehicle();
   readonly input = new DriveInput();
@@ -126,6 +182,41 @@ export class MineScene {
   private loadSoil = 0;
   /** Messages for the user (main wires this to the toast). */
   onToast: (msg: string) => void = () => {};
+  /** A finished run's record, to be saved (main wires this to the file system). */
+  /** An assessed run is over (or the console asked for it): save it (record, and a CSV of it). */
+  onRecord: (r: RunRecord, csv: string) => void = () => {};
+  /** P: open the instructor's console (a window on the laptop). */
+  onInstructor: () => void = () => {};
+  /** ⇧P: pick a site survey to import. */
+  onSiteRequest: () => void = () => {};
+  /** Messages for the instructor's console: the run (5 Hz) and the ground's heights (when asked). */
+  onConsole: (m: ConsoleMessage) => void = () => {};
+
+  // ---- operator aids, people, the assessed run --------------------------------------
+  readonly guidance: Guidance;
+  private readonly edges: EdgeScan;
+  readonly workers = new Workers();
+  readonly assessment = new Assessment();
+  private replay: Replay | null = null;
+  /** The last run's record (for replay and saving). */
+  lastRecord: RunRecord | null = null;
+  belt = false;
+  lights = false;
+  readonly weather = { fog: false, night: false };
+  private readonly workerEvents: WorkerEvent[] = [];
+  private readonly replayEvents: RunEvent[] = [];
+  private readonly spots: SpotLight[] = [];
+  private readonly gaze: Mesh;
+  private message: { text: string; until: number } | null = null;
+  private lastEvent: { text: string; until: number; severity: string } | null = null;
+  private hornHeld = false;
+  private lastHitShake = 0;
+  private readonly obs: Observed = {
+    t: 0, dt: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, v: 0, gear: 2, lift: 0, tilt: 0, ripper: 0, load: 0, rpm: 0,
+    engine: 'off', driving: false, blocked: 'none', headYaw: 0, headPitch: 0, view: 'cab', orbit: null, displayWatched: false, cameraWatched: false,
+    belt: false, horn: false, lights: false, dark: false, edge: Infinity, person: Infinity, bladeGap: 1,
+    faults: { hydraulic: false, overheat: false }, hit: null, drill: null,
+  };
 
   constructor(private readonly renderer: WebGLRenderer) {
     patchFog();
@@ -198,13 +289,13 @@ export class MineScene {
     const ground = this.ground;
     const props = this.props;
     this.world = {
-      support: (x, z) => Math.max(ground.height(x, z), props.supportAt(x, z)),
+      support: (x, z) => (terrain.site ? ground.height(x, z) : Math.max(ground.height(x, z), props.supportAt(x, z))),
       firm: (x, z) => ground.height(x, z) - ground.looseAt(x, z),
       wall: (b) => ground.wall(b),
       surface: (x, z) => ground.surfaceAt(x, z),
       bank: (x, z) => ground.bankAt(x, z),
       obstacles: this.obstacles,
-      inBounds: (x, z) => terrain.toPolar(x, z)[0] < terrain.rimRho + BEYOND_RIM,
+      inBounds: (x, z) => terrain.inBounds(x, z, BEYOND_RIM),
     };
     // The way the dozer came in: tracks across the bench behind it.
     const h = (x: number, z: number) => ground.height(x, z);
@@ -226,6 +317,29 @@ export class MineScene {
     });
     this.training.onToast = (msg) => this.onToast(msg);
     this.scene.add(this.training.group);
+    this.guidance = new Guidance(h);
+    this.edges = new EdgeScan(h);
+    this.scene.add(this.guidance.group, this.workers.group);
+    this.assessment.onEvent = (e) => this.runEvent(e);
+    // Work lights: two floods on the front of the hood (over the blade, the hood behind them stays dark)
+    // and one on the back, over the ripper.
+    for (const [x, y, z, ax, aim, power] of [
+      [-0.8, 2.45, -4.05, -1.6, -22, 2600],
+      [0.8, 2.45, -4.05, 1.6, -22, 2600],
+      [0, 2.7, 2.45, 0, 14, 1500],
+    ] as const) {
+      const l = new SpotLight('#fff3dc', 0, 0, aim < 0 ? 0.62 : 0.8, 0.55, 2);
+      l.userData.power = power;
+      l.userData.local = new Vector3(x, y, z);
+      l.userData.aim = new Vector3(ax, -2, aim);
+      this.spots.push(l);
+      this.scene.add(l, l.target);
+    }
+    // In replay: where the operator was looking, a beam from the seat.
+    this.gaze = new Mesh(new ConeGeometry(0.5, 6, 20, 1, true).translate(0, -3, 0).rotateX(Math.PI / 2), new MeshBasicMaterial({ color: '#41f0ff', transparent: true, opacity: 0.25, depthWrite: false, toneMapped: false }));
+    this.gaze.visible = false;
+    this.gaze.layers.set(LAYER_OVERLAY);
+    this.scene.add(this.gaze);
     // Soil seeded above (spoil, windrows, the excavator's muck pile) into the pit mesh, then the patch.
     ground.flush();
     ground.update(0, 0);
@@ -319,6 +433,13 @@ export class MineScene {
     g.push = Math.min(1, v.load / v.pushStall);
     g.slow = v.pushStart / v.pushStall;
     g.gearN = v.gear;
+    g.ripper = v.ripperDown;
+    g.lights = this.lights;
+    g.belt = this.belt;
+    g.guidance = this.guidance.enabled;
+    g.grade = this.guidance.grade === null ? '' : `${this.guidance.grade.toFixed(2)} m`;
+    g.assessing = this.assessment.active;
+    g.replaying = !!this.replay;
     return g;
   }
 
@@ -332,6 +453,13 @@ export class MineScene {
     push: 0,
     slow: 0.7,
     gearN: 2,
+    ripper: false,
+    lights: false,
+    belt: false,
+    guidance: true,
+    grade: '',
+    assessing: false,
+    replaying: false,
     held: (c) => this.input.held(c),
   };
 
@@ -427,7 +555,9 @@ export class MineScene {
         this.onToast(`Gear ${v.gear}`);
         break;
       case 'reset':
-        this.teleport(0, 0, 0);
+        this.tipped = false;
+        this.tipT = 0;
+        this.teleport(0, 0, this.terrain.site?.startYaw ?? 0);
         v.lift = 0;
         v.tilt = 0;
         this.onToast('Dozer back at the start');
@@ -455,6 +585,10 @@ export class MineScene {
         break;
       }
       case 'drill': {
+        if (this.terrain.site) {
+          this.onToast('The drill yards are in the built-in pit: the instructor console brings it back');
+          break;
+        }
         const i = this.training.current + 1;
         if (i >= DRILL_COUNT) {
           this.training.stop();
@@ -463,7 +597,46 @@ export class MineScene {
         break;
       }
       case 'redrill':
+        if (this.terrain.site) break;
         this.startDrill(Math.max(0, this.training.current));
+        break;
+      case 'horn':
+        this.workers.horn(this.t, this.pose());
+        this.assessment.horn();
+        break;
+      case 'lights':
+        this.lights = !this.lights;
+        this.onToast(this.lights ? 'Work lights on · F: off' : 'Work lights off · F: on');
+        break;
+      case 'belt':
+        this.belt = !this.belt;
+        this.onToast(this.belt ? 'Seat belt fastened' : 'Seat belt off: fasten it before moving (C)');
+        break;
+      case 'assess':
+        this.toggleAssessment();
+        break;
+      case 'replay':
+        this.toggleReplay();
+        break;
+      case 'guidance':
+        this.guidance.enabled = !this.guidance.enabled;
+        this.onToast(this.guidance.enabled ? 'AR guidance on: lightbars, path, crest markers, people · O: off' : 'AR guidance off · O: on');
+        break;
+      case 'grade':
+        if (this.input.shiftHeld) {
+          this.guidance.grade = null;
+          this.onToast('Reference grade cleared · X: set it at the blade');
+        } else {
+          const b = v.blade;
+          this.guidance.grade = Math.round(((b.yL + b.yR) / 2) * 100) / 100;
+          this.onToast(`Reference grade set at the blade's edge (${this.guidance.grade.toFixed(2)} m): the halo shows cut (red) and fill (blue) ahead · ⇧X: clear`);
+        }
+        break;
+      case 'instructor':
+        this.onInstructor();
+        break;
+      case 'site':
+        this.onSiteRequest();
         break;
       case 'ripper':
         v.ripperDown = !v.ripperDown;
@@ -516,29 +689,42 @@ export class MineScene {
     const t = this.t;
     const v = this.vehicle;
     const c = this.input.poll(dt);
+    // Gone over: nothing answers the controls until it is recovered (Backspace).
+    if (this.tipped) c.throttle = c.steer = c.lift = c.tilt = 0;
     for (const e of this.input.take()) this.onEvent(e);
     this.view.adjust(this.input.look, dt, t);
-    v.engaged = this.input.driving || !!this.input.override;
+    v.engaged = (this.input.driving || !!this.input.override) && !this.tipped;
 
     // What the dozer can run into: near obstacles, the trucks where they are now.
     this.obstacles.length = 0;
-    for (const o of this.props.obstacles) if (Math.abs(o.x - v.x) < 45 && Math.abs(o.z - v.z) < 45) this.obstacles.push(o);
-    this.traffic.obstacles(this.obstacles);
+    const pit = !this.terrain.site;
+    if (pit) {
+      for (const o of this.props.obstacles) if (Math.abs(o.x - v.x) < 45 && Math.abs(o.z - v.z) < 45) this.obstacles.push(o);
+      this.traffic.obstacles(this.obstacles);
+    }
+    this.workers.obstacles(this.obstacles);
 
-    // Drive in steps of at most 1/60 s; the soil moves at a steady 30 Hz whatever the frame rate,
-    // so it slumps and spills the same on every headset.
-    const n = Math.max(1, Math.ceil(dt * 60 - 1e-6));
-    for (let i = 0; i < n; i++) {
-      v.step(dt / n, c, this.world);
-      this.rip(dt / n);
-      this.soilAcc += dt / n;
-      if (this.soilAcc >= SOIL_DT) {
-        this.soilAcc = Math.min(this.soilAcc - SOIL_DT, SOIL_DT);
-        this.soilStep();
+    if (this.replay) {
+      // Replay: the machine where it was; nothing is driven, the soil stays as it is now.
+      this.playBack(dt);
+    } else {
+      // Drive in steps of at most 1/60 s; the soil moves at a steady 30 Hz whatever the frame rate,
+      // so it slumps and spills the same on every headset.
+      const n = Math.max(1, Math.ceil(dt * 60 - 1e-6));
+      for (let i = 0; i < n; i++) {
+        v.step(dt / n, c, this.world);
+        this.rip(dt / n);
+        this.soilAcc += dt / n;
+        if (this.soilAcc >= SOIL_DT) {
+          this.soilAcc = Math.min(this.soilAcc - SOIL_DT, SOIL_DT);
+          this.soilStep();
+        }
       }
     }
     const b = v.blade;
-    this.props.update(dt, this.tmp.set(v.x, v.y, v.z), v.yaw, v.y, b);
+    this.people(t, dt);
+    this.tipping(dt);
+    if (pit) this.props.update(dt, this.tmp.set(v.x, v.y, v.z), v.yaw, v.y, b);
 
     // Track prints under each track's middle.
     const fx = -Math.sin(v.yaw);
@@ -552,7 +738,7 @@ export class MineScene {
     this.ground.update(v.x, v.z);
     this.terrain.updateLod(v.x, v.z);
     const fp = v.footprint(0);
-    this.traffic.update(dt, { x: fp.x, y: v.y, z: fp.z, yaw: v.yaw, hx: fp.hx ?? 0, hz: fp.hz ?? 0 });
+    if (pit) this.traffic.update(dt, { x: fp.x, y: v.y, z: fp.z, yaw: v.yaw, hx: fp.hx ?? 0, hz: fp.hz ?? 0 });
 
     // The machine: pose, blade, sticks, belts, monitor.
     const dz = this.dozer;
@@ -608,9 +794,15 @@ export class MineScene {
 
     this.effects(dt);
     this.placeCamera(head.position, dt);
+    this.edges.update(t, v.x, v.y, v.z);
+    this.observe(head, dt);
+    if (!this.replay) this.assessment.update(this.obs);
+    this.assist(t, sv.info);
+    this.workLights();
+    this.publish(t, dt);
     this.sky.position.copy(this.camPos);
     // On the sand table the mine floats in the room: no sky round it.
-    this.sky.visible = this.view.mode !== 'table';
+    this.sky.visible = this.view.mode !== 'table' && !this.weather.fog && !this.weather.night;
     this.sky.material.uniforms.time.value = t;
     this.dust.update(dt, this.camPos);
     this.followSun();
@@ -626,6 +818,583 @@ export class MineScene {
     if (this.vehicle.hydraulicFault) f.push('HYD FAULT');
     if (this.vehicle.overheat) f.push('OVERHEAT');
     return f;
+  }
+
+  // ---- people, guidance, the assessed run, the instructor ---------------------------
+
+  private readonly poseOut = { x: 0, z: 0, yaw: 0, speed: 0 };
+  /** The dozer as the workers see it. */
+  private pose(): { x: number; z: number; yaw: number; speed: number } {
+    const v = this.vehicle;
+    const p = this.poseOut;
+    p.x = v.x;
+    p.z = v.z;
+    p.yaw = v.yaw;
+    p.speed = v.speed;
+    return p;
+  }
+
+  /** Move the people; a person struck stops the machine dead and is recorded. */
+  private people(t: number, dt: number): void {
+    const ev = this.workerEvents;
+    ev.length = 0;
+    const d = this.pose();
+    this.workers.update(t, dt, d, (x, z) => this.ground.height(x, z), ev);
+    const v = this.vehicle;
+    for (const e of ev) {
+      const side = sideOf(v.x, v.z, v.yaw, e.worker.x, e.worker.z);
+      if (e.kind === 'struck') {
+        // Knocked clear of the tracks (so the machine is stopped by them, not over them).
+        const w = e.worker;
+        let dx = w.x - v.x;
+        let dz = w.z - v.z;
+        const l = Math.hypot(dx, dz) || 1;
+        dx /= l;
+        dz /= l;
+        for (let k = 0; k < 40 && footprintDistance(v.x, v.z, v.yaw, w.x, w.z) < 0.9; k++) {
+          w.x += dx * 0.1;
+          w.z += dz * 0.1;
+        }
+        v.v = 0;
+        v.w = 0;
+        v.shake = Math.min(1.5, v.shake + 0.6);
+        this.sound.hit(0.5);
+        this.input.stop();
+        this.onToast(`⚠ PERSON STRUCK (${side}) · machine stopped and parked · call it in: the run fails`);
+        this.assessment.struck(this.obs, `${e.worker.name} (${side})`);
+      } else if (e.kind === 'near') {
+        this.assessment.near(this.obs, e.gap, side);
+      }
+    }
+  }
+
+  /** Held past its tipping angle (on a pile's flank, across a batter) the machine goes over. */
+  private tipped = false;
+  private tipT = 0;
+  private tipping(dt: number): void {
+    const v = this.vehicle;
+    if (this.replay || this.tipped) return;
+    this.tipT = Math.abs(v.roll) > TIP_ROLL ? this.tipT + dt : 0;
+    if (this.tipT < 1.5) return;
+    this.tipped = true;
+    v.v = 0;
+    v.w = 0;
+    v.shake = 1.5;
+    this.input.stop();
+    this.sound.hit(1);
+    this.onToast('⚠ ROLLOVER: the machine has gone over · stay in the seat, belted, hands on · Backspace: recover it');
+    this.assessment.rolled(this.obs);
+  }
+
+  /** What the run watches: the machine, the operator's head, the conditions. */
+  private observe(head: Camera, dt: number): void {
+    const v = this.vehicle;
+    const o = this.obs;
+    o.t = this.t;
+    o.dt = dt;
+    o.x = v.x;
+    o.y = v.y;
+    o.z = v.z;
+    o.yaw = v.yaw;
+    o.pitch = v.pitch;
+    o.roll = v.roll;
+    o.speed = v.speed;
+    o.v = v.v;
+    o.gear = v.gear;
+    o.lift = v.lift;
+    o.tilt = v.tilt;
+    o.ripper = v.ripper;
+    o.load = v.load;
+    o.rpm = v.rpm;
+    o.engine = v.engine;
+    o.driving = this.input.driving || !!this.input.override;
+    o.blocked = v.blocked;
+    // The head relative to the cab: yaw + left, pitch + up.
+    const f = this.tmp.setFromMatrixColumn(head.matrixWorld, 2).negate();
+    o.headYaw = Math.atan2(-f.x, -f.z);
+    o.headPitch = Math.asin(Math.max(-1, Math.min(1, f.y)));
+    o.view = this.view.mode;
+    o.orbit = null;
+    if (this.view.mode === 'chase') {
+      const dx = this.camPos.x - v.x;
+      const dz = this.camPos.z - v.z;
+      if (Math.hypot(dx, dz) < 35) {
+        // 0 from behind, + round to the right.
+        const back = dx * Math.sin(v.yaw) + dz * Math.cos(v.yaw);
+        const right = dx * Math.cos(v.yaw) - dz * Math.sin(v.yaw);
+        o.orbit = Math.atan2(right, back);
+      }
+    }
+    // The 360 view looked at squarely (not just somewhere in sight): a check behind; the gauges or it: the pre-start look.
+    const camera = this.surroundLooked || this.lookingAt(head, this.surround.display.getWorldPosition(this.lisPos), 22);
+    o.cameraWatched = camera;
+    o.displayWatched = camera || this.gaugesInView(head);
+    o.belt = this.belt;
+    o.horn = this.hornHeld;
+    o.lights = this.lights;
+    o.dark = this.weather.fog || this.weather.night;
+    o.edge = this.edges.nearest;
+    let person = Infinity;
+    for (const w of this.workers.list) if (w.state !== 'down') person = Math.min(person, Math.hypot(w.x - v.x, w.z - v.z));
+    o.person = person;
+    o.bladeGap = v.bladeGap;
+    o.faults.hydraulic = v.hydraulicFault;
+    o.faults.overheat = v.overheat;
+    // A knock this frame (the shake jumps) against something named.
+    o.hit = null;
+    if (v.blocked === 'hit' && v.shake > this.lastHitShake + 0.2) {
+      let best: Obstacle | null = null;
+      let bd = Infinity;
+      for (const ob of this.obstacles) {
+        const dd = Math.hypot(ob.x - v.x, ob.z - v.z);
+        if (dd < bd) {
+          bd = dd;
+          best = ob;
+        }
+      }
+      o.hit = best?.name ?? 'an obstacle';
+    }
+    this.lastHitShake = v.shake;
+    o.drill = this.training.current >= 0 ? { name: this.training.name, score: this.training.score } : null;
+  }
+
+  /** Is the cab's own monitor (the gauges on the right pillar) in front of the eyes? */
+  private gaugesInView(head: Camera): boolean {
+    return this.lookingAt(head, this.lisPos.set(0.56, CAB_FLOOR + 0.93, -0.56).applyMatrix4(this.vehicle.matrix), 25);
+  }
+
+  /** From the seat, is the head pointed within deg of a point (mine frame)? Only in the cab view. */
+  private lookingAt(head: Camera, p: Vector3, deg: number): boolean {
+    if (this.view.mode !== 'cab' || this.eyeOverride) return false;
+    const L = this.listener.multiplyMatrices(this.view.cab, head.matrixWorld);
+    const eye = this.tmp.setFromMatrixPosition(L);
+    const fwd = this.tmp2.setFromMatrixColumn(L, 2).normalize().negate();
+    const at = p.sub(eye).normalize();
+    return fwd.dot(at) > Math.cos((deg * Math.PI) / 180);
+  }
+
+  /** The AR guidance and its task card. */
+  private assist(t: number, info: ReturnType<Training['info']>): void {
+    const v = this.vehicle;
+    const b = v.blade;
+    const g = this.guidance;
+    const st = this.gs;
+    st.blade = b;
+    st.matrix = v.matrix;
+    if (info && (info.bladeL !== null || info.bladeR !== null)) {
+      st.endL = info.bladeL;
+      st.endR = info.bladeR;
+      st.tolerance = info.tolerance;
+      st.against = 'design';
+    } else if (g.grade === null && g.design) {
+      const u = b.halfW * 0.92;
+      const dl = g.design(b.cx - b.ux * u, b.cz - b.uz * u);
+      const dr = g.design(b.cx + b.ux * u, b.cz + b.uz * u);
+      st.endL = dl === null ? null : b.yL - dl;
+      st.endR = dr === null ? null : b.yR - dr;
+      st.tolerance = 0.05;
+      st.against = 'design';
+    } else if (g.grade !== null) {
+      st.endL = b.yL - g.grade;
+      st.endR = b.yR - g.grade;
+      st.tolerance = 0.05;
+      st.against = 'design';
+    } else {
+      const u = b.halfW * 0.92;
+      st.endL = b.yL - this.ground.height(b.cx - b.ux * u + b.vx * 0.3, b.cz - b.uz * u + b.vz * 0.3);
+      st.endR = b.yR - this.ground.height(b.cx + b.ux * u + b.vx * 0.3, b.cz + b.uz * u + b.vz * 0.3);
+      st.tolerance = 0.03;
+      st.against = 'ground';
+    }
+    const drill = this.training.current >= 0;
+    st.cut = drill ? this.training.cutAt : null;
+    st.fill = drill ? this.training.fillAt : null;
+    const hz = this.hazardList;
+    hz.length = 0;
+    for (const h of this.workers.hazards(this.pose())) hz.push(h);
+    // Machines close by: the trucks and the excavator.
+    for (const o of this.obstacles) {
+      if (!o.name || !/truck|excavator/i.test(o.name) || hz.length >= 8) continue;
+      const d = Math.hypot(o.x - v.x, o.z - v.z);
+      if (d > 40) continue;
+      hz.push({ x: o.x, y: o.y0, z: o.z, r: Math.max(o.hx ?? 2, o.hz ?? 2, o.r ?? 2) + 1.5, level: d < 15 ? 1 : 0, label: `${o.name.toUpperCase()} ${d.toFixed(0)} m` });
+    }
+    st.hazards = hz;
+    st.edges = this.edges.points;
+    st.edgeCount = this.edges.nearest < 18 ? this.edges.count : 0;
+    st.card = this.card(t);
+    g.suspended = this.view.mode === 'table';
+    g.update(t, st);
+  }
+
+  private readonly hazardList: Hazard[] = [];
+  private readonly gs: GuidanceState = {
+    blade: this.vehicle.blade,
+    matrix: this.vehicle.matrix,
+    endL: null,
+    endR: null,
+    tolerance: 0.05,
+    against: 'ground',
+    cut: null,
+    fill: null,
+    hazards: [],
+    edges: new Float32Array(0),
+    edgeCount: 0,
+    card: { title: '', lines: [] },
+  };
+
+  /** The task card: the job in hand and what matters now, most urgent first. */
+  private card(t: number): Card {
+    const v = this.vehicle;
+    const a = this.assessment;
+    const lines: CardLine[] = [];
+    let title = 'DOZER DZ-07';
+    let alert: string | undefined;
+    // Alarms.
+    const down = this.workers.list.find((w) => w.state === 'down');
+    const close = this.workers.detection ? this.workers.list.filter((w) => w.state !== 'down' && w.level >= 2) : [];
+    if (this.tipped) alert = 'ROLLED OVER · STAY BELTED IN · CALL FOR HELP';
+    else if (down) alert = 'PERSON STRUCK · STOP · PARK · CALL IT IN';
+    else if (v.hydraulicFault) alert = 'HYDRAULIC FAILURE · STOP · BLADE DOWN · PARK';
+    else if (v.overheat) alert = 'ENGINE OVERHEATING · STOP · IDLE · PARK';
+    else if (close.length) alert = `PERSON ${sideOf(v.x, v.z, v.yaw, close[0].x, close[0].z).toUpperCase()} · STOP`;
+    else if (Math.abs(v.roll) > (18 * Math.PI) / 180) alert = `SIDE SLOPE ${Math.round(Math.abs(v.roll) * 57.3)}° · ROLLOVER RISK`;
+    else if (this.edges.nearest < 6.5) alert = `CREST ${this.edges.nearest.toFixed(1)} m · KEEP BACK`;
+    if (this.replay) {
+      const r = this.replay;
+      title = `REPLAY · ${clock(r.t)} / ${clock(r.duration)} · ${r.rate}×`;
+      const rec = r.record;
+      lines.push({ text: `${rec.operator} · score ${rec.score} · ${rec.passed ? 'PASS' : 'FAIL'}`, colour: rec.passed ? '#41f08a' : '#ff6a5a' });
+      for (const e of this.replayEvents.slice(-4)) lines.push({ text: `${clock(e.t)} ${e.text}`, colour: e.severity === 'info' ? '#9fb8c4' : e.severity === 'critical' || e.severity === 'major' ? '#ff6a5a' : '#ffb21a' });
+      lines.push({ text: 'The cone: where the operator looked · ⇧G: stop', colour: '#9fb8c4' });
+      return { title, lines, alert: undefined };
+    }
+    if (a.active && a.phase === 'prestart') {
+      title = 'PRE-START CHECKS';
+      for (const k of a.checks) if (!k.optional || this.weather.fog || this.weather.night) lines.push({ text: k.label, done: k.done });
+    } else if (this.training.current >= 0) {
+      const tr = this.training;
+      title = `DRILL ${tr.current + 1} · ${tr.name.toUpperCase()} · ${Math.round(tr.score * 100)}% ON GRADE`;
+      for (const step of tr.steps().slice(0, 3)) lines.push({ text: step });
+    } else if (this.terrain.site) {
+      const s = this.terrain.site;
+      title = `SITE · ${s.name.toUpperCase()}`;
+      lines.push({ text: `${s.format} · ${s.crs} · ${v.under.name}` });
+      if (s.hasDesign && this.guidance.grade === null) {
+        const u = v.blade;
+        const d = s.designAt(u.cx, u.cz);
+        lines.push({ text: d === null ? 'Design surface: off the design here' : `Design: blade ${((u.yL + u.yR) / 2 - d >= 0 ? '+' : '') + ((u.yL + u.yR) / 2 - d).toFixed(2)} m · halo: cut red, fill blue`, colour: '#7fd4ff' });
+      } else lines.push({ text: this.guidance.grade !== null ? `Reference grade ${this.guidance.grade.toFixed(2)} m · ⇧X clear` : 'X: set a reference grade at the blade', colour: '#9fb8c4' });
+    } else {
+      lines.push({ text: `${v.under.name}: ${v.under.note}` });
+      lines.push({ text: this.guidance.grade !== null ? `Reference grade ${this.guidance.grade.toFixed(2)} m · ⇧X clear` : 'X: set a reference grade at the blade', colour: '#9fb8c4' });
+    }
+    if (a.active && a.phase === 'operating') {
+      lines.unshift({ text: `ASSESSED RUN · score ${Math.round(a.score)} · ${clock(a.elapsed)} · G: end`, colour: a.score >= 75 ? '#41f08a' : '#ff6a5a' });
+    }
+    const le = this.lastEvent;
+    if (le && t < le.until) lines.push({ text: le.text, colour: le.severity === 'critical' || le.severity === 'major' ? '#ff6a5a' : '#ffb21a' });
+    if (this.message && t < this.message.until) lines.push({ text: `INSTRUCTOR: ${this.message.text}`, colour: '#7fd4ff' });
+    if (!a.active && this.training.current < 0 && lines.length < 4) lines.push({ text: 'G: start an assessed run · O: hide this', colour: '#9fb8c4' });
+    return { title, lines: lines.slice(0, 6), alert };
+  }
+
+  /** Something in the run happened: tell the operator if it costs. */
+  private runEvent(e: RunEvent): void {
+    if (e.severity === 'info') return;
+    this.lastEvent = { text: `−${{ minor: 2, moderate: 5, major: 10, critical: 40 }[e.severity]} ${e.text}`, until: this.t + 6, severity: e.severity };
+    this.onToast(`Assessment: ${e.text}`);
+  }
+
+  private toggleAssessment(): void {
+    const a = this.assessment;
+    if (a.active) {
+      const r = a.end(this.obs);
+      this.lastRecord = r;
+      this.onToast(`Assessed run over: ${r.score}/100 · ${r.passed ? 'PASS' : 'FAIL'} · ${r.events.filter((e) => e.severity !== 'info').length} deductions · saved · ⇧G: replay it`);
+      this.onRecord(r, Assessment.csv(r));
+    } else {
+      if (this.replay) this.toggleReplay();
+      a.start(this.t, this.obs, this.weather.fog || this.weather.night);
+      this.onToast('Assessed run: do the pre-start checks (card ahead), then work safely · G: end');
+    }
+  }
+
+  /** Replay the last run (or one loaded), or stop. */
+  toggleReplay(record?: RunRecord): void {
+    if (this.replay && !record) {
+      this.replay = null;
+      this.gaze.visible = false;
+      const v = this.vehicle;
+      this.vehicle.place(this.livePose.x, this.livePose.z, this.livePose.yaw, this.world);
+      v.lift = this.livePose.lift;
+      this.onToast('Replay stopped: back to the machine as you left it');
+      return;
+    }
+    const rec = record ?? this.lastRecord;
+    if (!rec || !rec.track.length) {
+      this.onToast('No run to replay yet: G starts an assessed run, G again ends it');
+      return;
+    }
+    if (this.assessment.active) this.toggleAssessment();
+    const v = this.vehicle;
+    if (!this.replay) this.livePose = { x: v.x, z: v.z, yaw: v.yaw, lift: v.lift };
+    this.input.stop();
+    this.replay = new Replay(rec);
+    this.replay.playing = true;
+    this.replayEvents.length = 0;
+    if (this.view.mode === 'cab') this.view.set({ mode: 'chase' });
+    this.onToast(`Replaying ${rec.operator}'s run (${clock(rec.duration)}) at 2× · the cone shows where they looked · ⇧G: stop`);
+  }
+  private livePose = { x: 0, z: 0, yaw: 0, lift: 0 };
+
+  private playBack(dt: number): void {
+    const r = this.replay!;
+    const s = r.step(dt, this.replayEvents);
+    if (!s) return;
+    const v = this.vehicle;
+    v.setPose(s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11]);
+    // The operator's gaze from the seat.
+    const g = this.gaze;
+    g.visible = true;
+    const eye = this.tmp.copy(EYE).applyMatrix4(v.matrix);
+    g.position.copy(eye);
+    g.rotation.set(s[13], v.yaw + s[12], 0, 'YXZ');
+    for (const e of this.replayEvents.splice(this.replayShown)) this.replayEventsShown.push(e);
+    this.replayShown = this.replayEvents.length;
+    if (!r.playing && r.t >= r.duration) {
+      r.playing = false;
+    }
+  }
+  private replayShown = 0;
+  private readonly replayEventsShown: RunEvent[] = [];
+
+  /** The work lights follow the machine; at full power only when switched on. */
+  private workLights(): void {
+    const v = this.vehicle;
+    const on = this.lights && v.engine !== 'off';
+    const dark = this.weather.night ? 1 : this.weather.fog ? 0.5 : 0.25;
+    for (const l of this.spots) {
+      l.visible = on;
+      if (!on) continue;
+      l.intensity = (l.userData.power as number) * dark;
+      l.position.copy(l.userData.local as Vector3).applyMatrix4(v.matrix);
+      l.target.position.copy(l.userData.aim as Vector3).add(l.userData.local as Vector3).applyMatrix4(v.matrix);
+      l.target.updateMatrixWorld();
+    }
+  }
+
+  /**
+   * Import a site survey (GeoTIFF DEM, point cloud, LandXML TIN): it replaces
+   * the pit, the dozer starts on its flattest spot near the middle, and a
+   * design surface (LandXML) drives the AR lightbars and halo.
+   */
+  async loadSite(name: string, data: ArrayBuffer): Promise<void> {
+    this.onToast(`Reading ${name}…`);
+    const { parseSite } = await import('./site');
+    const site = await parseSite(name, data);
+    this.useSite(site);
+    this.onToast(`Site imported: ${site.summary()}${site.notes.length ? ` · ${site.notes.slice(0, 2).join(' · ')}` : ''}`);
+  }
+
+  /** The built-in pit again. */
+  usePit(): void {
+    if (!this.terrain.site) return;
+    this.useSite(null);
+    this.onToast('Back in the built-in open pit');
+  }
+
+  private useSite(site: SiteSurface | null): void {
+    if (this.replay) this.toggleReplay();
+    if (this.training.current >= 0) this.training.stop();
+    this.workers.clear();
+    this.input.stop();
+    this.terrain.setSite(site);
+    this.ground.reset();
+    if (!site) this.props.heap();
+    this.marks.clear();
+    this.props.group.visible = !site;
+    this.traffic.group.visible = !site;
+    this.guidance.grade = null;
+    this.guidance.design = site?.hasDesign ? (x, z) => site.designAt(x, z) : null;
+    const v = this.vehicle;
+    v.v = 0;
+    v.lift = 0;
+    v.tilt = 0;
+    v.ripperDown = false;
+    this.teleport(0, 0, site?.startYaw ?? 0);
+    this.siteName = site ? `${site.name} (${site.format})` : 'Built-in open pit';
+    if (site) {
+      const b = site.box;
+      this.siteExtent = { cx: Math.round((b.x0 + b.x1) / 2), cz: Math.round((b.z0 + b.z1) / 2), half: Math.ceil(Math.max(b.x1 - b.x0, b.z1 - b.z0) / 2 + 30) };
+    } else this.siteExtent = { cx: 0, cz: 0, half: 330 };
+    this.mapWanted = true;
+    if (this.assessment.active) this.assessment.note(this.obs, `Site: ${this.siteName}`);
+  }
+
+  /** Fog and night: what the operator can see, and the light there is. */
+  setWeather(w: { fog?: boolean; night?: boolean }): void {
+    if (w.fog !== undefined) this.weather.fog = w.fog;
+    if (w.night !== undefined) this.weather.night = w.night;
+    const { fog, night } = this.weather;
+    const f = this.scene.fog as FogExp2;
+    f.density = fog ? 0.016 : night ? 0.0012 : 0.00042;
+    f.color.set(fog && night ? '#101317' : fog ? '#bdbbb6' : night ? '#06080c' : '#bfb6a8');
+    this.sky.visible = !fog && !night;
+    this.scene.background = fog || night ? f.color.clone() : null;
+    this.sun.intensity = night ? 0.06 : fog ? 1.3 : 4.3;
+    this.sun.color.set(night ? '#9fb4ff' : '#ffe4c2');
+    this.scene.environmentIntensity = night ? 0.025 : fog ? 0.75 : 0.5;
+  }
+
+  /** The instructor's console (or a test) acting on the run. */
+  command(c: InstructorCommand): void {
+    const v = this.vehicle;
+    const o = this.obs;
+    switch (c.type) {
+      case 'assess':
+        if (c.operator) this.assessment.operator = c.operator;
+        if (c.on !== this.assessment.active) this.toggleAssessment();
+        break;
+      case 'worker': {
+        this.workers.spawn(c.script, this.pose(), (x, z) => this.ground.height(x, z));
+        if (this.assessment.active) this.assessment.note(o, `Person sent in: ${c.script}`);
+        break;
+      }
+      case 'clearWorkers':
+        this.workers.clear();
+        break;
+      case 'fault':
+        if (c.what === 'hydraulic') v.hydraulicFault = c.on;
+        else v.overheat = c.on;
+        if (c.on) {
+          this.onToast(c.what === 'hydraulic' ? '⚠ Hydraulic pressure lost: the blade will not lift · stop, lower it, park' : '⚠ Engine overheating: power cut · stop, let it idle, park');
+          if (this.assessment.active) {
+            this.assessment.note(o, `Fault: ${c.what}`);
+            this.assessment.fault(o);
+          }
+        } else this.onToast(c.what === 'hydraulic' ? 'Hydraulics restored' : 'Engine temperature back to normal');
+        break;
+      case 'weather':
+        this.setWeather(c);
+        this.onToast(this.weather.fog || this.weather.night ? `${[this.weather.night ? 'Night' : '', this.weather.fog ? 'fog' : ''].filter(Boolean).join(' and ')}: lights on (F), slow down` : 'Clear daylight');
+        if (this.assessment.active) this.assessment.note(o, `Conditions: ${[this.weather.night ? 'night' : '', this.weather.fog ? 'fog' : ''].filter(Boolean).join(' and ') || 'clear'}`);
+        break;
+      case 'detection':
+        this.workers.detection = c.on;
+        this.onToast(c.on ? 'Proximity detection on' : 'Proximity detection off: keep your own lookout');
+        break;
+      case 'drill':
+        if (c.i < 0) this.training.stop();
+        else this.startDrill(c.i);
+        break;
+      case 'reset':
+        this.onEvent('reset');
+        break;
+      case 'message':
+        this.message = { text: c.text, until: this.t + 20 };
+        this.onToast(`Instructor: ${c.text}`);
+        break;
+      case 'replay':
+        if (c.on !== !!this.replay) this.toggleReplay();
+        break;
+      case 'save':
+        if (this.assessment.active) {
+          const r = this.assessment.record();
+          this.onRecord(r, Assessment.csv(r));
+        } else if (this.lastRecord) this.onRecord(this.lastRecord, Assessment.csv(this.lastRecord));
+        break;
+      case 'map':
+        this.mapWanted = true;
+        break;
+      case 'pit':
+        this.usePit();
+        break;
+      case 'replayRecord':
+        if (c.record && Array.isArray(c.record.track) && c.record.track.length) this.toggleReplay(c.record);
+        break;
+    }
+  }
+
+  private mapWanted = true;
+  private consoleT = 0;
+  private patchT = 0;
+  /** Site name shown on the console (the built-in pit, or an imported survey). */
+  siteName = 'Built-in open pit';
+  /** How far the whole-site map reaches either side of its centre. */
+  siteExtent = { cx: 0, cz: 0, half: 330 };
+
+  /** The run to the console a few times a second; the ground when asked, and round the dozer now and then. */
+  private publish(t: number, dt: number): void {
+    this.consoleT += dt;
+    if (this.consoleT >= 0.2) {
+      this.consoleT = 0;
+      this.onConsole({ kind: 'snapshot', snap: this.snapshot() });
+    }
+    if (this.mapWanted) {
+      this.mapWanted = false;
+      const e = this.siteExtent;
+      this.sendMap(true, e.cx, e.cz, e.half, 170);
+      this.patchT = t;
+    } else if (t - this.patchT > 3) {
+      // Pushed soil: a finer map round the machine.
+      this.patchT = t;
+      const v = this.vehicle;
+      this.sendMap(false, Math.round(v.x), Math.round(v.z), 32, 64);
+    }
+  }
+
+  private sendMap(whole: boolean, cx: number, cz: number, half: number, n: number): void {
+    const h = this.heightMap(cx, cz, half, n);
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const y of h) {
+      lo = Math.min(lo, y);
+      hi = Math.max(hi, y);
+    }
+    this.onConsole({ kind: 'map', whole, cx, cz, half, n, heights: Array.from(h, (y) => Math.round(y * 100) / 100), lo, hi, site: this.siteName });
+  }
+
+  /** The run for the instructor's console. */
+  snapshot(): MineSnapshot {
+    const v = this.vehicle;
+    const a = this.assessment;
+    const o = this.obs;
+    const edges: number[] = [];
+    for (let i = 0; i < this.edges.count; i++) edges.push(Math.round(this.edges.points[i * 3] * 10) / 10, Math.round(this.edges.points[i * 3 + 2] * 10) / 10);
+    return {
+      t: this.t,
+      dozer: { x: v.x, z: v.z, y: v.y, yaw: v.yaw, speed: v.speed, gear: v.gearLabel, load: v.load, stall: v.pushStall, lift: v.lift, ripper: v.ripper, rpm: v.rpm, engine: v.engine, ground: v.under.name, cutting: v.cutting.name, pitch: v.pitch, roll: v.roll, driving: o.driving },
+      head: { yaw: o.headYaw, pitch: o.headPitch },
+      view: this.view.mode,
+      belt: this.belt,
+      lights: this.lights,
+      weather: { ...this.weather },
+      faults: { hydraulic: v.hydraulicFault, overheat: v.overheat },
+      detection: this.workers.detection,
+      workers: this.workers.list.map((w) => ({ x: w.x, z: w.z, state: w.state, level: w.level, name: w.name })),
+      machines: this.obstacles.filter((ob) => ob.name && /truck|excavator/i.test(ob.name)).map((ob) => ({ x: ob.x, z: ob.z, name: ob.name! })),
+      edges,
+      edge: this.edges.nearest,
+      drill: o.drill,
+      drills: this.training.names(),
+      assessment: a.active || a.phase === 'done' ? { active: a.active, phase: a.phase, score: Math.round(a.score), passed: a.passed, elapsed: a.elapsed, checks: a.checks.map((k) => ({ label: k.label, done: k.done, optional: k.optional })), events: a.events.slice(-40) } : null,
+      replay: this.replay ? { t: this.replay.t, duration: this.replay.duration } : null,
+      hasRecord: !!this.lastRecord,
+    };
+  }
+
+  /** Ground heights on an n x n grid over a square (for the console's map). */
+  heightMap(cx: number, cz: number, half: number, n: number): Float32Array {
+    const out = new Float32Array(n * n);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const x = cx - half + ((i + 0.5) * 2 * half) / n;
+        const z = cz - half + ((j + 0.5) * 2 * half) / n;
+        out[j * n + i] = Math.abs(x - this.vehicle.x) < 60 && Math.abs(z - this.vehicle.z) < 60 ? this.ground.height(x, z) : this.terrain.coarseHeight(x, z);
+      }
+    }
+    return out;
   }
 
   /** Is the 360 display in front of the eyes (cab view, within 55 degrees of where the head points)? */
@@ -741,6 +1510,12 @@ export class MineScene {
     sp.beltR = v.v + (v.w * 2.55) / 2;
     sp.scrape = Math.min(1, cut * 0.8 + carry * 0.6);
     sp.backup = running && v.engaged && v.v < -0.15 ? 1 : 0;
+    this.hornHeld = !this.replay && this.input.horn && v.engine !== 'off';
+    sp.horn = this.hornHeld ? 1 : 0;
+    // The cab's beeper: the proximity system (a person close), a fault, the crest close while moving.
+    const prox = this.workers.detection ? this.workers.level : -1;
+    const near = this.edges.nearest < 6.5 && Math.abs(v.speed) > 0.1;
+    sp.beep = v.engine === 'off' || this.replay ? 0 : prox >= 2 ? 2 : prox >= 1 || v.hydraulicFault || v.overheat || near ? 1 : 0;
     if (v.shake > this.lastShake + 0.15) this.sound.hit(v.shake - this.lastShake);
     this.lastShake = v.shake;
 
@@ -775,7 +1550,8 @@ export class MineScene {
     place(sp.rear, 0, 1.6, 3.0, true, 0.3, 1500);
     const tr = this.truckSnd;
     const ex = this.excSnd;
-    this.traffic.sounds(v.x, v.z, tr, ex);
+    if (this.terrain.site) tr.on = ex.on = false;
+    else this.traffic.sounds(v.x, v.z, tr, ex);
     place(sp.truck, tr.x, tr.y, tr.z, false, 0, 0);
     sp.truck.gain = tr.on ? sp.truck.gain * 0.9 : 0;
     sp.truck.rpm = tr.rpm;
@@ -896,6 +1672,11 @@ let fogPatched = false;
  * better as plain exponential haze, capped so distant ridges stay as silhouettes.
  * Only scenes with FogExp2 use this chunk (the VOW scene has no fog).
  */
+function clock(seconds: number): string {
+  const s = Math.max(0, seconds);
+  return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+}
+
 function patchFog(): void {
   if (fogPatched) return;
   fogPatched = true;

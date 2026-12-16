@@ -13,6 +13,7 @@ import {
 } from 'three';
 import { clamp01, lerp, Simplex, smoothstep } from './noise';
 import { CLAY, COMPACTED, ROCK, SAND, SOIL, SOILS } from './soil';
+import type { SiteSurface } from './site/surface';
 import { inYard } from './training';
 
 /**
@@ -117,6 +118,11 @@ export class Terrain {
   private readonly hole = { value: new Vector4(1, 1, -1, -1) };
   /** Material for the fine patch: the same shading, without the hole. */
   patchMaterial!: MeshStandardMaterial;
+  /** An imported site in place of the pit (null: the pit). */
+  site: SiteSurface | null = null;
+  private group!: Group;
+  private mat!: MeshStandardMaterial;
+  private sunDir = new Vector3();
 
   constructor() {
     this.faces.push(...FACES);
@@ -290,6 +296,7 @@ export class Terrain {
 
   /** Height and surface info at pit-polar (rho, theta); x, z must match. */
   sample(rho: number, th: number, x: number, z: number, out: GroundSample = this.tmp): GroundSample {
+    if (this.site) return this.siteSample(x, z, out);
     this.profile(rho, th, x, z, out);
     // Haul ramps: a level road cut into (or built onto) the wall, with a berm on the drop side.
     for (const r of [this.up, this.down]) {
@@ -335,6 +342,38 @@ export class Terrain {
     if (thN > Math.PI / 2 - 0.45 && thN < Math.PI / 2 + 0.6) out.road = Math.max(out.road, 1 - smoothstep(ROAD_W - 2, ROAD_W + 2, Math.abs(rho - BENCH_ROAD_RHO)));
     if (rho < FLOOR_RHO) out.road = Math.max(out.road, 1 - smoothstep(6, 10, Math.abs(rho - FLOOR_LOOP_RHO)));
     return out;
+  }
+
+  /**
+   * An imported site: its heights inside the survey; outside it, an apron that
+   * levels out to the mean height round its edge. Faces where it is steeper than
+   * about 37 degrees.
+   */
+  private siteSample(x: number, z: number, out: GroundSample): GroundSample {
+    const s = this.site!;
+    const d = s.outside(x, z);
+    let h = s.height(x, z);
+    let face = 0;
+    if (d > 0) {
+      const t = smoothstep(0, 70, d);
+      h = lerp(h, s.edge, t) + t * (2.2 * this.noise.noise(x / 90, z / 90) + 0.5 * this.noise2.noise(x / 23, z / 23));
+    } else face = smoothstep(0.62, 0.95, s.slope(x, z));
+    out.h = h;
+    out.road = 0;
+    out.face = face;
+    out.ao = 1 - 0.12 * face;
+    return out;
+  }
+
+  /** Where the dozer may go: inside the pit's rim, or on an imported site and a little round it. */
+  inBounds(x: number, z: number, beyondRim: number): boolean {
+    return this.site ? this.site.inside(x, z, 40) : this.toPolar(x, z)[0] < this.rimRho + beyondRim;
+  }
+
+  /** Put an imported site in place of the pit (or the pit back, with null) and rebuild the meshes. */
+  setSite(site: SiteSurface | null): void {
+    this.site = site;
+    this.populate();
   }
 
   /** Hide the pit mesh over (x0, z0)-(x1, z1), where the fine ground patch is drawn. */
@@ -514,21 +553,45 @@ export class Terrain {
   build(sunDir: Vector3, gravel: Texture, rock: Texture): Group {
     const group = new Group();
     group.name = 'terrain';
-    const mat = terrainMaterial(gravel, rock, this.hole);
+    this.group = group;
+    this.mat = terrainMaterial(gravel, rock, this.hole);
     this.patchMaterial = terrainMaterial(gravel, rock, null);
     this.patchMaterial.polygonOffset = true;
     this.patchMaterial.polygonOffsetFactor = -1;
     this.patchMaterial.polygonOffsetUnits = -2;
-    const sunVis = new SunBaker(this, sunDir);
+    this.sunDir.copy(sunDir);
+    this.populate();
+    return group;
+  }
+
+  /** (Re)make the meshes and the baked sun from the ground as it is now: the pit, or an imported site. */
+  private populate(): void {
+    const group = this.group;
+    const mat = this.mat;
+    const site = this.site;
+    for (const ch of [...(this.coarse?.chunks ?? []), ...this.outerChunks]) for (const g of ch.lods) g.dispose();
+    for (const o of [...group.children]) {
+      group.remove(o);
+      if (o instanceof Mesh && o.userData.pond) o.geometry.dispose();
+    }
+    this.outerChunks = [];
+    const sunVis = new SunBaker(this, this.sunDir);
     this.sun = sunVis;
 
     // Pit mesh rings: dense on benches near the dozer and at every toe, crest and berm.
     const rings = new Set<number>();
-    for (let r = 0; r <= FLOOR_RHO; r += 4) rings.add(r);
-    for (let r = FLOOR_RHO; r <= this.rimRho + 4; r += 2) rings.add(r);
-    for (let r = DOZER_CREST - 16; r <= FACES[5].toe + 2; r += 1) rings.add(r);
-    for (const f of this.faces) for (const o of [-2, -0.8, 0, 1.25, 2.5, 3.75, 5, 5.6, 6.6, 7.4, 8.5]) rings.add(f.toe + o);
-    for (let r = this.rimRho + 6; r < 440; r += 6) rings.add(r);
+    if (site) {
+      // A site: even rings (1.5 m where it is, coarser beyond).
+      const reach = Math.max(...[site.box.x0, site.box.x1].map((x) => Math.abs(x) / KX), Math.abs(site.box.z0 - PZ), Math.abs(site.box.z1 - PZ));
+      for (let r = 0; r <= Math.min(430, reach + 20); r += 1.5) rings.add(r);
+      for (let r = Math.min(430, reach + 20) + 4; r < 440; r += 4) rings.add(r);
+    } else {
+      for (let r = 0; r <= FLOOR_RHO; r += 4) rings.add(r);
+      for (let r = FLOOR_RHO; r <= this.rimRho + 4; r += 2) rings.add(r);
+      for (let r = DOZER_CREST - 16; r <= FACES[5].toe + 2; r += 1) rings.add(r);
+      for (const f of this.faces) for (const o of [-2, -0.8, 0, 1.25, 2.5, 3.75, 5, 5.6, 6.6, 7.4, 8.5]) rings.add(f.toe + o);
+      for (let r = this.rimRho + 6; r < 440; r += 6) rings.add(r);
+    }
     rings.add(440); // the outer mesh starts on this exact ring
     const pitRings = dedupe([...rings].sort((a, b) => a - b), 0.35);
     const outerRings: number[] = [440];
@@ -538,7 +601,7 @@ export class Terrain {
     }
 
     const pit = this.grid(pitRings, 1024, sunVis);
-    const chunks = chunk(pit, 32, [pitRings.findIndex((r) => r >= DOZER_CREST)]);
+    const chunks = chunk(pit, 32, site ? [] : [pitRings.findIndex((r) => r >= DOZER_CREST)]);
     for (const c of chunks) {
       c.mesh = mesh(c.geo, mat);
       group.add(c.mesh);
@@ -553,6 +616,7 @@ export class Terrain {
       group.add(c.mesh);
     }
 
+    if (site) return;
     // Sump pond on the pit floor: still, reflective water.
     const pond = new Mesh(
       new CircleGeometry(1, 48),
@@ -563,8 +627,8 @@ export class Terrain {
     pond.position.set(px, FLOOR_H - 0.45, pz);
     pond.scale.set(26, 17, 1);
     pond.receiveShadow = true;
+    pond.userData.pond = true;
     group.add(pond);
-    return group;
   }
 
   /** A polar grid (rings x cols) with positions, normals, colours and baked sun visibility. */
@@ -650,6 +714,19 @@ export class Terrain {
     out.copy(sa).lerp(sb, smoothstep(0.75, 1, frac));
     const steep = clamp01(Math.max(face, smoothstep(0.85, 0.55, ny)));
     const R = Math.hypot(x, z);
+    if (this.site) {
+      // An imported site: its own colours where the survey had them, else bare ground, rock on the faces.
+      const s = this.site;
+      const flat = this.tintCol.copy(this.soilCol).lerp(this.benchCol, 0.5);
+      const scrub = smoothstep(0.2, 0.6, this.noise2.noise(x / 70, z / 70));
+      const d = s.outside(x, z);
+      if (d > 0) flat.lerp(this.scrubCol, scrub * 0.5 * smoothstep(0, 40, d));
+      out.lerp(flat, 1 - steep * 0.75);
+      if (s.colour(x, z, this.siteCol)) out.lerp(this.siteCol, 0.85 * (1 - steep * 0.4));
+      out.lerp(this.farCol, smoothstep(1500, 5000, R));
+      out.multiplyScalar(1 + 0.07 * this.noise2.noise(x / 11, z / 11));
+      return;
+    }
     if (y > RIM_H - 1 && this.toPolar(x, z)[0] > this.rimRho + 2) {
       // Natural ground beyond the rim, scrubby, fading to hazy far land.
       const scrub = smoothstep(0.2, 0.6, this.noise2.noise(x / 70, z / 70));
@@ -677,11 +754,12 @@ export class Terrain {
   }
 
   private readonly tintCol = new Color();
+  private readonly siteCol = new Color();
 
   /** Patches of sand (high) and clay (low) on the benches; 0 round the dozer's start and in the training yards. */
   private patch(x: number, z: number): number {
     const fade = smoothstep(28, 45, Math.hypot(x, z));
-    if (fade <= 0 || inYard(x, z, 6)) return 0;
+    if (fade <= 0 || (!this.site && inYard(x, z, 6))) return 0;
     return fade * (this.noise3.noise(x / 38, z / 38) + 0.25 * this.noise2.noise(x / 9 + 3, z / 9));
   }
 
@@ -693,6 +771,11 @@ export class Terrain {
   soilAt(x: number, y: number, z: number, road: number, face: number): number {
     if (face > 0.5) return ROCK;
     if (road > 0.5) return COMPACTED;
+    if (this.site) {
+      // A site: earth, with sand and clay in patches (what a survey can't tell).
+      const p = this.patch(x, z) * 0.8;
+      return p > PATCH ? SAND : p < -PATCH ? CLAY : SOIL;
+    }
     if (y < FLOOR_H + 3) return CLAY;
     if (y > RIM_H - 1 && this.toPolar(x, z)[0] > this.rimRho + 2) return SOIL;
     const p = this.patch(x, z);
@@ -846,12 +929,26 @@ export class SunBaker {
   private readonly dir: [number, number];
   private readonly rise: number;
 
+  /** Rays stop above this height (nothing higher to hit). */
+  private readonly top: number;
+
   constructor(t: Terrain, sun: Vector3) {
-    const ext = KX * (t.rimRho + 40);
-    this.x0 = -ext;
-    this.z0 = PZ - (t.rimRho + 40);
-    this.w = Math.ceil((2 * ext) / this.cell) + 1;
-    this.h = Math.ceil((2 * (t.rimRho + 40)) / this.cell) + 1;
+    const s = t.site;
+    if (s) {
+      const b = s.box;
+      this.x0 = b.x0 - 80;
+      this.z0 = b.z0 - 80;
+      this.w = Math.ceil((b.x1 - b.x0 + 160) / this.cell) + 1;
+      this.h = Math.ceil((b.z1 - b.z0 + 160) / this.cell) + 1;
+      this.top = Math.max(s.hi, s.edge + 3);
+    } else {
+      const ext = KX * (t.rimRho + 40);
+      this.x0 = -ext;
+      this.z0 = PZ - (t.rimRho + 40);
+      this.w = Math.ceil((2 * ext) / this.cell) + 1;
+      this.h = Math.ceil((2 * (t.rimRho + 40)) / this.cell) + 1;
+      this.top = RIM_H;
+    }
     this.hgt = new Float32Array(this.w * this.h);
     for (let j = 0; j < this.h; j++) {
       for (let i = 0; i < this.w; i++) this.hgt[j * this.w + i] = t.height(this.x0 + i * this.cell, this.z0 + j * this.cell);
@@ -876,10 +973,10 @@ export class SunBaker {
   }
 
   visibility(x: number, y: number, z: number): number {
-    if (y > RIM_H + 2) return 1;
+    if (y > this.top + 2) return 1;
     let vis = 1;
     let t = 1.2;
-    const maxT = (RIM_H + 20 - y) / this.rise;
+    const maxT = (this.top + 20 - y) / this.rise;
     while (t < maxT) {
       const ray = y + 0.35 + t * this.rise;
       const g = this.at(x + this.dir[0] * t, z + this.dir[1] * t);

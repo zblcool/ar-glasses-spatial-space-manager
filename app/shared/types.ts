@@ -233,4 +233,30 @@ export interface VowApi {
   modelLibrary(): Promise<LibraryModel[]>;
   /** Read one library model by id; null if it is gone. */
   readLibraryModel(id: string): Promise<ModelPayload | null>;
+  /** Dozer Cab: save an assessed run (JSON + CSV) under <userData>/runs/; the JSON's path, or null. */
+  saveRun(record: unknown, csv: string): Promise<string | null>;
+  /** Pick a saved run (open dialog) for replay; null if cancelled. */
+  openRun(): Promise<unknown | null>;
+  /** Show the folder the runs are saved in. */
+  showRuns(): void;
+  /** Pick a site survey (GeoTIFF DEM, point cloud, LandXML); null if cancelled. */
+  openSite(): Promise<SiteFile | null>;
+  /** One of the sample surveys shipped with the app, by file name; null if there is no such sample. */
+  readSiteSample(name: string): Promise<SiteFile | null>;
+  /** Open (or bring up) the instructor's console window. */
+  openInstructor(): void;
+  /** The cab: the run's state for the console. */
+  sendInstructorState(state: unknown): void;
+  /** The console: the run's state from the cab. */
+  onInstructorState(cb: (state: unknown) => void): () => void;
+  /** The console: a command for the cab. */
+  sendInstructorCommand(cmd: unknown): void;
+  /** The cab: a command from the console. */
+  onInstructorCommand(cb: (cmd: unknown) => void): () => void;
+}
+
+/** A site survey file as read from disk. */
+export interface SiteFile {
+  name: string;
+  data: ArrayBuffer;
 }

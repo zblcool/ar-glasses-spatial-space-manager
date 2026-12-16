@@ -18,7 +18,11 @@ export type DriveEvent =
   | 'lights'
   | 'belt'
   | 'assess'
-  | 'replay';
+  | 'replay'
+  | 'guidance'
+  | 'grade'
+  | 'instructor'
+  | 'site';
 
 /** Camera commands, each -1..1: zoom out (+) / in (-), up (+) / down (-), round right (+) / left (-). */
 export interface LookControls {
@@ -28,10 +32,11 @@ export interface LookControls {
 }
 
 /**
- * Camera keys (and Y, the 360 view; C, the seat belt; G, the assessed run; ⇧G, its replay):
- * taken whenever the mine is on screen, driving or not.
+ * Camera keys (and Y, the 360 view; G, the assessed run; ⇧G, its replay; O, the AR guidance;
+ * P, the instructor's console; ⇧P, a site survey): taken whenever the mine is on screen, driving
+ * or not. (C, the seat belt, is a driving key: parked, C still opens the control center.)
  */
-const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL', 'KeyY', 'KeyC', 'KeyG']);
+const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL', 'KeyY', 'KeyG', 'KeyO', 'KeyP']);
 
 /** Keys the dozer takes while driving (event.code, so any keyboard layout). */
 const DRIVE_KEYS = new Set([
@@ -45,6 +50,8 @@ const DRIVE_KEYS = new Set([
   'KeyT',
   'KeyR',
   'KeyF',
+  'KeyX',
+  'KeyC',
   'Space',
   'ArrowUp',
   'ArrowDown',
@@ -103,6 +110,9 @@ export class DriveInput {
     return this.keys.has(code) || this.lookKeys.has(code);
   }
 
+  /** Shift was held with the last X (clear the grade instead of setting it). */
+  shiftHeld = false;
+
   /** The horn is held (Space, or L3 on a pad). */
   get horn(): boolean {
     return this.keys.has('Space') || this.padHorn;
@@ -140,10 +150,12 @@ export class DriveInput {
         if (!e.repeat) this.events.push('view');
       } else if (c === 'KeyY') {
         if (!e.repeat) this.events.push(e.shiftKey ? 'camera' : 'seeThrough');
-      } else if (c === 'KeyC') {
-        if (!e.repeat) this.events.push('belt');
       } else if (c === 'KeyG') {
         if (!e.repeat) this.events.push(e.shiftKey ? 'replay' : 'assess');
+      } else if (c === 'KeyO') {
+        if (!e.repeat) this.events.push('guidance');
+      } else if (c === 'KeyP') {
+        if (!e.repeat) this.events.push(e.shiftKey ? 'site' : 'instructor');
       } else this.lookKeys.add(c === 'KeyZ' && e.shiftKey ? 'ZoomIn' : c);
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -164,6 +176,11 @@ export class DriveInput {
         else if (c === 'KeyR') this.events.push('ripper');
         else if (c === 'KeyF') this.events.push('lights');
         else if (c === 'Space') this.events.push('horn');
+        else if (c === 'KeyC') this.events.push('belt');
+        else if (c === 'KeyX') {
+          this.shiftHeld = e.shiftKey;
+          this.events.push('grade');
+        }
       }
       if (this.driving) this.keys.add(c);
     }

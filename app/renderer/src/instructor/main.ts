@@ -1,0 +1,453 @@
+/**
+ * The instructor's console: a window on the laptop's own screen while the
+ * trainee is in the Dozer Cab on the glasses. It shows the run live (a map
+ * with the machine, where the operator is looking, people, crest edges, the
+ * score and every deduction) and sends things into it: people walking into
+ * blind spots, faults, fog and night, drills, a message, a site survey.
+ *
+ * It talks to the cab through window.vow (Electron's main process relays it;
+ * in a plain browser, a BroadcastChannel to the cab's tab).
+ */
+import type { RunEvent, RunRecord } from '../scene/mine/assessment';
+import type { ConsoleMessage, InstructorCommand, MineSnapshot } from '../scene/mine/MineScene';
+import { SAMPLE_SITES } from '../scene/mine/site/samples';
+import { inElectron, vow } from '../vow';
+import './style.css';
+
+const $ = <T extends HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
+const send = (c: InstructorCommand) => vow.sendInstructorCommand(c);
+const clock = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
+const deg = (r: number) => `${((r * 180) / Math.PI).toFixed(1)}°`;
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+document.querySelector('#app')!.innerHTML = `
+<header>
+  <div class="brand"><b>VOW</b> Instructor console <span class="sub">Dozer Cab</span></div>
+  <div id="site" class="site">—</div>
+  <div id="link" class="link off">waiting for the cab…</div>
+</header>
+<main>
+  <section class="mapwrap">
+    <canvas id="map"></canvas>
+    <div class="maptools">
+      <button id="follow" class="on" title="Keep the machine in the middle">Follow</button>
+      <button id="whole" title="The whole site">Whole site</button>
+      <button id="refresh" title="Fetch the ground again (pushed soil)">Refresh map</button>
+    </div>
+    <div class="legend">
+      <span><i class="dot dozer"></i>Dozer · cone: where the operator looks</span>
+      <span><i class="dot crest"></i>Crest edge</span>
+      <span><i class="dot person"></i>Person (green · amber · red: distance)</span>
+      <span><i class="dot machine"></i>Truck / excavator</span>
+    </div>
+    <div id="hud" class="hud"></div>
+  </section>
+  <aside>
+    <div class="card">
+      <h2>Assessed run</h2>
+      <div class="row">
+        <input id="operator" placeholder="Operator name" maxlength="40" />
+        <button id="assess" class="primary">Start run</button>
+      </div>
+      <div id="score" class="score"><span class="big">—</span><span class="phase">No run yet. Start one, then watch the pre-start checks tick off.</span></div>
+      <ul id="checks" class="checks"></ul>
+      <div class="row">
+        <button id="save">Save record</button>
+        <button id="replay">Replay last run</button>
+        <button id="open">Replay a file…</button>
+        ${inElectron ? '<button id="runs">Runs folder</button>' : ''}
+      </div>
+      <ol id="events" class="events"></ol>
+    </div>
+    <div class="card">
+      <h2>Inject</h2>
+      <div class="label">A person walks in</div>
+      <div class="row wrap">
+        <button data-worker="rear">Behind</button>
+        <button data-worker="left">Left blind spot</button>
+        <button data-worker="right">Right side</button>
+        <button data-worker="front">In front</button>
+        <button data-worker="path">Across the path</button>
+        <button id="clear" class="quiet">Clear people</button>
+      </div>
+      <div class="label">Faults and conditions</div>
+      <div class="row wrap">
+        <button id="hyd" class="toggle">Hydraulic failure</button>
+        <button id="heat" class="toggle">Engine overheat</button>
+        <button id="fog" class="toggle">Fog</button>
+        <button id="night" class="toggle">Night</button>
+        <button id="detect" class="toggle">Proximity detection</button>
+      </div>
+      <div class="label">Message to the cab</div>
+      <div class="row">
+        <input id="msg" placeholder="e.g. Stop. Walk around the machine." maxlength="90" />
+        <button id="sendmsg">Send</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Machine</h2>
+      <dl id="machine" class="machine"></dl>
+    </div>
+    <div class="card">
+      <h2>Drills &amp; site</h2>
+      <div class="row">
+        <select id="drill"></select>
+        <button id="drillgo">Start drill</button>
+        <button id="reset" class="quiet">Machine to start</button>
+      </div>
+      <div class="label">Import a site survey (GeoTIFF DEM · point cloud XYZ / CSV / PLY · LandXML TIN)</div>
+      <div id="samples" class="row wrap"></div>
+      <div class="row">
+        <button id="sitefile">Load a survey file…</button>
+        <button id="pit" class="quiet">Built-in open pit</button>
+      </div>
+    </div>
+  </aside>
+</main>`;
+
+// ---- state -------------------------------------------------------------------
+
+let snap: MineSnapshot | null = null;
+let lastAt = 0;
+const trail: Array<[number, number]> = [];
+let lastTrail = 0;
+/** The whole site's map (hillshade) and the latest close-up round the machine. */
+interface Layer {
+  canvas: HTMLCanvasElement;
+  cx: number;
+  cz: number;
+  half: number;
+}
+let siteLayer: Layer | null = null;
+let patchLayer: Layer | null = null;
+let siteName = '';
+
+const view = { cx: 0, cz: 0, scale: 2, follow: true };
+
+// ---- messages from the cab -----------------------------------------------------
+
+vow.onInstructorState((m) => {
+  const msg = m as ConsoleMessage;
+  if (!msg || typeof msg !== 'object') return;
+  lastAt = performance.now();
+  if (msg.kind === 'snapshot') {
+    snap = msg.snap;
+    const d = snap.dozer;
+    if (snap.t - lastTrail > 0.5 || snap.t < lastTrail) {
+      if (snap.t < lastTrail) trail.length = 0;
+      lastTrail = snap.t;
+      trail.push([d.x, d.z]);
+      if (trail.length > 3000) trail.splice(0, trail.length - 3000);
+    }
+    panels();
+  } else if (msg.kind === 'map') {
+    const layer = { canvas: shade(msg.heights, msg.n, msg.half), cx: msg.cx, cz: msg.cz, half: msg.half };
+    if (msg.whole) {
+      siteLayer = layer;
+      patchLayer = null;
+      if (msg.site !== siteName) {
+        siteName = msg.site;
+        trail.length = 0;
+        fitWhole();
+      }
+      $('#site').textContent = msg.site;
+    } else patchLayer = layer;
+  }
+});
+send({ type: 'map' });
+
+/** Hillshade coloured by height, contours every 2 m (0.5 m close up). */
+function shade(h: number[], n: number, half: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = c.height = n;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(n, n);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const y of h) {
+    lo = Math.min(lo, y);
+    hi = Math.max(hi, y);
+  }
+  const cell = (2 * half) / n;
+  const step = half >= 100 ? 5 : 1;
+  const at = (i: number, j: number) => h[Math.max(0, Math.min(n - 1, j)) * n + Math.max(0, Math.min(n - 1, i))];
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const y = at(i, j);
+      const dx = (at(i + 1, j) - at(i - 1, j)) / (2 * cell);
+      const dz = (at(i, j + 1) - at(i, j - 1)) / (2 * cell);
+      // Light from the north-west, high.
+      const len = Math.hypot(dx, dz, 1);
+      const lit = Math.max(0, (dx * 0.5 + dz * 0.5 + 1) / len / 1.22);
+      const t = hi > lo ? (y - lo) / (hi - lo) : 0.5;
+      // Low: dark ochre; high: pale sand.
+      let r = 92 + 120 * t;
+      let gg = 74 + 100 * t;
+      let b = 58 + 74 * t;
+      const k = 0.45 + 0.75 * lit;
+      r *= k;
+      gg *= k;
+      b *= k;
+      const band = Math.floor(y / step);
+      if (band !== Math.floor(at(i + 1, j) / step) || band !== Math.floor(at(i, j + 1) / step)) {
+        r = r * 0.72;
+        gg = gg * 0.72;
+        b = b * 0.72;
+      }
+      const q = (j * n + i) * 4;
+      img.data[q] = r;
+      img.data[q + 1] = gg;
+      img.data[q + 2] = b;
+      img.data[q + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+// ---- the map -------------------------------------------------------------------
+
+const cv = $<HTMLCanvasElement>('#map');
+const ctx = cv.getContext('2d')!;
+
+function fitWhole(): void {
+  const l = siteLayer;
+  if (!l) return;
+  view.cx = l.cx;
+  view.cz = l.cz;
+  view.scale = Math.min(cv.clientWidth, cv.clientHeight) / (2 * l.half);
+  setFollow(false);
+}
+
+function setFollow(on: boolean): void {
+  view.follow = on;
+  $('#follow').classList.toggle('on', on);
+}
+
+function draw(): void {
+  requestAnimationFrame(draw);
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth;
+  const H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr);
+    cv.height = Math.round(H * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#14181b';
+  ctx.fillRect(0, 0, W, H);
+  if (snap && view.follow) {
+    view.cx += (snap.dozer.x - view.cx) * 0.15;
+    view.cz += (snap.dozer.z - view.cz) * 0.15;
+  }
+  const s = view.scale;
+  const X = (x: number) => W / 2 + (x - view.cx) * s;
+  const Y = (z: number) => H / 2 + (z - view.cz) * s;
+  ctx.imageSmoothingEnabled = true;
+  for (const l of [siteLayer, patchLayer]) {
+    if (!l) continue;
+    ctx.drawImage(l.canvas, X(l.cx - l.half), Y(l.cz - l.half), 2 * l.half * s, 2 * l.half * s);
+  }
+  // Scale bar.
+  const bar = [5, 10, 20, 50, 100, 200].find((m) => m * s > 70) ?? 500;
+  ctx.fillStyle = 'rgba(0,0,0,.5)';
+  ctx.fillRect(12, H - 34, bar * s + 16, 24);
+  ctx.fillStyle = '#e8e2d6';
+  ctx.fillRect(20, H - 18, bar * s, 3);
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillText(`${bar} m`, 22, H - 22);
+  ctx.fillText('N ↑', W - 36, 20);
+  if (!snap) return;
+  // Crest edges.
+  ctx.fillStyle = '#ff4b3e';
+  for (let i = 0; i < snap.edges.length; i += 2) {
+    ctx.beginPath();
+    ctx.arc(X(snap.edges[i]), Y(snap.edges[i + 1]), Math.max(1.5, 0.6 * s), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Trail.
+  if (trail.length > 1) {
+    ctx.strokeStyle = 'rgba(255, 210, 80, .55)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    trail.forEach(([x, z], i) => (i ? ctx.lineTo(X(x), Y(z)) : ctx.moveTo(X(x), Y(z))));
+    ctx.stroke();
+  }
+  // Deductions where they happened.
+  for (const e of snap.assessment?.events ?? []) {
+    if (e.severity === 'info') continue;
+    ctx.fillStyle = e.severity === 'critical' || e.severity === 'major' ? '#ff4b3e' : '#ffb21a';
+    ctx.fillRect(X(e.x) - 3, Y(e.z) - 3, 6, 6);
+  }
+  // Machines.
+  for (const m of snap.machines) {
+    ctx.fillStyle = '#9aa3a8';
+    ctx.fillRect(X(m.x) - 3.5 * s, Y(m.z) - 3.5 * s, 7 * s, 7 * s);
+  }
+  // The dozer: body, blade, the operator's gaze.
+  const d = snap.dozer;
+  ctx.save();
+  ctx.translate(X(d.x), Y(d.z));
+  ctx.rotate(-d.yaw);
+  const k = Math.max(s, 2.2);
+  // Gaze: 70-degree cone, 30 m.
+  const g = snap.head.yaw;
+  ctx.fillStyle = 'rgba(120, 200, 255, .22)';
+  ctx.beginPath();
+  ctx.moveTo(0, -0.6 * k);
+  ctx.arc(0, -0.6 * k, 30 * k, -Math.PI / 2 - g - 0.6, -Math.PI / 2 - g + 0.6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#f2c230';
+  ctx.strokeStyle = '#1a1a1a';
+  ctx.lineWidth = 1;
+  ctx.fillRect(-1.6 * k, -2.9 * k, 3.2 * k, 6.4 * k);
+  ctx.strokeRect(-1.6 * k, -2.9 * k, 3.2 * k, 6.4 * k);
+  ctx.fillStyle = '#d9a514';
+  ctx.fillRect(-2.2 * k, -5 * k, 4.4 * k, 0.9 * k);
+  ctx.restore();
+  // People and their distance rings.
+  for (const w of snap.workers) {
+    const col = w.state === 'down' ? '#000' : w.level >= 2 ? '#ff4b3e' : w.level >= 1 ? '#ffb21a' : '#4be08a';
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(X(w.x), Y(w.z), Math.max(4, 0.8 * s), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.fillText(w.state === 'down' ? `${w.name} · STRUCK` : w.name, X(w.x) + 8, Y(w.z) - 6);
+  }
+  // Signal.
+  const age = (performance.now() - lastAt) / 1000;
+  const link = $('#link');
+  link.classList.toggle('off', age > 2);
+  link.textContent = age > 2 ? 'no signal from the cab (is the Dozer Cab open?)' : `live · ${clock(snap.t)}`;
+}
+requestAnimationFrame(draw);
+
+cv.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const f = Math.exp(-e.deltaY * 0.0015);
+  // Keep the point under the mouse where it is.
+  const r = cv.getBoundingClientRect();
+  const mx = (e.clientX - r.left - r.width / 2) / view.scale + view.cx;
+  const mz = (e.clientY - r.top - r.height / 2) / view.scale + view.cz;
+  view.scale = Math.max(0.3, Math.min(40, view.scale * f));
+  view.cx = mx - (e.clientX - r.left - r.width / 2) / view.scale;
+  view.cz = mz - (e.clientY - r.top - r.height / 2) / view.scale;
+});
+let drag: { x: number; y: number; cx: number; cz: number } | null = null;
+cv.addEventListener('pointerdown', (e) => {
+  drag = { x: e.clientX, y: e.clientY, cx: view.cx, cz: view.cz };
+  cv.setPointerCapture(e.pointerId);
+});
+cv.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 3) setFollow(false);
+  view.cx = drag.cx - (e.clientX - drag.x) / view.scale;
+  view.cz = drag.cz - (e.clientY - drag.y) / view.scale;
+});
+cv.addEventListener('pointerup', () => (drag = null));
+$('#follow').onclick = () => {
+  setFollow(!view.follow);
+  if (view.follow) view.scale = Math.max(view.scale, 3);
+};
+$('#whole').onclick = fitWhole;
+$('#refresh').onclick = () => send({ type: 'map' });
+
+// ---- panels --------------------------------------------------------------------
+
+let drillsShown = '';
+function panels(): void {
+  const s = snap!;
+  const d = s.dozer;
+  const a = s.assessment;
+  // Assessment.
+  $('#assess').textContent = a?.active ? 'End run' : 'Start run';
+  $('#assess').classList.toggle('danger', !!a?.active);
+  const sc = $('#score');
+  if (a) {
+    const col = a.score >= 75 ? 'pass' : 'fail';
+    sc.innerHTML = `<span class="big ${col}">${a.score}</span><span class="phase">${a.active ? (a.phase === 'prestart' ? 'Pre-start checks' : 'Operating') : a.passed ? 'Run over · PASS' : 'Run over · FAIL'} · ${clock(a.elapsed)}<br><small>pass mark 75</small></span>`;
+    $('#checks').innerHTML = a.checks.map((c) => `<li class="${c.done ? 'done' : ''}">${c.done ? '✔' : '○'} ${esc(c.label)}${c.optional ? ' <small>(dark)</small>' : ''}</li>`).join('');
+    $('#events').innerHTML = [...a.events]
+      .reverse()
+      .map((e: RunEvent) => `<li class="${e.severity}"><time>${clock(e.t)}</time>${e.severity === 'info' ? '' : `<b>${e.severity}</b> `}${esc(e.text)}</li>`)
+      .join('');
+  }
+  $('#replay').textContent = s.replay ? `Stop replay (${clock(s.replay.t)} / ${clock(s.replay.duration)})` : 'Replay last run';
+  ($('#replay') as HTMLButtonElement).disabled = !s.hasRecord && !s.replay;
+  // Toggles.
+  $('#hyd').classList.toggle('on', s.faults.hydraulic);
+  $('#heat').classList.toggle('on', s.faults.overheat);
+  $('#fog').classList.toggle('on', s.weather.fog);
+  $('#night').classList.toggle('on', s.weather.night);
+  $('#detect').classList.toggle('on', s.detection);
+  // Machine.
+  const rows: Array<[string, string, string?]> = [
+    ['Engine', `${d.engine} · ${Math.round(d.rpm)} rpm`],
+    ['Driving', d.driving ? `yes · ${d.gear}` : 'parked'],
+    ['Speed', `${(Math.abs(d.speed) * 3.6).toFixed(1)} km/h${d.speed < -0.05 ? ' reverse' : ''}`],
+    ['Blade load', `${d.load.toFixed(1)} / ${d.stall.toFixed(0)} m³`, d.load > 0.9 * d.stall ? 'warn' : undefined],
+    ['Blade', `${d.lift > 0 ? '+' : ''}${d.lift.toFixed(2)} m`],
+    ['Ripper', d.ripper > 0.5 ? 'down' : 'up'],
+    ['Pitch / roll', `${deg(d.pitch)} / ${deg(d.roll)}`, Math.abs(d.roll) > 0.26 ? 'bad' : Math.abs(d.roll) > 0.17 ? 'warn' : undefined],
+    ['Ground', `${d.ground} · cutting ${d.cutting}`],
+    ['Crest', Number.isFinite(s.edge) && s.edge < 30 ? `${s.edge.toFixed(1)} m` : '—', s.edge < 6.5 ? 'bad' : s.edge < 9 ? 'warn' : undefined],
+    ['Belt / lights', `${s.belt ? 'belt on' : 'NO BELT'} · lights ${s.lights ? 'on' : 'off'}`, s.belt ? undefined : 'warn'],
+    ['Operator looks', `${deg(s.head.yaw)} ${s.head.yaw > 0.1 ? 'left' : s.head.yaw < -0.1 ? 'right' : 'ahead'} · view ${s.view}`],
+    ['Drill', s.drill ? `${s.drill.name} · ${Math.round(s.drill.score * 100)} % on grade` : '—'],
+  ];
+  $('#machine').innerHTML = rows.map(([k, v, c]) => `<dt>${k}</dt><dd class="${c ?? ''}">${esc(v)}</dd>`).join('');
+  const names = s.drills.join('|');
+  if (names !== drillsShown) {
+    drillsShown = names;
+    $('#drill').innerHTML = s.drills.map((n, i) => `<option value="${i}">${i + 1}. ${esc(n)}</option>`).join('') + '<option value="-1">Free driving (no drill)</option>';
+  }
+}
+
+// ---- commands ------------------------------------------------------------------
+
+$('#assess').onclick = () => {
+  const on = !snap?.assessment?.active;
+  send({ type: 'assess', on, operator: ($('#operator') as HTMLInputElement).value.trim() || undefined });
+};
+$('#save').onclick = () => send({ type: 'save' });
+$('#replay').onclick = () => send({ type: 'replay', on: !snap?.replay });
+$('#open').onclick = async () => {
+  const r = (await vow.openRun()) as RunRecord | null;
+  if (r && Array.isArray(r.track)) send({ type: 'replayRecord', record: r });
+};
+document.querySelector<HTMLButtonElement>('#runs')?.addEventListener('click', () => vow.showRuns());
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-worker]')) b.onclick = () => send({ type: 'worker', script: b.dataset.worker as 'rear' });
+$('#clear').onclick = () => send({ type: 'clearWorkers' });
+$('#hyd').onclick = () => send({ type: 'fault', what: 'hydraulic', on: !snap?.faults.hydraulic });
+$('#heat').onclick = () => send({ type: 'fault', what: 'overheat', on: !snap?.faults.overheat });
+$('#fog').onclick = () => send({ type: 'weather', fog: !snap?.weather.fog });
+$('#night').onclick = () => send({ type: 'weather', night: !snap?.weather.night });
+$('#detect').onclick = () => send({ type: 'detection', on: !snap?.detection });
+const sendMsg = () => {
+  const t = ($('#msg') as HTMLInputElement).value.trim();
+  if (!t) return;
+  send({ type: 'message', text: t });
+  ($('#msg') as HTMLInputElement).value = '';
+};
+$('#sendmsg').onclick = sendMsg;
+$('#msg').addEventListener('keydown', (e) => e.key === 'Enter' && sendMsg());
+$('#drillgo').onclick = () => send({ type: 'drill', i: Number(($('#drill') as HTMLSelectElement).value) });
+$('#reset').onclick = () => send({ type: 'reset' });
+$('#samples').innerHTML = SAMPLE_SITES.map((s) => `<button data-sample="${s.file}" title="${s.kind}">${esc(s.label)}<small>${esc(s.kind)}</small></button>`).join('');
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-sample]')) {
+  b.onclick = async () => {
+    const f = await vow.readSiteSample(b.dataset.sample!);
+    if (f) send({ type: 'site', name: f.name, data: f.data });
+  };
+}
+$('#sitefile').onclick = async () => {
+  const f = await vow.openSite();
+  if (f) send({ type: 'site', name: f.name, data: f.data });
+};
+$('#pit').onclick = () => send({ type: 'pit' });

@@ -545,6 +545,23 @@ export class Vehicle {
     return out;
   }
 
+  /** Put the machine where a recording had it (replay): no physics. */
+  setPose(x: number, y: number, z: number, yaw: number, pitch: number, roll: number, lift: number, tilt: number, ripper: number, speed: number, rpm: number): void {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+    this.yaw = yaw;
+    this.pitch = pitch;
+    this.roll = roll;
+    this.lift = lift;
+    this.tilt = tilt;
+    this.ripper = ripper;
+    this.v = speed;
+    this.rpm = rpm;
+    this.accelPitch = 0;
+    this.updateMatrix();
+  }
+
   private updateMatrix(): void {
     this.q.setFromEuler(this.e.set(this.pitch + this.accelPitch, this.yaw, this.roll, 'YXZ'));
     this.matrix.compose(this.a.set(this.x, this.y, this.z), this.q, this.one);
@@ -603,4 +620,28 @@ export function boxesOverlap(dx: number, dz: number, yawA: number, ax: number, a
     if (d > ra + rb) return false;
   }
   return true;
+}
+
+/** How far a point is outside the dozer's footprint (blade to ripper) at (x, z, yaw) (m; 0 inside). */
+export function footprintDistance(x: number, z: number, yaw: number, px: number, pz: number): number {
+  const s = Math.sin(yaw);
+  const c = Math.cos(yaw);
+  const dx = px - (x + BOX.cz * s);
+  const dz = pz - (z + BOX.cz * c);
+  const lx = dx * c - dz * s;
+  const lz = dx * s + dz * c;
+  const qx = Math.max(0, Math.abs(lx) - BOX.hx);
+  const qz = Math.max(0, Math.abs(lz) - BOX.hz);
+  return Math.hypot(qx, qz);
+}
+
+/** Where a point is round the dozer: which side, as the operator would say it. */
+export function sideOf(x: number, z: number, yaw: number, px: number, pz: number): 'front' | 'rear' | 'left' | 'right' {
+  const dx = px - x;
+  const dz = pz - z;
+  // Forward is (-sin yaw, -cos yaw); right is (cos yaw, -sin yaw).
+  const f = -dx * Math.sin(yaw) - dz * Math.cos(yaw);
+  const r = dx * Math.cos(yaw) - dz * Math.sin(yaw);
+  if (Math.abs(f) * 0.8 > Math.abs(r)) return f > 0 ? 'front' : 'rear';
+  return r > 0 ? 'right' : 'left';
 }

@@ -63,6 +63,8 @@ const BLEND = 3;
 interface Drill {
   name: string;
   how: string;
+  /** The job in short steps, for the task card. */
+  steps: string[];
   yard: number;
   /** Scoring rectangle in the yard frame (a along the bench, b across). */
   a0: number;
@@ -187,6 +189,7 @@ const DRILLS: Drill[] = [
   {
     name: 'Stockpile',
     how: 'shape the heap into a neat trapezoid: flat top 1.2 m up, straight 1:2 sides, clean floor round it',
+    steps: ['Push the long, low end back into the heap', 'Take the lumps off the top down to 1.2 m', 'Trim the sides straight at 1:2', 'Clean the floor round the toe'],
     yard: 0,
     a0: -SP.ta - SP.h * SP.run - 1.5,
     a1: SP.ta + SP.h * SP.run + 1.5,
@@ -225,6 +228,7 @@ const DRILLS: Drill[] = [
   {
     name: 'Pad',
     how: 'spread the dumped loads, fill the hollows, level the pad flat (±8 cm); push the spare soil off its end',
+    steps: ['Spread each dumped load', 'Fill the hollows from them (follow the arrows)', 'Level to ±8 cm on the lightbars', 'Push what is left off the end'],
     yard: 1,
     a0: PAD.a0,
     a1: PAD.a1,
@@ -256,6 +260,7 @@ const DRILLS: Drill[] = [
   {
     name: 'Trench',
     how: 'push the spoil heap into the trench and leave it level with the ground (±10 cm)',
+    steps: ['Push the spoil ridge square into the trench', 'Short pushes, from one end along', 'Track over the fill, then level it to ±10 cm'],
     yard: 1,
     a0: TR.a - TR.w - TR.wall - 1,
     a1: TR.spoil + 2.5,
@@ -286,6 +291,7 @@ const DRILLS: Drill[] = [
   {
     name: 'Ground types',
     how: 'six lanes: sand, earth, wet clay, shot rock, road base, rock. In each, cut the low bank level and push the windrow off the far end. Watch the push limit change; in the rock lane lower the ripper (R) and rip first',
+    steps: ['Push each windrow off the far end, cut the bank level', 'Sand runs off the ends; clay sticks: smaller loads, 1st', 'Road base: thin cuts. Rock: rip first (R)', 'Rip in passes about 1.5 m apart, then doze'],
     yard: 0,
     a0: LANE.a0,
     a1: LANE.a0 + LANES.length * LANE.w,
@@ -339,6 +345,9 @@ export class Training {
   score = 0;
   private cutVol = 0;
   private fillVol = 0;
+  /** Where the most is left to cut, and to fill (mine frame), from the last map update. */
+  cutAt: [number, number] | null = null;
+  fillAt: [number, number] | null = null;
   /** Messages for the user. */
   onToast: (msg: string) => void = () => {};
 
@@ -357,6 +366,11 @@ export class Training {
 
   get name(): string {
     return this.current >= 0 ? DRILLS[this.current].name : '';
+  }
+
+  /** Every drill's name, in order. */
+  names(): string[] {
+    return DRILLS.map((d) => d.name);
   }
 
   /** Mine coordinates of a yard point (a along the bench, b across). */
@@ -564,6 +578,9 @@ export class Training {
     let all = 0;
     let cut = 0;
     let fill = 0;
+    let maxCut = d.tol * 1.5;
+    let maxFill = d.tol * 1.5;
+    this.cutAt = this.fillAt = null;
     const cell = MAP_CELL * MAP_CELL;
     for (let j = 0; j <= nb; j++) {
       for (let i = 0; i <= na; i++) {
@@ -582,6 +599,13 @@ export class Training {
           C.set([0.25, 1, 0.45, 0.22], k * 4);
         } else {
           const m = Math.min(1, (Math.abs(e) - d.tol) / 0.6);
+          if (e > maxCut) {
+            maxCut = e;
+            this.cutAt = [x, z];
+          } else if (-e > maxFill) {
+            maxFill = -e;
+            this.fillAt = [x, z];
+          }
           if (e > 0) {
             cut += (e - d.tol) * cell;
             C.set([1, 0.35 - 0.25 * m, 0.2 - 0.15 * m, 0.25 + 0.35 * m], k * 4);
@@ -629,6 +653,26 @@ export class Training {
       bladeR: end(1),
       tolerance: d.tol,
     };
+  }
+
+  /** The design height at (x, z) (mine frame), or null off the current drill's work. */
+  designAt(x: number, z: number): number | null {
+    if (this.current < 0) return null;
+    const d = DRILLS[this.current];
+    const y = YARDS[d.yard];
+    const [a, b] = this.local(y, x, z);
+    if (a < d.a0 || a > d.a1 || b < d.b0 || b > d.b1) return null;
+    return y.floor + d.design(a, b);
+  }
+
+  get tolerance(): number {
+    return this.current >= 0 ? DRILLS[this.current].tol : 0.05;
+  }
+
+  /** The drill's steps, short, for the task card. */
+  steps(): string[] {
+    if (this.current < 0) return [];
+    return DRILLS[this.current].steps;
   }
 
   /** The drill's instructions. */

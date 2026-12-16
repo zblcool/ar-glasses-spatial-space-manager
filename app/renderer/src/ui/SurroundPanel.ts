@@ -84,11 +84,11 @@ export class SurroundPanel {
   }
 
   /** Is the picture on screen and in front of the eyes (within 50° of where the head points)? */
-  watched(camera: Camera): boolean {
+  watched(camera: Camera, deg = 50): boolean {
     if (!this.root.visible || !this.open) return false;
     const eye = camera.getWorldPosition(this.tmp);
     const at = this.picture.getWorldPosition(this.tmp2).sub(eye).normalize();
-    return camera.getWorldDirection(eye).dot(at) > Math.cos((50 * Math.PI) / 180);
+    return camera.getWorldDirection(eye).dot(at) > Math.cos((deg * Math.PI) / 180);
   }
 
   private drawFrame(): void {

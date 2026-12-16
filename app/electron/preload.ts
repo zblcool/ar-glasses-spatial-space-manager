@@ -38,6 +38,16 @@ const api: VowApi = {
   lastModel: () => ipcRenderer.invoke('model:last'),
   modelLibrary: () => ipcRenderer.invoke('model:library'),
   readLibraryModel: (id) => ipcRenderer.invoke('model:read-library', id),
+  saveRun: (record, csv) => ipcRenderer.invoke('run:save', record, csv),
+  openRun: () => ipcRenderer.invoke('run:open'),
+  showRuns: () => ipcRenderer.send('run:folder'),
+  openSite: () => ipcRenderer.invoke('site:open'),
+  readSiteSample: (name) => ipcRenderer.invoke('site:sample', name),
+  openInstructor: () => ipcRenderer.send('instructor:open'),
+  sendInstructorState: (state) => ipcRenderer.send('instructor:state', state),
+  onInstructorState: (cb) => subscribe<unknown>('instructor:state', cb),
+  sendInstructorCommand: (cmd) => ipcRenderer.send('instructor:command', cmd),
+  onInstructorCommand: (cb) => subscribe<unknown>('instructor:command', cb),
 };
 
 contextBridge.exposeInMainWorld('vow', api);
