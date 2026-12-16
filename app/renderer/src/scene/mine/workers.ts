@@ -22,6 +22,10 @@ export interface DozerPose {
   z: number;
   yaw: number;
   speed: number;
+  /** How far a point is outside the machine (the dozer's footprint if not given). */
+  gap?: (px: number, pz: number) => number;
+  /** How much longer the machine is than the dozer (the scripts stretch fore and aft). */
+  length?: number;
 }
 
 /** Something that happened to a worker this frame. */
@@ -123,7 +127,8 @@ export class Worker {
     const rx = Math.cos(d.yaw);
     const rz = -Math.sin(d.yaw);
     // A point at `f` metres forward and `r` metres right of the dozer's centre.
-    const at = (f: number, r: number, pause = 0): [number, number, number] => [d.x + fx * f + rx * r, d.z + fz * f + rz * r, pause];
+    const k = d.length ?? 1;
+    const at = (f: number, r: number, pause = 0): [number, number, number] => [d.x + fx * f * k + rx * r, d.z + fz * f * k + rz * r, pause];
     switch (this.script) {
       case 'rear':
         // Comes up from behind on the left, crosses close behind the ripper, stops there, then goes off right.
@@ -295,7 +300,7 @@ export class Workers {
         continue;
       }
       if (w.state === 'down') continue;
-      const gap = footprintDistance(d.x, d.z, d.yaw, w.x, w.z);
+      const gap = d.gap ? d.gap(w.x, w.z) : footprintDistance(d.x, d.z, d.yaw, w.x, w.z);
       // Struck: inside the footprint (with a body's width) while the machine moves.
       if (gap < 0.3 && Math.abs(d.speed) > 0.03) {
         w.fall(d);
@@ -318,7 +323,7 @@ export class Workers {
     if (!this.detection) return out;
     for (const w of this.list) {
       if (w.state === 'gone') continue;
-      const gap = footprintDistance(d.x, d.z, d.yaw, w.x, w.z);
+      const gap = d.gap ? d.gap(w.x, w.z) : footprintDistance(d.x, d.z, d.yaw, w.x, w.z);
       if (gap > 30 && w.state !== 'down') continue;
       const lvl = w.state === 'down' ? 2 : gap < PROX.danger ? 2 : gap < PROX.near ? 1 : 0;
       out.push({ x: w.x, y: w.y, z: w.z, r: 1.1, level: lvl, label: w.state === 'down' ? 'PERSON DOWN' : `PERSON ${gap.toFixed(0)} m · ${sideOf(d.x, d.z, d.yaw, w.x, w.z).toUpperCase()}` });

@@ -26,6 +26,12 @@ export interface GuideState {
   /** An assessed run is on. */
   assessing: boolean;
   replaying: boolean;
+  /** Which machine is driven; for the truck: body angle (deg), payload and rated payload (t), the band to load to. */
+  machine: 'dozer' | 'truck';
+  body: number;
+  payload: number;
+  rated: number;
+  band: [number, number];
   held: (code: string) => boolean;
 }
 
@@ -44,7 +50,11 @@ interface Section {
   title: string;
   color: string;
   rows: Row[];
+  /** In the truck, these rows instead. */
+  truck?: Row[];
 }
+
+const rowsOf = (sec: Section, s: GuideState) => (s.machine === 'truck' && sec.truck ? sec.truck : sec.rows);
 
 const onOff = (b: boolean) => (b ? 'On' : 'Off');
 
@@ -62,6 +72,18 @@ const COLUMNS: Section[][] = [
         { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Blade tilt', pad: 'R stick ↔', drive: true },
         { keys: ['Q', 'E'], codes: ['KeyQ', 'KeyE'], label: 'Gear down / up', pad: 'LB RB', drive: true, value: (s) => s.gear },
         { keys: ['R'], codes: ['KeyR'], label: 'Ripper down / up', pad: 'R3', drive: true, value: (s) => (s.ripper ? 'Down' : 'Up') },
+        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: '', value: () => 'Dozer' },
+        { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back', drive: true },
+        { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: 'Y', drive: true },
+      ],
+      truck: [
+        { keys: ['Enter'], codes: ['Enter'], label: 'Drive / park', pad: 'Start', value: (s) => (s.driving ? (s.source === 'pad' ? 'Pad' : 'Driving') : 'Parked') },
+        { keys: ['E', 'Q'], codes: ['KeyE', 'KeyQ'], label: 'Selector F · N · R', pad: 'RB LB', drive: true, value: (s) => s.gear },
+        { keys: ['W'], codes: ['KeyW'], label: 'Accelerator', pad: 'L stick ↑', drive: true },
+        { keys: ['S'], codes: ['KeyS'], label: 'Brake', pad: 'L stick ↓', drive: true },
+        { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Steer left / right', pad: 'L stick ↔', drive: true },
+        { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Body raise / lower', pad: 'R stick ↕', drive: true, value: (s) => `${Math.round(s.body)}°` },
+        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: '', value: () => 'Truck' },
         { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back', drive: true },
         { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: 'Y', drive: true },
       ],
@@ -96,12 +118,24 @@ const COLUMNS: Section[][] = [
         { keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) },
         { keys: ['X', '⇧X'], codes: ['KeyX', ''], label: 'Set / clear grade', pad: '', drive: true, value: (s) => s.grade },
       ],
+      truck: [
+        { keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) },
+        { keys: ['Y'], codes: ['KeyY'], label: '360° (dozer only)', pad: '' },
+      ],
     },
     {
       title: 'TRAINING',
       color: '#c9a0ff',
       rows: [
         { keys: ['T'], codes: ['KeyT'], label: 'Next drill', pad: 'B', drive: true, value: (s) => s.drill || 'Free' },
+        { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '', drive: true },
+        { keys: ['G'], codes: ['KeyG'], label: 'Assessed run', pad: '', value: (s) => (s.assessing ? 'On' : '') },
+        { keys: ['⇧G'], codes: [''], label: 'Replay last run', pad: '', value: (s) => (s.replaying ? 'Playing' : '') },
+        { keys: ['P'], codes: ['KeyP'], label: 'Instructor console', pad: '' },
+        { keys: ['⇧P'], codes: [''], label: 'Import a site survey', pad: '' },
+      ],
+      truck: [
+        { keys: ['T'], codes: ['KeyT'], label: 'Haul drill', pad: 'B', drive: true, value: (s) => s.drill || 'Free' },
         { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '', drive: true },
         { keys: ['G'], codes: ['KeyG'], label: 'Assessed run', pad: '', value: (s) => (s.assessing ? 'On' : '') },
         { keys: ['⇧G'], codes: [''], label: 'Replay last run', pad: '', value: (s) => (s.replaying ? 'Playing' : '') },
@@ -121,7 +155,7 @@ const HEAD_H = 122;
 const SEC_HEAD = 50;
 const SEC_GAP = 16;
 const FOOT_H = 66;
-const colH = (c: Section[]) => c.reduce((a, s) => a + SEC_HEAD + s.rows.length * ROW_H + SEC_GAP, 0);
+const colH = (c: Section[]) => c.reduce((a, s) => a + SEC_HEAD + Math.max(s.rows.length, s.truck?.length ?? 0) * ROW_H + SEC_GAP, 0);
 const H = HEAD_H + Math.max(...COLUMNS.map(colH)) + FOOT_H;
 const PANEL_W = 0.74;
 const PILL_W = 240;
@@ -176,9 +210,9 @@ export class KeyGuide {
     this.pill.visible = !this.open;
     if (!this.open) return;
     let held = '';
-    for (const col of COLUMNS) for (const s of col) for (const r of s.rows) for (const c of r.codes) held += c && state.held(c) ? '1' : '0';
+    for (const col of COLUMNS) for (const s of col) for (const r of rowsOf(s, state)) for (const c of r.codes) held += c && state.held(c) ? '1' : '0';
     const st = state;
-    const sig = [st.driving, st.source, st.view, st.seeThrough, st.drill, st.gear, Math.round(st.push * 20), st.slow, st.ripper, st.lights, st.belt, st.guidance, st.grade, st.assessing, st.replaying, held].join('|');
+    const sig = [st.driving, st.source, st.view, st.seeThrough, st.drill, st.gear, Math.round(st.push * 20), st.slow, st.ripper, st.lights, st.belt, st.guidance, st.grade, st.assessing, st.replaying, st.machine, Math.round(st.body), st.payload.toFixed(1), held].join('|');
     if (sig === this.sig) return;
     this.sig = sig;
     this.draw(state);
@@ -196,7 +230,7 @@ export class KeyGuide {
     g.fillText('Keys', PAD, 52);
     g.fillStyle = 'rgba(255,255,255,0.5)';
     g.font = `500 24px ${UI_FONT}`;
-    g.fillText('DOZER CAB', PAD + 104, 56);
+    g.fillText(s.machine === 'truck' ? 'ARTICULATED TRUCK' : 'DOZER CAB', PAD + 104, 56);
     const chip = s.driving ? (s.source === 'pad' ? '● Driving · gamepad' : '● Driving · keys') : '○ Parked · Enter to drive';
     g.font = `600 24px ${UI_FONT}`;
     const cw = g.measureText(chip).width + 36;
@@ -205,8 +239,9 @@ export class KeyGuide {
     g.fill();
     g.fillStyle = s.driving ? '#9ff0b8' : '#ffd28a';
     g.fillText(chip, W - PAD - cw + 18, 55);
-    // Blade load bar: what stalls a push.
-    this.loadBar(g, s, PAD, 94, W - 2 * PAD);
+    // Blade load bar: what stalls a push; in the truck, the payload against its band.
+    if (s.machine === 'truck') this.payloadBar(g, s, PAD, 94, W - 2 * PAD);
+    else this.loadBar(g, s, PAD, 94, W - 2 * PAD);
 
     COLUMNS.forEach((col, i) => {
       const x0 = PAD + i * (COL_W + COL_GAP);
@@ -221,10 +256,11 @@ export class KeyGuide {
         g.fillText('Gamepad', x0 + COL_W - 8, y + SEC_HEAD / 2 + 2);
         g.textAlign = 'left';
         y += SEC_HEAD;
-        roundRect(g, x0 - 8, y - 4, COL_W + 16, sec.rows.length * ROW_H + 8, 20);
+        const rows = rowsOf(sec, s);
+        roundRect(g, x0 - 8, y - 4, COL_W + 16, rows.length * ROW_H + 8, 20);
         g.fillStyle = 'rgba(255,255,255,0.05)';
         g.fill();
-        for (const r of sec.rows) {
+        for (const r of rows) {
           this.row(g, r, s, sec.color, x0, y);
           y += ROW_H;
         }
@@ -325,6 +361,37 @@ export class KeyGuide {
       g.fillStyle = p >= 0.98 ? '#ff8a7a' : '#ffd28a';
       g.fillText(hint, bx + bw + 16, y);
     }
+  }
+
+  private payloadBar(g: CanvasRenderingContext2D, s: GuideState, x: number, y: number, w: number): void {
+    const label = 'Payload';
+    g.font = `600 20px ${UI_FONT}`;
+    g.fillStyle = 'rgba(255,255,255,0.6)';
+    g.fillText(label, x, y);
+    const bx = x + g.measureText(label).width + 16;
+    const [lo, hi] = s.band;
+    const over = s.payload > hi + 0.05;
+    const text = `${s.payload.toFixed(1)} t${over ? ' · OVERLOADED' : s.payload >= lo ? ' · in band' : ''}`;
+    g.font = `700 22px ${UI_FONT}`;
+    const hw = g.measureText(text).width + 16;
+    const bw = w - (bx - x) - hw;
+    const full = hi * 1.15;
+    roundRect(g, bx, y - 7, bw, 14, 7);
+    g.fillStyle = 'rgba(255,255,255,0.12)';
+    g.fill();
+    // The band to load to.
+    g.fillStyle = 'rgba(123,224,160,0.3)';
+    g.fillRect(bx + (bw * lo) / full, y - 7, (bw * (hi - lo)) / full, 14);
+    const p = Math.min(1, s.payload / full);
+    if (p > 0.005) {
+      roundRect(g, bx, y - 4, Math.max(8, bw * p), 8, 4);
+      g.fillStyle = over ? '#ff5a4a' : s.payload >= lo ? '#7be0a0' : '#ffb43c';
+      g.fill();
+    }
+    g.fillStyle = 'rgba(255,255,255,0.55)';
+    g.fillRect(bx + (bw * s.rated) / full - 1, y - 11, 2, 22);
+    g.fillStyle = over ? '#ff8a7a' : '#fff';
+    g.fillText(text, bx + bw + 16, y);
   }
 
   private drawPill(): void {

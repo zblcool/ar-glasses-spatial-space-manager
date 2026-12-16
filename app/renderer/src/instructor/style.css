@@ -290,3 +290,12 @@ button small {
   color: var(--red);
   font-weight: 600;
 }
+
+h2 button.small {
+  float: right;
+  font-size: 11px;
+  padding: 3px 8px;
+  margin-top: -2px;
+  text-transform: none;
+  letter-spacing: 0;
+}

@@ -645,7 +645,8 @@ async function boot() {
     if (withMine) mine!.update(camera, dt);
     keyGuide.update(withMine ? mine!.guideState() : null);
     if (withMine && !surroundPanel) surroundPanel = new SurroundPanel(screens.workspace, mine!.surround.display);
-    surroundPanel?.update(withMine);
+    // The floating 360° panel is the dozer's cameras: put away while in the truck.
+    surroundPanel?.update(withMine && mine!.machine === 'dozer');
     if (withMine) {
       mine!.surroundWatched = surroundPanel!.watched(camera);
       // Looked at squarely (the assessment's check behind), not just somewhere in sight.

@@ -169,8 +169,8 @@ export class ViewRig {
   }
 
   /** Where the seated eye is (dozer frame): the built eye point moved along the seat rail. */
-  seatEye(out: Vector3): Vector3 {
-    return out.copy(EYE).addScaledVector(SEAT_STEP, this.prefs.seat);
+  seatEye(out: Vector3, base: Vector3 = EYE): Vector3 {
+    return out.copy(base).addScaledVector(SEAT_STEP, this.prefs.seat);
   }
 
   next(): void {

@@ -22,7 +22,8 @@ export type DriveEvent =
   | 'guidance'
   | 'grade'
   | 'instructor'
-  | 'site';
+  | 'site'
+  | 'machine';
 
 /** Camera commands, each -1..1: zoom out (+) / in (-), up (+) / down (-), round right (+) / left (-). */
 export interface LookControls {
@@ -33,10 +34,11 @@ export interface LookControls {
 
 /**
  * Camera keys (and Y, the 360 view; G, the assessed run; ⇧G, its replay; O, the AR guidance;
- * P, the instructor's console; ⇧P, a site survey): taken whenever the mine is on screen, driving
- * or not. (C, the seat belt, is a driving key: parked, C still opens the control center.)
+ * P, the instructor's console; ⇧P, a site survey; M, the other machine): taken whenever the mine
+ * is on screen, driving or not. (C, the seat belt, is a driving key: parked, C still opens the
+ * control center.)
  */
-const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL', 'KeyY', 'KeyG', 'KeyO', 'KeyP']);
+const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL', 'KeyY', 'KeyG', 'KeyO', 'KeyP', 'KeyM']);
 
 /** Keys the dozer takes while driving (event.code, so any keyboard layout). */
 const DRIVE_KEYS = new Set([
@@ -156,6 +158,8 @@ export class DriveInput {
         if (!e.repeat) this.events.push('guidance');
       } else if (c === 'KeyP') {
         if (!e.repeat) this.events.push(e.shiftKey ? 'site' : 'instructor');
+      } else if (c === 'KeyM') {
+        if (!e.repeat) this.events.push('machine');
       } else this.lookKeys.add(c === 'KeyZ' && e.shiftKey ? 'ZoomIn' : c);
       e.preventDefault();
       e.stopImmediatePropagation();

@@ -82,6 +82,7 @@ export class Kit {
   readonly darkSteel: MeshStandardMaterial;
   readonly steel: MeshStandardMaterial;
   readonly wornSteel: MeshStandardMaterial;
+  readonly liner: MeshStandardMaterial;
   readonly bladeSteel: MeshStandardMaterial;
   readonly chrome: MeshStandardMaterial;
   readonly mirror: MeshStandardMaterial;
@@ -126,6 +127,8 @@ export class Kit {
     this.steel = dirty(new MeshStandardMaterial({ color: '#77736c', metalness: 0.85, roughness: 0.45 }), { top: 1.0, dust: 0.4 });
     // Grousers and cutting edges: polished by the dirt.
     this.wornSteel = dirty(new MeshStandardMaterial({ color: '#86807a', metalness: 0.85, roughness: 0.4 }), { top: 0.25, dust: 0.3, amount: 0.6 });
+    // Inside a dump body or a bucket: scraped bare by rock, dulled with fines.
+    this.liner = dirty(new MeshStandardMaterial({ color: '#6c6259', metalness: 0.35, roughness: 0.82 }), { top: 0.6, dust: 0.85, amount: 0.9 });
     // Moldboard face: scoured by the dirt it pushes, streaked with it low down.
     this.bladeSteel = dirty(new MeshStandardMaterial({ color: '#7d7468', metalness: 0.7, roughness: 0.5 }), { top: 1.1, dust: 0.25, amount: 0.75 });
     this.chrome = new MeshStandardMaterial({ color: '#d8d8d8', metalness: 1, roughness: 0.12 });

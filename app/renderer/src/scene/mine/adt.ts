@@ -1,0 +1,807 @@
+import {
+  BoxGeometry,
+  CanvasTexture,
+  CircleGeometry,
+  CylinderGeometry,
+  DoubleSide,
+  Group,
+  Matrix4,
+  Mesh,
+  MeshStandardMaterial,
+  Object3D,
+  PlaneGeometry,
+  Quaternion,
+  SphereGeometry,
+  SRGBColorSpace,
+  TorusGeometry,
+  Vector3,
+  type BufferGeometry,
+  type Material,
+} from 'three';
+import { Builder, prismX, quad, xf, type V3 } from './build';
+import { clusterTexture, numberTexture, stickerTexture } from './dozer';
+import { ADT } from './hauler';
+import type { Kit } from './materials';
+import { Simplex } from './noise';
+import { Strut } from './vehicles';
+
+/**
+ * The articulated dump truck's model (generic 40 t class, no make): the front
+ * unit with the engine under a sloping hood, the cab over the front axle's
+ * back, the hitch; the rear unit with the dump body on a tandem bogie and
+ * two hoist cylinders. The cab is fitted out for the view from its seat: the
+ * steering wheel, dash, F/N/R selector and hoist lever, and the payload
+ * display on the right pillar. Frames as in hauler.ts.
+ */
+
+/** Cab floor and roof (front unit frame). */
+export const ADT_FLOOR = 2.0;
+const F = ADT_FLOOR;
+const ROOF = F + 1.74;
+/** Cab front (at the floor, leaning back to the roof), rear, half-width at the glass. */
+const CZF = 1.02;
+const CZF_TOP = 1.18;
+const CZR = 2.86;
+const CX = 0.92;
+const zf = (y: number) => CZF + ((y - F) / (ROOF - F)) * (CZF_TOP - CZF);
+/** The seated eye (front unit frame). */
+export const ADT_EYE = new Vector3(0, F + 1.2, 2.14);
+/** Where the payload display and the dash cluster are (front unit frame): what the pre-start look checks. */
+export const ADT_DISPLAY = new Vector3(0.6, F + 0.95, 1.44);
+/** Body, relative to its hinge: front wall, tail, floor and side tops. */
+const BODY = { front: -4.15, tail: 0.9, floor: 0.5, tailFloor: 0.95, side: 1.85, tailSide: 1.6, half: 1.67, inner: 1.57 };
+/** Middle of the heap in the body (relative to the hinge). */
+const HEAP_Z = -1.85;
+/** Exhaust stack top (front unit frame). */
+const STACK: V3 = [0.62, ROOF + 0.35, CZR + 0.14];
+
+/** What the model shows this frame. */
+export interface TruckState {
+  /** Hitch angle (rad), wheel turns, body angle (rad), payload (t). */
+  phi: number;
+  spinF: number;
+  spinR: number;
+  tip: number;
+  payload: number;
+  /** Driver's controls: steering, hoist lever, the selector. */
+  steer: number;
+  lift: number;
+  dir: -1 | 0 | 1;
+  rpm: number;
+  gear: string;
+  /** km/h. */
+  speed: number;
+  brake: number;
+  /** Rear unit's pitch and roll (rad), heading (deg). */
+  pitch: number;
+  roll: number;
+  heading: number;
+  engine: string;
+  mode: string;
+  /** Payload: how many bucket passes, the last pass (t), the band to load to (t). */
+  passes: number;
+  lastPass: number;
+  band: [number, number];
+  /** One line under the payload (the job), and faults showing. */
+  status: string;
+  faults: string[];
+}
+
+export interface AdtModel {
+  /** Both units and the hydraulics (the group itself stays at the origin). */
+  group: Group;
+  front: Group;
+  rear: Group;
+  /** Stack tip, front unit frame. */
+  exhaust: Vector3;
+  update(t: number, dt: number, st: TruckState, front: Matrix4, rear: Matrix4): void;
+}
+
+export function buildAdt(kit: Kit, fleet = '12'): AdtModel {
+  const group = new Group();
+  group.name = 'adt';
+  const front = new Group();
+  front.name = 'adt-front';
+  front.matrixAutoUpdate = false;
+  const rear = new Group();
+  rear.name = 'adt-rear';
+  rear.matrixAutoUpdate = false;
+  group.add(front, rear);
+
+  // Front unit: frame, hood, fenders, cab.
+  const fb = new Builder(1.2);
+  const glass = new Builder(1);
+  frontFrame(fb, kit);
+  hood(fb, kit);
+  cabShell(fb, glass, kit);
+  cabInterior(fb, kit);
+  front.add(fb.build('adt-front'));
+  const panes = glass.build('adt-glass', false, false);
+  panes.renderOrder = 2;
+  front.add(panes);
+
+  // Rear unit: frame, bogie; the body on its hinge.
+  const rb = new Builder(1.2);
+  rearFrame(rb, kit);
+  rear.add(rb.build('adt-rear'));
+  const hinge = new Object3D();
+  hinge.position.set(0, ADT.hingeY, ADT.hingeZ);
+  rear.add(hinge);
+  const bb = new Builder(1.2);
+  body(bb, kit);
+  hinge.add(bb.build('adt-body'));
+  for (const s of [-1, 1]) {
+    const num = new Mesh(new PlaneGeometry(0.75, 0.43), new MeshStandardMaterial({ map: numberTexture(fleet), transparent: true, roughness: 0.6, depthWrite: false }));
+    num.position.set(s * (BODY.half + 0.012), 1.25, -1.6);
+    num.rotation.y = (s * Math.PI) / 2;
+    num.receiveShadow = true;
+    hinge.add(num);
+  }
+  // The load: a heap on the floor, grown and shrunk with the payload.
+  const loadMat = new MeshStandardMaterial({ color: '#8d7a66', roughness: 0.96 });
+  const load = new Mesh(heapGeometry(), loadMat);
+  load.castShadow = load.receiveShadow = true;
+  load.visible = false;
+  load.position.set(0, BODY.floor - 0.05, HEAP_Z);
+  hinge.add(load);
+
+  // Wheels: two on the front axle, four on the bogie.
+  const parts = tyreParts(kit);
+  const wheel = (parent: Object3D, x: number, z: number): Object3D => {
+    const pivot = new Object3D();
+    pivot.position.set(x, ADT.tyreR, z);
+    const w = new Group();
+    for (const p of parts) {
+      const m = new Mesh(p.geo, p.mat);
+      m.castShadow = m.receiveShadow = true;
+      w.add(m);
+    }
+    if (x > 0) w.rotation.y = Math.PI;
+    pivot.add(w);
+    parent.add(pivot);
+    return pivot;
+  };
+  const frontWheels = [wheel(front, -ADT.track, 0), wheel(front, ADT.track, 0)];
+  const rearWheels: Object3D[] = [];
+  for (const z of [-ADT.bogie, ADT.bogie]) for (const s of [-1, 1]) rearWheels.push(wheel(rear, s * ADT.track, z));
+
+  // Hydraulics: two hoist cylinders (frame to body), two steering cylinders (front frame to rear frame).
+  const struts: Strut[] = [];
+  const anchor = (parent: Object3D, p: V3): Object3D => {
+    const o = new Object3D();
+    o.position.set(...p);
+    parent.add(o);
+    return o;
+  };
+  for (const s of [-1, 1]) {
+    const low = anchor(rear, [s * 0.78, 0.98, -2.55]);
+    const high = anchor(hinge, [s * 0.78, 0.22, -3.5]);
+    struts.push(new Strut(kit, group, low, high, 0.11, 3.0));
+    const fa = anchor(front, [s * 0.62, 1.12, 2.55]);
+    const ra = anchor(rear, [s * 0.62, 1.12, -ADT.lr + 0.75]);
+    struts.push(new Strut(kit, group, fa, ra, 0.07, 0.75));
+  }
+
+  // Steering wheel, hoist lever, the selector.
+  const wheelAt = new Vector3(0, F + 0.9, 1.74);
+  const steering = new Object3D();
+  steering.position.copy(wheelAt);
+  steering.rotation.x = 0.62;
+  const sb = new Builder(1);
+  sb.add(kit.black, new TorusGeometry(0.19, 0.017, 8, 36), xf([0, 0, 0], [Math.PI / 2, 0, 0]));
+  for (const a of [0, (2 * Math.PI) / 3, (4 * Math.PI) / 3]) sb.rod(kit.plastic, [0, 0, 0], [Math.sin(a) * 0.18, 0, Math.cos(a) * 0.18], 0.012, 6);
+  sb.cyl(kit.plastic, 0.05, 0.05, 0.05, [0, 0, 0]);
+  sb.add(kit.black, new SphereGeometry(0.024, 10, 6), xf([0.17, 0.03, -0.04]));
+  const turn = new Object3D();
+  turn.add(sb.build('steering-wheel'));
+  steering.add(turn);
+  front.add(steering);
+  const lever = (p: V3, knob: Material): Object3D => {
+    const pivot = new Object3D();
+    pivot.position.set(...p);
+    const lb = new Builder(1);
+    lb.rod(kit.darkSteel, [0, 0, 0], [0, 0.17, 0], 0.009, 6);
+    lb.add(knob, new SphereGeometry(0.026, 12, 8), xf([0, 0.185, 0], [0, 0, 0], [1, 1.25, 1]));
+    pivot.add(lb.build('lever'));
+    front.add(pivot);
+    return pivot;
+  };
+  const hoistLever = lever([0.43, F + 0.66, 2.02], kit.orange);
+  const selector = lever([0.34, F + 0.66, 1.98], kit.black);
+
+  // Payload display on the right front pillar; the dash cluster behind the wheel.
+  const display = new HaulDisplay();
+  const look = (at: Vector3) => new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(ADT_EYE, at, new Vector3(0, 1, 0)));
+  const dq = look(ADT_DISPLAY);
+  const bezel = new Mesh(new BoxGeometry(0.31, 0.22, 0.045), kit.plastic);
+  bezel.position.copy(ADT_DISPLAY).add(new Vector3(0, 0, -0.025).applyQuaternion(dq));
+  bezel.quaternion.copy(dq);
+  const screen = new Mesh(new PlaneGeometry(0.27, 0.178), display.material);
+  screen.position.copy(ADT_DISPLAY);
+  screen.quaternion.copy(dq);
+  screen.userData.overlay = true;
+  const arm = new Builder(1);
+  arm.rod(kit.darkSteel, [ADT_DISPLAY.x, ADT_DISPLAY.y - 0.09, ADT_DISPLAY.z - 0.04], [0.8, F + 0.78, zf(F + 0.78) + 0.06], 0.018);
+  front.add(bezel, screen, arm.build('display-arm'));
+  const clusterAt = new Vector3(0, F + 0.69, 1.42);
+  const clusterTex = clusterTexture();
+  const cluster = new Mesh(new PlaneGeometry(0.4, 0.14), new MeshStandardMaterial({ map: clusterTex, emissive: '#ffffff', emissiveMap: clusterTex, emissiveIntensity: 0.35, roughness: 0.35 }));
+  cluster.position.copy(clusterAt);
+  cluster.quaternion.copy(look(clusterAt));
+  cluster.userData.overlay = true;
+  front.add(cluster);
+  const sticker = new Mesh(new PlaneGeometry(0.09, 0.14), new MeshStandardMaterial({ map: stickerTexture(), roughness: 0.5 }));
+  sticker.position.set(-0.84, F + 1.05, zf(F + 1.05) + 0.14);
+  sticker.rotation.y = Math.PI / 2 - 0.35;
+  front.add(sticker);
+
+  // Payload lamps on the cab roof, both sides: green (loading), amber (nearly there), red (full: stop loading).
+  const lamps = ['#2cff6a', '#ffb21a', '#ff3a2a'].map((c) => new MeshStandardMaterial({ color: '#111111', emissive: c, emissiveIntensity: 0, roughness: 0.3 }));
+  for (const s of [-1, 1]) {
+    const lb = new Builder(1);
+    lb.box(kit.black, [0.08, 0.1, 0.32], [s * 0.95, ROOF + 0.17, CZR - 0.25], [0, 0, 0], 0.01);
+    const lampsGroup = lb.build('payload-lamp-housing');
+    front.add(lampsGroup);
+    lamps.forEach((m, i) => {
+      const lamp = new Mesh(new SphereGeometry(0.035, 10, 6), m);
+      lamp.position.set(s * 0.995, ROOF + 0.17, CZR - 0.36 + i * 0.11);
+      front.add(lamp);
+    });
+  }
+  // Exhaust rain cap.
+  const capPivot = new Object3D();
+  capPivot.position.set(STACK[0], STACK[1], STACK[2] + 0.075);
+  const cap = new Mesh(new CylinderGeometry(0.085, 0.085, 0.012, 18), kit.darkSteel);
+  cap.position.set(0, 0, -0.075);
+  capPivot.add(cap);
+  front.add(capPivot);
+
+  group.traverse((o) => {
+    if ((o as Mesh).isMesh && !(o.parent?.name === 'adt-glass')) {
+      const m = o as Mesh;
+      if (!m.material || !(m.material as Material & { transparent?: boolean }).transparent) m.castShadow = true;
+      m.receiveShadow = true;
+    }
+  });
+
+  let nextDraw = 0;
+  let open = 0;
+  let shown = -1;
+  return {
+    group,
+    front,
+    rear,
+    exhaust: new Vector3(STACK[0], STACK[1] + 0.05, STACK[2]),
+    update(t, dt, st, fm, rm) {
+      front.matrix.copy(fm);
+      rear.matrix.copy(rm);
+      for (const w of frontWheels) w.rotation.x = st.spinF;
+      for (const w of rearWheels) w.rotation.x = st.spinR;
+      hinge.rotation.x = st.tip;
+      turn.rotation.y = -st.steer * 2.4;
+      hoistLever.rotation.x = st.lift * 0.35;
+      selector.rotation.x = -st.dir * 0.3;
+      const power = Math.max(0, Math.min(1, (st.rpm - 760) / 1100));
+      open += (power - open) * Math.min(1, dt * 4);
+      capPivot.rotation.x = -(0.2 + 0.5 * open + (0.07 + 0.1 * open) * Math.sin(t * (29 + 30 * open)) * Math.sin(t * 6.1));
+      // The heap: rises with the payload; slides toward the tail as the body empties out.
+      const f = st.payload / ADT.rated;
+      load.visible = st.payload > 0.2;
+      if (load.visible && Math.abs(f - shown) > 0.002) {
+        shown = f;
+        const k = Math.min(1.15, f);
+        load.scale.set(0.72 + 0.28 * Math.min(1, k * 1.4), Math.max(0.08, Math.pow(k, 0.75)), 0.65 + 0.35 * Math.min(1, k * 1.4));
+      }
+      load.position.z = HEAP_Z + (st.tip > 0.4 ? Math.min(1.2, (st.tip - 0.4) * 1.6) * (1 - Math.min(1, f)) : 0);
+      // Payload lamps: the loader's cue.
+      const band = st.band;
+      const on = st.engine !== 'off' && st.payload > 0.5;
+      const level = st.payload >= band[0] ? 2 : st.payload >= band[0] * 0.75 ? 1 : 0;
+      lamps.forEach((m, i) => {
+        m.emissiveIntensity = on && i === level ? (i === 2 && st.payload > band[1] ? 2.2 + 1.5 * Math.sin(t * 12) : 2.2) : 0;
+      });
+      group.updateMatrixWorld(true);
+      for (const s of struts) s.update();
+      if (t >= nextDraw) {
+        nextDraw = t + 0.1;
+        display.draw(t, st);
+      }
+    },
+  };
+}
+
+// ---- front unit ------------------------------------------------------------
+
+function frontFrame(b: Builder, k: Kit): void {
+  // Main rails, from the bumper to the hitch.
+  for (const s of [-1, 1]) b.box(k.darkSteel, [0.22, 0.42, 4.6], [s * 0.5, 1.12, 0.75]);
+  b.box(k.darkSteel, [2.5, 0.36, 0.3], [0, 0.95, -1.72], [0, 0, 0], 0.04);
+  b.box(k.yellow, [2.5, 0.08, 0.3], [0, 1.17, -1.72]);
+  b.cyl(k.darkSteel, 0.09, 0.09, 0.3, [0, 0.95, -1.92], [Math.PI / 2, 0, 0], 12);
+  // Front axle housing and the differential.
+  b.cyl(k.darkSteel, 0.17, 0.17, 1.9, [0, ADT.tyreR, 0], [0, 0, Math.PI / 2], 14);
+  b.add(k.darkSteel, new SphereGeometry(0.33, 16, 10), xf([0, ADT.tyreR, 0.05], [0, 0, 0], [1, 0.85, 1.05]));
+  // Suspension struts down to the axle.
+  for (const s of [-1, 1]) b.rod(k.chrome, [s * 0.62, ADT.tyreR + 0.1, -0.15], [s * 0.62, 1.35, -0.2], 0.07, 10);
+  // Hitch yoke behind the cab, with its vertical pin.
+  b.box(k.darkSteel, [1.15, 0.72, 0.75], [0, 1.22, 3.0], [0, 0, 0], 0.04);
+  for (const y of [0.92, 1.52]) b.box(k.darkSteel, [0.78, 0.12, 0.6], [0, y, 3.35]);
+  b.cyl(k.chrome, 0.1, 0.1, 0.78, [0, 1.22, ADT.lf]);
+  // Hydraulic tank and tool box on the platform behind the cab.
+  b.box(k.yellow, [0.6, 0.62, 0.42], [0.6, F - 0.32, 3.05], [0, 0, 0], 0.04);
+  b.box(k.darkSteel, [0.55, 0.4, 0.4], [-0.62, F - 0.42, 3.05], [0, 0, 0], 0.03);
+  b.box(k.tread, [1.9, 0.05, 0.55], [0, F - 0.02, 3.08]);
+}
+
+function hood(b: Builder, k: Kit): void {
+  // Engine cover sloping down to the grille, so the ground shows close ahead.
+  b.add(
+    k.yellow,
+    prismX(
+      [
+        [-1.58, 1.22],
+        [-1.62, 1.92],
+        [-1.46, 2.18],
+        [0.6, 2.46],
+        [CZF + 0.02, 2.5],
+        [CZF + 0.02, 1.3],
+      ],
+      -0.9,
+      0.9,
+      0.05,
+    ),
+  );
+  b.box(k.grille, [1.42, 0.55, 0.06], [0, 1.62, -1.62], [0.04, 0, 0]);
+  b.box(k.black, [1.5, 0.08, 0.08], [0, 1.93, -1.6]);
+  // Vents along the top, louvres on the sides.
+  for (let i = 0; i < 5; i++) b.box(k.grille, [0.9, 0.012, 0.09], [0, 2.28 + i * 0.033, -0.85 + i * 0.25], [-0.13, 0, 0]);
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 6; i++) b.box(k.black, [0.012, 0.04, 0.36], [s * 0.905, 1.55 + i * 0.09, -0.4]);
+    // Headlights at the front corners, and the turn lamps.
+    b.box(k.black, [0.32, 0.18, 0.1], [s * 0.66, 2.0, -1.55], [0, 0, 0], 0.02);
+    b.box(k.lens, [0.26, 0.12, 0.012], [s * 0.66, 2.0, -1.61]);
+    b.box(k.amber, [0.1, 0.07, 0.04], [s * 0.86, 1.86, -1.6]);
+  }
+  // Front fenders over the wheels, with mud flaps behind.
+  for (const s of [-1, 1]) {
+    const shell = new CylinderGeometry(1.03, 1.03, 0.88, 28, 1, true, 0.22 * Math.PI, 0.7 * Math.PI).rotateZ(Math.PI / 2);
+    b.add(k.yellow, shell, xf([s * ADT.track, ADT.tyreR, 0]));
+    b.add(k.yellow, shell.clone().scale(1, 0.995, 0.995), xf([s * ADT.track, ADT.tyreR, 0], [0, Math.PI, 0]));
+    b.box(k.rubber, [0.8, 0.55, 0.03], [s * ADT.track, 0.55, 1.0]);
+    b.box(k.yellow, [0.06, 0.32, 2.0], [s * (ADT.track - 0.46), 1.55, 0], [0, 0, 0], 0.02);
+  }
+  // Air precleaner low on the hood's left, under the line of sight.
+  b.cyl(k.black, 0.1, 0.1, 0.14, [-0.55, 2.47, 0.2], [0, 0, 0], 16);
+  b.cyl(k.darkGlass, 0.11, 0.09, 0.1, [-0.55, 2.59, 0.2], [0, 0, 0], 16);
+  // Exhaust stack behind the cab on the right, clear of the windscreen.
+  b.cyl(k.darkSteel, 0.075, 0.075, STACK[1] - F, [STACK[0], F + (STACK[1] - F) / 2, STACK[2]], [0, 0, 0], 14);
+  b.cyl(k.steel, 0.1, 0.1, 0.55, [STACK[0], F + 0.6, STACK[2]], [0, 0, 0], 14);
+  b.box(k.darkSteel, [0.06, 0.06, 0.2], [STACK[0], ROOF - 0.3, STACK[2] - 0.1]);
+  // Steps and handrail up the left side to the door.
+  for (let i = 0; i < 4; i++) b.box(k.tread, [0.36, 0.04, 0.3], [-1.2, 0.55 + i * 0.38, 2.05 + i * 0.05]);
+  b.beam(k.yellow, [-1.38, 0.5, 2.1], [-1.38, F, 2.2], 0.05, 0.08);
+  b.beam(k.yellow, [-1.02, 0.5, 2.1], [-1.02, F, 2.2], 0.05, 0.08);
+  b.rod(k.yellow, [-1.42, 0.9, 2.45], [-1.42, F + 1.0, 2.6], 0.02, 8);
+  b.box(k.tread, [0.42, 0.05, 1.0], [-1.18, F - 0.03, 2.15]);
+}
+
+/** The cab: posts, roof, panels, glass all round, mirrors, lights. */
+function cabShell(b: Builder, glass: Builder, k: Kit): void {
+  b.box(k.darkSteel, [1.9, 0.1, CZR - CZF + 0.05], [0, F - 0.05, (CZF + CZR) / 2]);
+  for (const s of [-1, 1]) {
+    b.beam(k.yellow, [s * 0.88, F - 0.02, zf(F) + 0.04], [s * 0.88, ROOF, zf(ROOF) + 0.04], 0.09, 0.11, 0.015);
+    b.beam(k.yellow, [s * 0.88, F - 0.02, CZR - 0.04], [s * 0.88, ROOF, CZR - 0.04], 0.12, 0.12, 0.015);
+    b.beam(k.yellow, [s * 0.9, F, 2.32], [s * 0.9, ROOF, 2.32], 0.06, 0.07, 0.01);
+    b.box(k.yellow, [0.05, 0.36, CZR - CZF], [s * 0.91, F + 0.18, (CZF + CZR) / 2]);
+    b.beam(k.yellow, [s * 0.9, ROOF - 0.04, zf(ROOF) + 0.04], [s * 0.9, ROOF - 0.04, CZR], 0.07, 0.08);
+  }
+  b.box(k.yellow, [1.76, 0.56, 0.05], [0, F + 0.28, zf(F + 0.28) + 0.02], [0.09, 0, 0]);
+  b.beam(k.yellow, [-0.88, ROOF - 0.04, zf(ROOF) + 0.04], [0.88, ROOF - 0.04, zf(ROOF) + 0.04], 0.08, 0.09);
+  b.beam(k.yellow, [-0.88, F + 0.56, zf(F + 0.56) + 0.02], [0.88, F + 0.56, zf(F + 0.56) + 0.02], 0.06, 0.06);
+  b.box(k.yellow, [1.76, 0.42, 0.05], [0, F + 0.21, CZR - 0.01]);
+  b.beam(k.yellow, [-0.88, ROOF - 0.04, CZR - 0.03], [0.88, ROOF - 0.04, CZR - 0.03], 0.08, 0.08);
+  // Roof with a visor, work lights, the beacon, an antenna.
+  b.box(k.yellow, [2.0, 0.12, CZR - CZF + 0.22], [0, ROOF + 0.06, (CZF + CZR) / 2], [0, 0, 0], 0.04);
+  b.box(k.yellow, [2.0, 0.04, 0.22], [0, ROOF + 0.04, zf(ROOF) - 0.1], [-0.12, 0, 0]);
+  for (const x of [-0.7, -0.3, 0.3, 0.7]) {
+    b.box(k.black, [0.16, 0.11, 0.09], [x, ROOF + 0.18, zf(ROOF) - 0.04], [0, 0, 0], 0.01);
+    b.box(k.lens, [0.13, 0.08, 0.01], [x, ROOF + 0.18, zf(ROOF) - 0.09]);
+  }
+  for (const x of [-0.6, 0.6]) {
+    b.box(k.black, [0.16, 0.11, 0.09], [x, ROOF + 0.18, CZR + 0.08], [0, 0, 0], 0.01);
+    b.box(k.lens, [0.13, 0.08, 0.01], [x, ROOF + 0.18, CZR + 0.13]);
+  }
+  b.cyl(k.amber, 0.07, 0.07, 0.14, [0, ROOF + 0.19, CZR - 0.35]);
+  b.cyl(k.black, 0.08, 0.08, 0.04, [0, ROOF + 0.13, CZR - 0.35]);
+  b.rod(k.black, [-0.75, ROOF + 0.12, 2.6], [-0.75, ROOF + 1.0, 2.63], 0.006, 6);
+
+  // Glass: windscreen, doors, quarter lights, the big rear window (to watch the body and the loader).
+  const yb = F + 0.56;
+  const yt = ROOF - 0.07;
+  glass.add(k.windscreen, quad([-0.83, yb, zf(yb) + 0.03], [0.83, yb, zf(yb) + 0.03], [0.83, yt, zf(yt) + 0.03], [-0.83, yt, zf(yt) + 0.03]), undefined, true);
+  const ys = F + 0.37;
+  for (const s of [-1, 1]) {
+    const x = s * CX;
+    glass.add(k.glass, quad([x, ys, 2.29], [x, ys, zf(ys) + 0.1], [x, yt, zf(yt) + 0.1], [x, yt, 2.29]), undefined, true);
+    glass.add(k.glass, quad([x, ys, CZR - 0.1], [x, ys, 2.35], [x, yt, 2.35], [x, yt, CZR - 0.1]), undefined, true);
+  }
+  glass.add(k.glass, quad([0.83, F + 0.44, CZR], [-0.83, F + 0.44, CZR], [-0.83, yt, CZR], [0.83, yt, CZR]), undefined, true);
+  const seal = (a: V3, c: V3) => b.rod(k.rubber, a, c, 0.014, 6);
+  seal([-0.83, yb, zf(yb) + 0.03], [0.83, yb, zf(yb) + 0.03]);
+  seal([-0.83, yt, zf(yt) + 0.03], [0.83, yt, zf(yt) + 0.03]);
+  // Wipers parked along the bottom of the windscreen.
+  for (const x of [-0.42, 0.32]) b.rod(k.rubber, [x - 0.3, yb + 0.06, zf(yb + 0.06) - 0.02], [x + 0.3, yb + 0.08, zf(yb + 0.08) - 0.02], 0.009, 6);
+
+  // Mirrors: big ones out past the wheels on both sides, to see along the body.
+  for (const s of [-1, 1]) {
+    const mount: V3 = [s * 0.92, F + 1.15, zf(F + 1.15) + 0.06];
+    const head: V3 = [s * 1.42, F + 1.2, zf(F + 1.15) - 0.12];
+    b.rod(k.black, mount, head, 0.016, 6);
+    b.rod(k.black, [s * 0.92, F + 0.5, zf(F + 0.5) + 0.06], [s * 1.4, F + 0.95, zf(F + 0.95) - 0.12], 0.014, 6);
+    for (const [dy, h] of [
+      [0, 0.38],
+      [-0.36, 0.22],
+    ] as const) {
+      const at: V3 = [head[0], head[1] + dy, head[2]];
+      b.box(k.black, [0.24, h + 0.04, 0.05], at, [0, s * 0.3, 0], 0.012);
+      const face = new Vector3(0, 0, 0.028).applyAxisAngle(new Vector3(0, 1, 0), s * 0.3);
+      b.add(k.mirror, new PlaneGeometry(0.21, h), xf([at[0] + face.x, at[1], at[2] + face.z], [0, s * 0.3, 0]), true);
+    }
+  }
+  b.rod(k.yellow, [-0.97, F + 0.1, 2.6], [-0.97, F + 1.3, 2.6], 0.02, 8);
+}
+
+/** Inside: the seat, steering column, dash, the right console (selector, hoist lever), pedals, trainer seat. */
+function cabInterior(b: Builder, k: Kit): void {
+  const sz = 2.42;
+  b.box(k.mat, [1.72, 0.02, CZR - CZF - 0.1], [0, F + 0.01, (CZF + CZR) / 2]);
+  // Seat on its suspension.
+  b.box(k.darkSteel, [0.42, 0.24, 0.42], [0, F + 0.12, sz], [0, 0, 0], 0.02);
+  b.box(k.rubber, [0.38, 0.1, 0.38], [0, F + 0.29, sz], [0, 0, 0], 0.03);
+  b.box(k.fabric, [0.53, 0.12, 0.5], [0, F + 0.41, sz - 0.04], [0, 0, 0], 0.045);
+  for (const s of [-1, 1]) b.box(k.fabric, [0.08, 0.07, 0.44], [s * 0.245, F + 0.49, sz - 0.04], [0, 0, s * 0.25], 0.03);
+  b.box(k.fabric, [0.5, 0.56, 0.12], [0, F + 0.76, sz + 0.24], [0.17, 0, 0], 0.045);
+  b.box(k.plastic, [0.52, 0.56, 0.05], [0, F + 0.755, sz + 0.31], [0.17, 0, 0], 0.02);
+  b.box(k.orange, [0.045, 0.004, 0.3], [0.29, F + 0.44, sz - 0.02], [0.2, 0, Math.PI / 2 - 0.2]);
+  b.box(k.black, [0.04, 0.09, 0.03], [-0.29, F + 0.46, sz + 0.06], [0, 0, -0.3]);
+  // Armrests; the right one carries the selector and the hoist lever.
+  for (const s of [-1, 1]) b.box(k.plastic, [0.13, 0.24, 0.46], [s * 0.37, F + 0.52, sz - 0.12], [0, 0, 0], 0.025);
+  b.box(k.plastic, [0.24, 0.1, 0.3], [0.39, F + 0.62, 2.0], [0, 0, 0], 0.02);
+  b.box(k.black, [0.03, 0.006, 0.14], [0.34, F + 0.672, 1.98]);
+  b.box(k.plastic, [0.22, 0.012, 0.14], [0.39, F + 0.67, 2.13], [-0.1, 0, 0]);
+  for (let i = 0; i < 4; i++) b.box(i === 1 ? k.amber : k.black, [0.026, 0.012, 0.026], [0.32 + i * 0.045, F + 0.68, 2.13]);
+  // Steering column up from the floor to the wheel.
+  b.rod(k.plastic, [0, F + 0.3, 1.32], [0, F + 0.86, 1.72], 0.045, 10);
+  b.box(k.plastic, [0.16, 0.12, 0.2], [0, F + 0.5, 1.46], [-0.62, 0, 0], 0.03);
+  // Pedals: brake left, accelerator right.
+  for (const [x, w] of [
+    [-0.14, 0.14],
+    [0.16, 0.1],
+  ] as const) {
+    b.box(k.tread, [w, 0.22, 0.025], [x, F + 0.16, 1.5], [-0.85, 0, 0], 0.008);
+    b.rod(k.darkSteel, [x, F + 0.1, 1.45], [x, F + 0.32, 1.28], 0.012, 6);
+  }
+  // Dash under the windscreen, the cluster's hood, vents.
+  b.box(k.plastic, [1.66, 0.5, 0.3], [0, F + 0.3, zf(F + 0.3) + 0.18], [0.09, 0, 0], 0.03);
+  b.box(k.plastic, [0.5, 0.18, 0.14], [0, F + 0.64, 1.36], [-0.55, 0, 0], 0.02);
+  for (const s of [-1, 1]) b.box(k.grille, [0.16, 0.06, 0.012], [s * 0.56, F + 0.5, zf(F + 0.5) + 0.34], [-0.3, 0, 0]);
+  b.box(k.red, [0.17, 0.025, 0.24], [-0.5, F + 0.565, 1.2], [0, 0.4, 0]);
+  // Trainer seat folded against the left wall, a cooler behind.
+  b.box(k.fabric, [0.08, 0.4, 0.36], [-0.82, F + 0.62, 2.42], [0, 0, 0], 0.03);
+  b.box(k.fabric, [0.08, 0.36, 0.32], [-0.82, F + 0.98, 2.45], [0, 0, 0], 0.03);
+  b.box(k.red, [0.3, 0.2, 0.22], [-0.6, F + 0.11, 2.7], [0, 0.2, 0], 0.02);
+  // Headliner, dome light, interior mirror.
+  b.box(k.plasticLight, [1.76, 0.05, CZR - CZF - 0.05], [0, ROOF - 0.045, (CZF + CZR) / 2]);
+  b.box(k.lens, [0.18, 0.02, 0.09], [0, ROOF - 0.075, 2.3]);
+  b.box(k.black, [0.24, 0.075, 0.025], [0, ROOF - 0.165, zf(ROOF) + 0.15], [0.2, 0, 0], 0.01);
+  b.add(k.mirror, new PlaneGeometry(0.22, 0.06), xf([0, ROOF - 0.165, zf(ROOF) + 0.165], [0.2, 0, 0]), true);
+  // Fire extinguisher by the door.
+  b.cyl(k.red, 0.065, 0.065, 0.4, [0.7, F + 0.22, 2.7]);
+}
+
+// ---- rear unit ---------------------------------------------------------------
+
+function rearFrame(b: Builder, k: Kit): void {
+  // Rails from the hitch ring back past the bogie.
+  for (const s of [-1, 1]) b.box(k.darkSteel, [0.24, 0.46, 5.0], [s * 0.52, 1.2, -0.42]);
+  b.box(k.darkSteel, [1.3, 0.4, 0.4], [0, 1.2, -2.35]);
+  b.box(k.darkSteel, [1.3, 0.35, 0.3], [0, 1.25, 2.05]);
+  // The hitch ring and its neck (the oscillation tube).
+  b.cyl(k.darkSteel, 0.34, 0.34, 0.42, [0, 1.22, -ADT.lr]);
+  b.cyl(k.darkSteel, 0.24, 0.24, 0.8, [0, 1.22, -ADT.lr + 0.45], [Math.PI / 2, 0, 0], 16);
+  // Body rests on pads at the front of the frame.
+  for (const s of [-1, 1]) b.box(k.rubber, [0.26, 0.1, 0.3], [s * 0.52, 1.78, -2.0]);
+  for (const s of [-1, 1]) b.box(k.darkSteel, [0.24, 0.32, 0.3], [s * 0.52, 1.58, -2.0]);
+  // Bogie: walking beams inside the wheels, axle housings across.
+  for (const s of [-1, 1]) {
+    b.box(k.darkSteel, [0.18, 0.36, 2.5], [s * 0.82, ADT.tyreR, 0], [0, 0, 0], 0.04);
+    b.cyl(k.darkSteel, 0.22, 0.22, 0.3, [s * 0.66, ADT.tyreR + 0.05, 0], [0, 0, Math.PI / 2], 16);
+  }
+  for (const z of [-ADT.bogie, ADT.bogie]) {
+    b.cyl(k.darkSteel, 0.16, 0.16, 1.9, [0, ADT.tyreR, z], [0, 0, Math.PI / 2], 14);
+    b.add(k.darkSteel, new SphereGeometry(0.28, 14, 8), xf([0, ADT.tyreR, z], [0, 0, 0], [1, 0.85, 1]));
+  }
+  // Mud guards along the bogie, mud flaps behind.
+  for (const s of [-1, 1]) {
+    b.box(k.yellow, [0.86, 0.04, 3.1], [s * ADT.track, 1.86, 0]);
+    b.box(k.yellow, [0.04, 0.24, 3.1], [s * (ADT.track + 0.43), 1.75, 0]);
+    b.box(k.rubber, [0.8, 0.6, 0.03], [s * ADT.track, 1.1, 1.75]);
+    for (const z of [-0.95, 0.95]) b.beam(k.darkSteel, [s * 0.65, 1.3, z * 0.8], [s * 1.0, 1.84, z * 1.2], 0.06, 0.06);
+  }
+  // Tail lamps and reflectors on the back of the frame.
+  for (const s of [-1, 1]) {
+    b.box(k.darkSteel, [0.5, 0.2, 0.08], [s * 0.85, 1.28, 2.22]);
+    b.box(k.red, [0.16, 0.1, 0.02], [s * 0.95, 1.3, 2.27]);
+    b.box(k.amber, [0.1, 0.1, 0.02], [s * 0.72, 1.3, 2.27]);
+  }
+  // Hinge brackets at the back for the body's pins.
+  for (const s of [-1, 1]) {
+    b.box(k.darkSteel, [0.1, 0.55, 0.32], [s * 0.66, ADT.hingeY - 0.2, ADT.hingeZ]);
+    b.cyl(k.chrome, 0.07, 0.07, 0.3, [s * 0.66, ADT.hingeY, ADT.hingeZ], [0, 0, Math.PI / 2], 10);
+  }
+}
+
+/** The dump body, built about its hinge (y, z relative to the pins). */
+function body(b: Builder, k: Kit): void {
+  const B = BODY;
+  // Floor: flat, then swept up to the tail lip so the load stays in on a climb.
+  b.add(
+    k.yellow,
+    prismX(
+      [
+        [B.front, B.floor - 0.1],
+        [B.front, B.floor],
+        [-0.9, B.floor],
+        [B.tail, B.tailFloor],
+        [B.tail, B.tailFloor - 0.12],
+        [-0.9, B.floor - 0.1],
+      ],
+      -B.inner,
+      B.inner,
+    ),
+  );
+  // Sides, with the top edge falling a little toward the tail.
+  for (const s of [-1, 1]) {
+    const x0 = s < 0 ? -B.half : B.inner;
+    b.add(
+      k.yellow,
+      prismX(
+        [
+          [B.front, B.floor - 0.12],
+          [B.front, B.side],
+          [B.tail, B.tailSide],
+          [B.tail, B.tailFloor - 0.12],
+          [-0.9, B.floor - 0.12],
+        ],
+        x0,
+        x0 + (B.half - B.inner),
+      ),
+    );
+    // Top rail and the ribs outside the side.
+    b.beam(k.yellow, [s * (B.half - 0.02), B.side + 0.02, B.front + 0.05], [s * (B.half - 0.02), B.tailSide + 0.02, B.tail - 0.02], 0.16, 0.18, 0.02);
+    for (const z of [-3.4, -2.4, -1.4, -0.4]) {
+      const top = B.side + ((z - B.front) / (B.tail - B.front)) * (B.tailSide - B.side);
+      const bot = z < -0.9 ? B.floor - 0.1 : B.floor + ((z + 0.9) / (B.tail + 0.9)) * (B.tailFloor - B.floor) - 0.1;
+      b.box(k.yellow, [0.1, top - bot, 0.18], [s * (B.half + 0.05), (top + bot) / 2, z]);
+    }
+    // Rock guard along the top of the side, over the tail.
+    b.beam(k.wornSteel, [s * (B.half - 0.1), B.tailSide - 0.05, B.tail - 0.3], [s * (B.half - 0.1), B.tailFloor + 0.05, B.tail - 0.02], 0.08, 0.08);
+  }
+  // Headboard with a short canopy over the hitch, stiffened outside.
+  b.box(k.yellow, [2 * B.half, 2.08 - (B.floor - 0.12), 0.12], [0, (2.08 + B.floor - 0.12) / 2, B.front - 0.06]);
+  b.box(k.yellow, [2 * B.half + 0.1, 0.1, 0.55], [0, 2.1, B.front - 0.22], [0.12, 0, 0], 0.02);
+  for (const x of [-1.1, 0, 1.1]) b.box(k.yellow, [0.14, 1.6, 0.12], [x, 1.1, B.front - 0.18]);
+  // Underframe: two rails that sit on the frame's pads, a cross member for the hoist pins, the hinge lugs.
+  for (const s of [-1, 1]) {
+    b.box(k.darkSteel, [0.22, 0.28, 4.3], [s * 0.52, B.floor - 0.24, -1.9]);
+    b.box(k.darkSteel, [0.12, 0.42, 0.4], [s * 0.66, 0.1, 0]);
+    b.box(k.darkSteel, [0.26, 0.3, 0.3], [s * 0.78, B.floor - 0.28, -3.5]);
+  }
+  b.box(k.darkSteel, [1.9, 0.24, 0.24], [0, B.floor - 0.22, -3.5]);
+  b.box(k.darkSteel, [2 * B.inner, 0.2, 0.2], [0, B.floor - 0.2, -0.95]);
+  // Wear plates on the floor, the lower sides and the headboard: scraped bare, dull with fines.
+  b.box(k.liner, [2 * B.inner - 0.02, 0.012, B.tail - B.front - 1.0], [0, B.floor + 0.007, (B.front - 0.9) / 2 + 0.45]);
+  b.box(k.liner, [2 * B.inner - 0.04, 0.9, 0.012], [0, B.floor + 0.45, B.front + 0.007]);
+  for (const s of [-1, 1]) b.box(k.liner, [0.012, 0.75, 3.1], [s * (B.inner - 0.007), B.floor + 0.375, -2.55]);
+}
+
+/** A lumpy heap of loose rock and earth, base on the body floor, about the body's middle. */
+function heapGeometry(): BufferGeometry {
+  const g = new SphereGeometry(1, 30, 12, 0, Math.PI * 2, 0, Math.PI / 2);
+  const n = new Simplex(17);
+  const p = g.getAttribute('position');
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i);
+    const z = p.getZ(i);
+    const k = 1 + 0.2 * n.noise(x * 2.6, z * 2.6) + 0.1 * n.noise(x * 7 + 2, z * 7);
+    // A flatter, box-like base so it fills the body's corners.
+    const sq = 1 + 0.35 * (1 - y) * Math.min(1, Math.abs(x) * Math.abs(z) * 2.2);
+    p.setXYZ(i, x * 1.52 * sq, y * 1.5 * k, z * 2.3 * sq);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+/** One tyre (lugged tread, sidewalls, rim, hub), axle along x, centred on the origin; a geometry per material. */
+export function tyreParts(k: Kit, r = ADT.tyreR, w = ADT.tyreW): Array<{ geo: BufferGeometry; mat: Material }> {
+  const b = new Builder(1);
+  b.add(k.tyre, new CylinderGeometry(r - 0.04, r - 0.04, w, 48, 1, true).rotateZ(Math.PI / 2), undefined, true);
+  // Chunky lugs in a chevron, staggered left and right.
+  const n = 26;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    for (const s of [-1, 1]) {
+      const m = new Matrix4().makeRotationX(a + (s > 0 ? Math.PI / n : 0));
+      m.multiply(xf([s * w * 0.24, r - 0.035, 0], [0, s * 0.42, 0]));
+      b.add(k.tyre, new BoxGeometry(w * 0.48, 0.085, 0.15), m);
+    }
+  }
+  for (const s of [-1, 1]) {
+    b.add(k.rubber, new CircleGeometry(r - 0.03, 40), xf([(s * w) / 2, 0, 0], [0, (s * Math.PI) / 2, 0]));
+    b.add(k.rubber, new TorusGeometry(r - 0.1, 0.07, 6, 40), xf([(s * w) / 2 - s * 0.02, 0, 0], [0, Math.PI / 2, 0]));
+  }
+  // Rim and hub on the outer face (-x), wheel nuts round it.
+  b.add(k.yellow, new CircleGeometry(r * 0.6, 28), xf([-w / 2 - 0.03, 0, 0], [0, -Math.PI / 2, 0]));
+  b.add(k.yellow, new CylinderGeometry(r * 0.6, r * 0.6, 0.1, 28, 1, true).rotateZ(Math.PI / 2), xf([-w / 2 + 0.02, 0, 0]));
+  b.cyl(k.darkSteel, 0.24, 0.24, 0.16, [-w / 2 - 0.08, 0, 0], [0, 0, Math.PI / 2], 16);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    b.cyl(k.chrome, 0.025, 0.025, 0.05, [-w / 2 - 0.05, Math.sin(a) * 0.33, Math.cos(a) * 0.33], [0, 0, Math.PI / 2], 6);
+  }
+  const g = b.build('tyre');
+  return g.children.map((c) => ({ geo: (c as Mesh).geometry, mat: (c as Mesh).material as Material }));
+}
+
+// ---- the payload display ------------------------------------------------------
+
+/**
+ * On-board weighing and the truck's state, on the right pillar: the payload
+ * in big figures against the band to load to, the passes, the last bucket;
+ * then the gear, speed, body angle, and how level the truck stands.
+ */
+class HaulDisplay {
+  readonly material: MeshStandardMaterial;
+  private readonly canvas = document.createElement('canvas');
+  private readonly g: CanvasRenderingContext2D;
+  private readonly tex: CanvasTexture;
+
+  constructor() {
+    this.canvas.width = 600;
+    this.canvas.height = 396;
+    this.g = this.canvas.getContext('2d')!;
+    this.tex = new CanvasTexture(this.canvas);
+    this.tex.colorSpace = SRGBColorSpace;
+    this.material = new MeshStandardMaterial({ color: '#000000', emissive: '#ffffff', emissiveMap: this.tex, emissiveIntensity: 1.1, roughness: 0.25, metalness: 0, side: DoubleSide });
+  }
+
+  draw(t: number, st: TruckState): void {
+    const g = this.g;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    const font = (px: number, w = 600) => `${w} ${px}px system-ui, sans-serif`;
+    const bg = g.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#0d1a24');
+    bg.addColorStop(1, '#05090d');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, W, H);
+    g.textBaseline = 'middle';
+    if (st.engine === 'off') {
+      g.fillStyle = '#2a3a46';
+      g.font = font(30);
+      g.textAlign = 'center';
+      g.fillText('ADT-12 · ignition off', W / 2, H / 2);
+      g.textAlign = 'left';
+      this.tex.needsUpdate = true;
+      return;
+    }
+    // Header.
+    g.fillStyle = '#16303f';
+    g.fillRect(0, 0, W, 44);
+    g.fillStyle = '#fff';
+    g.font = font(24);
+    g.fillText('ADT-12 · PAYLOAD', 14, 23);
+    g.textAlign = 'right';
+    g.fillStyle = st.mode === 'PARK' ? '#ffb21a' : '#7fd4ff';
+    g.fillText(st.mode, W - 14, 23);
+    g.textAlign = 'left';
+
+    // Payload: big figures, coloured by the band.
+    const [lo, hi] = st.band;
+    const p = st.payload;
+    const col = p > hi ? '#ff5a4a' : p >= lo ? '#41f08a' : p > 0.5 ? '#ffb21a' : '#9fb8c4';
+    g.fillStyle = col;
+    g.font = font(92, 800);
+    g.fillText(p.toFixed(1), 18, 112);
+    const w1 = g.measureText(p.toFixed(1)).width;
+    g.font = font(36, 700);
+    g.fillText('t', 26 + w1, 128);
+    g.fillStyle = '#cfe3ee';
+    g.font = font(26);
+    g.textAlign = 'right';
+    g.fillText(`${Math.round((p / ADT.rated) * 100)}% of ${ADT.rated} t`, W - 16, 84);
+    g.fillStyle = '#9fb8c4';
+    g.font = font(22);
+    g.fillText(`passes ${st.passes}${st.passes ? ` · last ${st.lastPass.toFixed(1)} t` : ''}`, W - 16, 122);
+    g.textAlign = 'left';
+    // Bar with the band marked.
+    const bx = 18;
+    const by = 160;
+    const bw = W - 36;
+    const scale = (v: number) => bx + (Math.min(v, ADT.rated * 1.25) / (ADT.rated * 1.25)) * bw;
+    g.fillStyle = '#1d2b34';
+    g.fillRect(bx, by, bw, 26);
+    g.fillStyle = 'rgba(65,240,138,0.22)';
+    g.fillRect(scale(lo), by, scale(hi) - scale(lo), 26);
+    g.fillStyle = col;
+    g.fillRect(bx, by + 5, Math.max(0, scale(p) - bx), 16);
+    g.strokeStyle = '#41f08a';
+    g.lineWidth = 2;
+    for (const v of [lo, hi]) {
+      g.beginPath();
+      g.moveTo(scale(v), by - 4);
+      g.lineTo(scale(v), by + 30);
+      g.stroke();
+    }
+    g.fillStyle = '#9fb8c4';
+    g.font = font(18);
+    g.fillText(`${lo}`, scale(lo) - 12, by + 44);
+    g.fillText(`${hi} t`, scale(hi) - 12, by + 44);
+
+    // Status line.
+    g.fillStyle = st.faults.length ? '#ff6a5a' : '#ffffff';
+    g.font = font(24);
+    g.fillText(st.faults.length ? st.faults.join(' · ') : st.status, 18, 232);
+
+    // Bottom row: gear, speed, body, level.
+    const row = 300;
+    const cell = (x: number, label: string, value: string, c = '#ffffff') => {
+      g.fillStyle = '#6f8796';
+      g.font = font(18);
+      g.fillText(label, x, row - 26);
+      g.fillStyle = c;
+      g.font = font(38, 700);
+      g.fillText(value, x, row + 10);
+    };
+    cell(18, 'GEAR', st.gear, st.gear === 'N' || st.gear === 'P' ? '#ffb21a' : '#7fd4ff');
+    cell(118, 'km/h', `${Math.round(st.speed)}`);
+    const tipDeg = Math.round((st.tip * 180) / Math.PI);
+    cell(228, 'BODY', tipDeg > 2 ? `${tipDeg}°` : 'DOWN', tipDeg > 2 ? '#ffb21a' : '#41f08a');
+    // Level: a bubble for the rear unit's roll and pitch (dump on level ground).
+    const cx = 500;
+    const cy = 316;
+    const r = 58;
+    const rollD = (st.roll * 180) / Math.PI;
+    const pitchD = (st.pitch * 180) / Math.PI;
+    const bad = Math.abs(rollD) > 5;
+    g.strokeStyle = '#3a5060';
+    g.lineWidth = 3;
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.stroke();
+    g.beginPath();
+    g.arc(cx, cy, r * 0.42, 0, Math.PI * 2);
+    g.stroke();
+    const bxp = cx + Math.max(-1, Math.min(1, rollD / 12)) * r;
+    const byp = cy - Math.max(-1, Math.min(1, pitchD / 12)) * r;
+    g.fillStyle = bad ? '#ff5a4a' : '#41f08a';
+    g.beginPath();
+    g.arc(bxp, byp, 11, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#9fb8c4';
+    g.font = font(17);
+    g.textAlign = 'center';
+    g.fillText(`roll ${Math.abs(rollD).toFixed(0)}°`, cx, cy + r + 2 > H - 8 ? H - 10 : cy + r + 2);
+    g.textAlign = 'left';
+    g.fillStyle = '#6f8796';
+    g.font = font(18);
+    g.fillText('LEVEL', cx - r - 70, row - 26);
+    // A flash while the brake holds it (parked or held for loading).
+    if (st.brake > 0.5 && st.speed < 1) {
+      g.fillStyle = Math.sin(t * 4) > 0 ? '#ffb21a' : '#7a5a10';
+      g.font = font(20, 700);
+      g.fillText('BRAKE', 360, 232);
+    }
+    this.tex.needsUpdate = true;
+  }
+}

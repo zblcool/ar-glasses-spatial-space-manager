@@ -35,7 +35,7 @@ document.querySelector('#app')!.innerHTML = `
       <button id="refresh" title="Fetch the ground again (pushed soil)">Refresh map</button>
     </div>
     <div class="legend">
-      <span><i class="dot dozer"></i>Dozer · cone: where the operator looks</span>
+      <span><i class="dot dozer"></i>Dozer or truck · cone: where the operator looks</span>
       <span><i class="dot crest"></i>Crest edge</span>
       <span><i class="dot person"></i>Person (green · amber · red: distance)</span>
       <span><i class="dot machine"></i>Truck / excavator</span>
@@ -85,7 +85,7 @@ document.querySelector('#app')!.innerHTML = `
       </div>
     </div>
     <div class="card">
-      <h2>Machine</h2>
+      <h2>Machine <button id="swap" class="quiet small" title="Put the trainee in the other machine">Switch to the truck</button></h2>
       <dl id="machine" class="machine"></dl>
     </div>
     <div class="card">
@@ -301,10 +301,19 @@ function draw(): void {
   ctx.fillStyle = '#f2c230';
   ctx.strokeStyle = '#1a1a1a';
   ctx.lineWidth = 1;
-  ctx.fillRect(-1.6 * k, -2.9 * k, 3.2 * k, 6.4 * k);
-  ctx.strokeRect(-1.6 * k, -2.9 * k, 3.2 * k, 6.4 * k);
-  ctx.fillStyle = '#d9a514';
-  ctx.fillRect(-2.2 * k, -5 * k, 4.4 * k, 0.9 * k);
+  if (snap.machine === 'truck') {
+    // The articulated truck from its middle: the front unit ahead, the body behind.
+    ctx.fillRect(-1.7 * k, -6 * k, 3.4 * k, 4.6 * k);
+    ctx.strokeRect(-1.7 * k, -6 * k, 3.4 * k, 4.6 * k);
+    ctx.fillStyle = snap.truck.payload > 0.5 ? '#8d7a66' : '#d9a514';
+    ctx.fillRect(-1.7 * k, -0.6 * k, 3.4 * k, 6.4 * k);
+    ctx.strokeRect(-1.7 * k, -0.6 * k, 3.4 * k, 6.4 * k);
+  } else {
+    ctx.fillRect(-1.6 * k, -2.9 * k, 3.2 * k, 6.4 * k);
+    ctx.strokeRect(-1.6 * k, -2.9 * k, 3.2 * k, 6.4 * k);
+    ctx.fillStyle = '#d9a514';
+    ctx.fillRect(-2.2 * k, -5 * k, 4.4 * k, 0.9 * k);
+  }
   ctx.restore();
   // People and their distance rings.
   for (const w of snap.workers) {
@@ -387,7 +396,26 @@ function panels(): void {
   $('#night').classList.toggle('on', s.weather.night);
   $('#detect').classList.toggle('on', s.detection);
   // Machine.
-  const rows: Array<[string, string, string?]> = [
+  const truck = s.machine === 'truck';
+  $('#swap').textContent = truck ? 'Switch to the dozer' : 'Switch to the truck';
+  const tr = s.truck;
+  const rows: Array<[string, string, string?]> = truck
+    ? [
+        ['Machine', 'Articulated truck ADT-12'],
+        ['Engine', `${d.engine} · ${Math.round(d.rpm)} rpm`],
+        ['Driving', d.driving ? `yes · ${d.gear}` : 'parked'],
+        ['Speed', `${(Math.abs(d.speed) * 3.6).toFixed(1)} km/h${d.speed < -0.05 ? ' reverse' : ''} · limit ${tr.limit}`, Math.abs(d.speed) * 3.6 > tr.limit + 2 ? 'bad' : undefined],
+        ['Payload', `${tr.payload.toFixed(1)} t of ${tr.rated} t`, tr.payload > 41.05 ? 'bad' : undefined],
+        ['Body', `${deg(tr.body)}${tr.body > 0.09 && Math.abs(d.speed) > 0.6 ? ' · MOVING WITH IT UP' : ''}`, tr.body > 0.09 && Math.abs(d.speed) > 0.6 ? 'bad' : undefined],
+        ['Pitch / roll', `${deg(d.pitch)} / ${deg(d.roll)}`, Math.abs(d.roll) > 0.2 ? 'bad' : Math.abs(d.roll) > 0.1 ? 'warn' : undefined],
+        ['Ground', d.ground],
+        ['Haul', d.cutting || '—'],
+        ['Crest', Number.isFinite(s.edge) && s.edge < 30 ? `${s.edge.toFixed(1)} m` : '—', s.edge < 8 ? 'bad' : s.edge < 10 ? 'warn' : undefined],
+        ['Belt / lights', `${s.belt ? 'belt on' : 'NO BELT'} · lights ${s.lights ? 'on' : 'off'}`, s.belt ? undefined : 'warn'],
+        ['Operator looks', `${deg(s.head.yaw)} ${s.head.yaw > 0.1 ? 'left' : s.head.yaw < -0.1 ? 'right' : 'ahead'} · view ${s.view}`],
+        ['Drill', s.drill ? `${s.drill.name} · ${Math.round(s.drill.score * 100)} %` : '—'],
+      ]
+    : [
     ['Engine', `${d.engine} · ${Math.round(d.rpm)} rpm`],
     ['Driving', d.driving ? `yes · ${d.gear}` : 'parked'],
     ['Speed', `${(Math.abs(d.speed) * 3.6).toFixed(1)} km/h${d.speed < -0.05 ? ' reverse' : ''}`],
@@ -400,7 +428,7 @@ function panels(): void {
     ['Belt / lights', `${s.belt ? 'belt on' : 'NO BELT'} · lights ${s.lights ? 'on' : 'off'}`, s.belt ? undefined : 'warn'],
     ['Operator looks', `${deg(s.head.yaw)} ${s.head.yaw > 0.1 ? 'left' : s.head.yaw < -0.1 ? 'right' : 'ahead'} · view ${s.view}`],
     ['Drill', s.drill ? `${s.drill.name} · ${Math.round(s.drill.score * 100)} % on grade` : '—'],
-  ];
+      ];
   $('#machine').innerHTML = rows.map(([k, v, c]) => `<dt>${k}</dt><dd class="${c ?? ''}">${esc(v)}</dd>`).join('');
   const names = s.drills.join('|');
   if (names !== drillsShown) {
@@ -439,6 +467,7 @@ $('#sendmsg').onclick = sendMsg;
 $('#msg').addEventListener('keydown', (e) => e.key === 'Enter' && sendMsg());
 $('#drillgo').onclick = () => send({ type: 'drill', i: Number(($('#drill') as HTMLSelectElement).value) });
 $('#reset').onclick = () => send({ type: 'reset' });
+$('#swap').onclick = () => send({ type: 'machine', to: snap?.machine === 'truck' ? 'dozer' : 'truck' });
 $('#samples').innerHTML = SAMPLE_SITES.map((s) => `<button data-sample="${s.file}" title="${s.kind}">${esc(s.label)}<small>${esc(s.kind)}</small></button>`).join('');
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-sample]')) {
   b.onclick = async () => {

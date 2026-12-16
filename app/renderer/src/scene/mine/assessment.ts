@@ -16,6 +16,8 @@
  *   collisions · people too close while moving · striking a person (fails the run) ·
  *   reversing with the ripper in the ground · travelling with the blade carried high ·
  *   no lights in the dark · not making safe after a fault (stop, blade down, park).
+ * In the articulated truck, also: driving with the body up · raising the body on a side
+ *   slope · over the speed limit (lower round the loader and at the dump).
  */
 
 export type Severity = 'minor' | 'moderate' | 'major' | 'critical';
@@ -89,10 +91,14 @@ export interface Observed {
   hit: string | null;
   /** On-grade share of the drill on, or null. */
   drill: { name: string; score: number } | null;
+  /** Which machine is driven; the truck's body angle (rad, 0 down); the speed limit where it is (km/h). */
+  machine: 'dozer' | 'truck';
+  body: number;
+  limit: number;
 }
 
 /** One sample of the track (10 Hz): enough to put the machine and the operator's head back. */
-export type Sample = [t: number, x: number, y: number, z: number, yaw: number, pitch: number, roll: number, lift: number, tilt: number, ripper: number, speed: number, rpm: number, headYaw: number, headPitch: number];
+export type Sample = [t: number, x: number, y: number, z: number, yaw: number, pitch: number, roll: number, lift: number, tilt: number, ripper: number, speed: number, rpm: number, headYaw: number, headPitch: number, machine?: number];
 
 export interface RunRecord {
   version: 1;
@@ -150,6 +156,11 @@ export class Assessment {
   private struckAny = false;
   /** On its side: the slope rules wait until it is back on its tracks. */
   private rolledOver = false;
+  /** The machines driven in this run, and the last (a climb across moves the position: no distance for it). */
+  private readonly used = new Set<string>();
+  private lastMachine = '';
+  /** What the scene adds to the record's summary (the haul drill's loads, say). */
+  readonly extra: Record<string, number | string> = {};
   /** Messages for the operator. */
   onEvent: (e: RunEvent) => void = () => {};
 
@@ -174,6 +185,9 @@ export class Assessment {
     this.faultT = null;
     this.critical = false;
     this.distance = 0;
+    this.used.clear();
+    this.lastMachine = '';
+    for (const k of Object.keys(this.extra)) delete this.extra[k];
     this.lastX = o.x;
     this.lastZ = o.z;
     this.bestDrill = null;
@@ -213,6 +227,12 @@ export class Assessment {
   }
 
   /** Something an instructor set (a fault, fog, a person); noted in the record. */
+  /** A drill's own rule broken (the haul drill: an overload, moving while loaded); only while operating. */
+  penalty(rule: string, sev: Severity, text: string, o: Observed, cooldown = 0): void {
+    if (!this.active || this.phase !== 'operating') return;
+    this.charge(rule, sev, text, o, cooldown);
+  }
+
   note(o: Observed, what: string): void {
     this.conditions.add(what);
     this.log('instructor', 'info', what, o);
@@ -256,12 +276,21 @@ export class Assessment {
     if (o.dark) this.conditions.add('dark or fog');
 
     // Distance and the track.
+    this.used.add(o.machine);
+    if (o.machine !== this.lastMachine) {
+      this.lastMachine = o.machine;
+      this.lastX = o.x;
+      this.lastZ = o.z;
+    }
     this.distance += Math.hypot(o.x - this.lastX, o.z - this.lastZ);
     this.lastX = o.x;
     this.lastZ = o.z;
     if (now >= this.nextSample) {
       this.nextSample = now + 1 / HZ;
-      this.track.push([r2(now), r2(o.x), r2(o.y), r2(o.z), r4(o.yaw), r4(o.pitch), r4(o.roll), r2(o.lift), r4(o.tilt), r2(o.ripper), r2(o.speed), Math.round(o.rpm), r4(o.headYaw), r4(o.headPitch)]);
+      const sample: Sample = [r2(now), r2(o.x), r2(o.y), r2(o.z), r4(o.yaw), r4(o.pitch), r4(o.roll), r2(o.lift), r4(o.tilt), r2(o.ripper), r2(o.speed), Math.round(o.rpm), r4(o.headYaw), r4(o.headPitch)];
+      // The truck's samples: lift is the body angle, tilt the hitch angle.
+      if (o.machine === 'truck') sample.push(1);
+      this.track.push(sample);
     }
 
     // Where the head has been: looking left, right, behind; the display.
@@ -312,8 +341,14 @@ export class Assessment {
 
     if (o.hit) this.charge('hit', 'major', `Collision: ${o.hit}`, o, 3);
 
+    // The truck: the body down before driving, level ground to tip on, the speed limit.
+    if (o.machine === 'truck') {
+      if (o.body > 0.09 && Math.abs(o.speed) > 0.6) this.charge('body-up', 'major', `Drove with the body raised (${Math.round((o.body * 180) / Math.PI)}°)`, o, 15);
+      if (o.body > 0.35 && roll > 6) this.charge('tip-slope', 'major', `Raised the body on a ${roll.toFixed(0)}° side slope: tip on level ground`, o, 15);
+      if (Math.abs(o.speed) * 3.6 > o.limit + 2) this.charge('speed', 'moderate', `Over the ${o.limit} km/h limit (${(Math.abs(o.speed) * 3.6).toFixed(0)} km/h)`, o, 12);
+    }
     // The blade carried high while travelling (it blocks the view and raises the centre of gravity).
-    if (o.lift > 0.9 && Math.abs(o.speed) > 1) this.highT += o.dt;
+    if (o.machine === 'dozer' && o.lift > 0.9 && Math.abs(o.speed) > 1) this.highT += o.dt;
     else this.highT = 0;
     if (this.highT > 2) this.charge('blade-high', 'minor', 'Travelled with the blade carried high', o, 20);
 
@@ -325,7 +360,7 @@ export class Assessment {
         f.stop = true;
         this.log('fault-stop', 'info', `Stopped ${ft.toFixed(1)} s after the fault`, o);
       }
-      if (!f.blade && o.bladeGap < 0.08) f.blade = true;
+      if (!f.blade && (o.machine === 'truck' ? o.body < 0.05 : o.bladeGap < 0.08)) f.blade = true;
       if (!f.park && !o.driving && !moving) {
         f.park = true;
         this.log('fault-park', 'info', `Parked ${ft.toFixed(1)} s after the fault`, o);
@@ -335,7 +370,7 @@ export class Assessment {
         this.charge('fault-stop', 'major', 'Kept working after a fault warning (stop within 10 s)', o, 0);
       }
       if (ft > 30) {
-        if (o.faults.hydraulic && !f.blade) this.charge('fault-blade', 'moderate', 'Blade not lowered to the ground after the hydraulic fault', o, 0);
+        if (o.faults.hydraulic && !f.blade) this.charge('fault-blade', 'moderate', o.machine === 'truck' ? 'Body not lowered after the hydraulic fault' : 'Blade not lowered to the ground after the hydraulic fault', o, 0);
         if (!f.park) this.charge('fault-park', 'moderate', 'Machine not parked within 30 s of the fault', o, 0);
         this.faultT = null;
       }
@@ -421,6 +456,8 @@ export class Assessment {
         critical: bySev('critical'),
         person_struck: this.struckAny ? 'yes' : 'no',
         drill: this.bestDrill ? `${this.bestDrill.name} ${Math.round(this.bestDrill.score * 100)} % on grade` : 'none',
+        machines: [...this.used].join(' + ') || 'dozer',
+        ...this.extra,
       },
       conditions: [...this.conditions],
       track: this.track.slice(),
@@ -475,11 +512,13 @@ export class Replay {
     const span = b[0] - a[0];
     const k = span > 0 ? Math.max(0, Math.min(1, (this.t - a[0]) / span)) : 0;
     const out = a.slice() as Sample;
-    for (let j = 1; j < out.length; j++) {
-      let d = b[j] - a[j];
+    // Between two samples (the machine flag, the 15th, is taken as it is).
+    for (let j = 1; j <= 13; j++) {
+      const aj = a[j] as number;
+      let d = (b[j] as number) - aj;
       // Angles: the short way round.
       if (j === 4 || j === 12) d = Math.atan2(Math.sin(d), Math.cos(d));
-      out[j] = a[j] + d * k;
+      out[j] = aj + d * k;
     }
     out[0] = this.t;
     return out;

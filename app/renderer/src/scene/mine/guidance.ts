@@ -88,6 +88,13 @@ export interface GuidanceState {
   edges: Float32Array;
   edgeCount: number;
   card: Card;
+  /** The machine: the truck has no blade (no lightbars, halo or cut path). */
+  machine: 'dozer' | 'truck';
+  /** Where distances to hazards are measured from (mine frame x, z). */
+  focus: [number, number];
+  /** A way to drive (the truck): chevrons along these points (mine frame x, z), in this colour. */
+  route: Array<[number, number]> | null;
+  routeColour: string;
 }
 
 const AMBER = '#ffb21a';
@@ -236,6 +243,9 @@ export class Guidance {
   // ---- lightbars -----------------------------------------------------------
 
   private updateBars(t: number, s: GuidanceState): void {
+    const blade = s.machine === 'dozer';
+    for (const bar of this.bars) bar.sprite.visible = blade;
+    if (!blade) return;
     const b = s.blade;
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
@@ -276,6 +286,7 @@ export class Guidance {
     const ch = this.chevrons;
     let n = 0;
     const b = s.blade;
+    const size = s.machine === 'truck' ? 1.8 : 1;
     const lay = (x0: number, z0: number, x1: number, z1: number, colour: string, spacing: number) => {
       const dx = x1 - x0;
       const dz = z1 - z0;
@@ -291,15 +302,20 @@ export class Guidance {
         const z = z0 + (dz * d) / len;
         this.p.set(x, this.height(x, z) + 0.14, z);
         const fade = Math.min(1, d / 2, (len - d) / 1.5);
-        this.s.set(fade, 1, fade);
+        this.s.set(fade * size, 1, fade * size);
         this.m.compose(this.p, this.q, this.s);
         ch.setMatrixAt(n, this.m);
         ch.setColorAt(n, this.c);
         n++;
       }
     };
-    if (s.cut) lay(b.cx + b.vx * 0.8, b.cz + b.vz * 0.8, s.cut[0], s.cut[1], AMBER, 1.4);
-    if (s.cut && s.fill) lay(s.cut[0], s.cut[1], s.fill[0], s.fill[1], BLUE, 1.8);
+    if (s.machine === 'truck') {
+      const r = s.route;
+      if (r) for (let i = 0; i + 1 < r.length; i++) lay(r[i][0], r[i][1], r[i + 1][0], r[i + 1][1], s.routeColour, 3.2);
+    } else {
+      if (s.cut) lay(b.cx + b.vx * 0.8, b.cz + b.vz * 0.8, s.cut[0], s.cut[1], AMBER, 1.4);
+      if (s.cut && s.fill) lay(s.cut[0], s.cut[1], s.fill[0], s.fill[1], BLUE, 1.8);
+    }
     ch.count = n;
     ch.instanceMatrix.needsUpdate = true;
     if (ch.instanceColor) ch.instanceColor.needsUpdate = true;
@@ -336,7 +352,7 @@ export class Guidance {
       ring.scale.setScalar(hz.r * pulse);
       (ring.material as MeshBasicMaterial).color.set(hz.level === 2 ? RED : hz.level === 1 ? AMBER : '#9fe4ff');
       lab.sprite.position.set(hz.x, hz.y + 2.4, hz.z);
-      const d = Math.max(1, Math.hypot(hz.x - s.blade.cx, hz.z - s.blade.cz));
+      const d = Math.max(1, Math.hypot(hz.x - s.focus[0], hz.z - s.focus[1]));
       // Keep the label a steady size to the eye, within reason.
       const k = Math.min(3, Math.max(0.7, d / 12));
       lab.sprite.scale.set(1.6 * k, 0.48 * k, 1);
@@ -351,7 +367,7 @@ export class Guidance {
   // ---- reference grade halo --------------------------------------------------
 
   private updateHalo(t: number, s: GuidanceState): void {
-    const on = this.grade !== null || this.design !== null;
+    const on = (this.grade !== null || this.design !== null) && s.machine === 'dozer';
     this.halo.visible = on;
     if (!on || t < this.nextHalo) return;
     this.nextHalo = t + 0.2;
@@ -503,6 +519,9 @@ function drawLabel(g: CanvasRenderingContext2D, text: string, level: number): vo
   g.fill();
   g.fillStyle = '#ffffff';
   g.font = '700 36px system-ui, sans-serif';
+  // Shrink a long name (to 26 px) before cutting it short.
+  const w = g.measureText(text).width;
+  if (w > 290) g.font = `700 ${Math.max(26, Math.floor((36 * 290) / w))}px system-ui, sans-serif`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillText(fit(g, text, 290), 160, 49);

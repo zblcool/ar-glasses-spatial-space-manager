@@ -1089,7 +1089,7 @@ class CabDisplay {
   }
 }
 
-function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void): CanvasTexture {
+export function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void): CanvasTexture {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
@@ -1100,7 +1100,7 @@ function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext2D) => 
 }
 
 /** Warning lamps and two small dials on the dash. */
-function clusterTexture(): CanvasTexture {
+export function clusterTexture(): CanvasTexture {
   return canvasTex(512, 176, (g) => {
     g.fillStyle = '#0b0d0f';
     g.fillRect(0, 0, 512, 176);
@@ -1131,7 +1131,7 @@ function clusterTexture(): CanvasTexture {
   });
 }
 
-function stickerTexture(): CanvasTexture {
+export function stickerTexture(): CanvasTexture {
   return canvasTex(128, 200, (g) => {
     g.fillStyle = '#f2c200';
     g.fillRect(0, 0, 128, 200);
@@ -1147,7 +1147,7 @@ function stickerTexture(): CanvasTexture {
   });
 }
 
-function numberTexture(text: string): CanvasTexture {
+export function numberTexture(text: string): CanvasTexture {
   return canvasTex(256, 148, (g) => {
     g.fillStyle = '#111111';
     g.font = '900 130px system-ui, sans-serif';

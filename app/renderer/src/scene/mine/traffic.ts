@@ -312,8 +312,8 @@ export class Traffic {
     return { route: new Route(all), loadPoint };
   }
 
-  /** Advance the trucks and the excavator; both keep clear of the dozer. */
-  update(dt: number, dozer: Dozer | null = null): void {
+  /** Advance the trucks and the excavator; both keep clear of the machines (the one driven, the one parked). */
+  update(dt: number, machines: readonly Dozer[] = []): void {
     const route = this.route;
     const { a, b, c, d } = this.tmp;
     // Order by position along the road, for following distance.
@@ -346,7 +346,7 @@ export class Traffic {
       if (ahead) stopAt = Math.min(stopAt, ahead.s - SPACING);
       // The dozer in the truck's path ahead (not just beside the road): stop short of it and wait.
       let brake = 2;
-      if (dozer) {
+      for (const dozer of machines) {
         for (let d = 0; d <= 36; d += 2) {
           route.at(tr.s + d, a);
           const dx = dozer.x - a.x;
@@ -379,8 +379,8 @@ export class Traffic {
     }
     // The excavator holds still while the dozer works close to it.
     const ep = this.exc.group.position;
-    const near = dozer && Math.hypot(dozer.x - ep.x, dozer.z - ep.z) < 16 && Math.abs(dozer.y - ep.y) < 6;
-    this.excWaits = !!near;
+    const near = machines.some((m) => Math.hypot(m.x - ep.x, m.z - ep.z) < 16 && Math.abs(m.y - ep.y) < 6);
+    this.excWaits = near;
     if (!near) this.updateExcavator(dt);
     this.place(dt, c, d);
   }
