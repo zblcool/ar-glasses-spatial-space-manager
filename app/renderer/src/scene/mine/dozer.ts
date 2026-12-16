@@ -19,6 +19,7 @@ import {
   BoxGeometry,
 } from 'three';
 import { Builder, prismX, quad, sweepX, xf, type V3 } from './build';
+import { AttitudeDisplay, type Attitude } from './hud';
 import type { Kit } from './materials';
 import { Strut } from './vehicles';
 
@@ -107,6 +108,8 @@ export interface DozerState {
   speed: number;
   load: number;
   mode: string;
+  /** For the attitude display on the left pillar. */
+  attitude: Attitude;
 }
 
 export interface Dozer {
@@ -204,6 +207,22 @@ export function buildDozer(kit: Kit): Dozer {
   arm.rod(kit.darkSteel, [0.56, F + 0.84, -0.6], [0.74, F + 0.78, -0.8], 0.018);
   group.add(bezel, screen, arm.build('monitor-arm'));
 
+  // Its twin on the left pillar: the attitude display.
+  const hud = new AttitudeDisplay();
+  const hudAt = new Vector3(-0.56, F + 0.93, -0.56);
+  const hq = new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(EYE, hudAt, new Vector3(0, 1, 0)));
+  const hudBezel = new Mesh(new BoxGeometry(0.29, 0.21, 0.045), kit.plastic);
+  hudBezel.position.copy(hudAt).add(new Vector3(0, 0, -0.025).applyQuaternion(hq));
+  hudBezel.quaternion.copy(hq);
+  hudBezel.castShadow = hudBezel.receiveShadow = true;
+  const hudScreen = new Mesh(new PlaneGeometry(0.25, 0.165), hud.material);
+  hudScreen.position.copy(hudAt);
+  hudScreen.quaternion.copy(hq);
+  hudScreen.receiveShadow = true;
+  const hudArm = new Builder(1);
+  hudArm.rod(kit.darkSteel, [-0.56, F + 0.84, -0.6], [-0.74, F + 0.78, -0.8], 0.018);
+  group.add(hudBezel, hudScreen, hudArm.build('hud-arm'));
+
   // Instrument cluster on the dash and a safety sticker on the left pillar.
   const clusterTex = clusterTexture();
   const cluster = new Mesh(new PlaneGeometry(0.44, 0.15), new MeshStandardMaterial({ map: clusterTex, emissive: '#ffffff', emissiveMap: clusterTex, emissiveIntensity: 0.35, roughness: 0.35 }));
@@ -229,6 +248,7 @@ export function buildDozer(kit: Kit): Dozer {
   group.add(capPivot);
 
   let nextDraw = 0;
+  let nextHud = 0;
   let open = 0;
   return {
     group,
@@ -247,6 +267,10 @@ export function buildDozer(kit: Kit): Dozer {
       if (t >= nextDraw) {
         nextDraw = t + 0.1;
         display.draw(t, st);
+      }
+      if (t >= nextHud) {
+        nextHud = t + 1 / 15;
+        hud.draw(t, st.attitude);
       }
     },
   };

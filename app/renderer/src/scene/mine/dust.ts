@@ -79,16 +79,20 @@ export class Dust {
         varying float vAlpha;
         varying vec3 vCol;
         #include <fog_pars_vertex>
+        #include <clipping_planes_pars_vertex>
         void main() {
           vec4 mvPosition = modelViewMatrix * vec4(iPos, 1.0);
+          // The view may be scaled (the sand table): sizes and distances in the mine's metres.
+          float k = length(modelViewMatrix[0].xyz);
           float c = cos(iRot);
           float s = sin(iRot);
-          mvPosition.xy += vec2(c * position.x - s * position.y, s * position.x + c * position.y) * iSize;
+          mvPosition.xy += vec2(c * position.x - s * position.y, s * position.x + c * position.y) * iSize * k;
           gl_Position = projectionMatrix * mvPosition;
           vUv = uv;
           // Fade puffs that come very close to the eye.
-          vAlpha = iAlpha * smoothstep(0.6, 2.5, -mvPosition.z);
+          vAlpha = iAlpha * smoothstep(0.6, 2.5, -mvPosition.z / k);
           vCol = iCol;
+          #include <clipping_planes_vertex>
           #include <fog_vertex>
         }`,
       fragmentShader: /* glsl */ `
@@ -98,7 +102,9 @@ export class Dust {
         varying vec3 vCol;
         #include <common>
         #include <fog_pars_fragment>
+        #include <clipping_planes_pars_fragment>
         void main() {
+          #include <clipping_planes_fragment>
           float a = texture2D(map, vUv).a * vAlpha;
           if (a < 0.003) discard;
           gl_FragColor = vec4(vCol, a);
@@ -109,6 +115,7 @@ export class Dust {
       transparent: true,
       depthWrite: false,
       fog: true,
+      clipping: true,
     });
     this.mesh = new Mesh(g, mat);
     this.mesh.frustumCulled = false;

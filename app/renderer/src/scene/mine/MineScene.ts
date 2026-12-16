@@ -25,21 +25,20 @@ import { DriveInput, type DriveEvent } from './input';
 import { TrackMarks } from './marks';
 import { Kit } from './materials';
 import { Props } from './props';
-import { EngineSound } from './sound';
-import { Terrain } from './terrain';
+import { MineSound } from './sound';
+import { silentParams, type Send } from './synth';
+import { Terrain, VIEW_SCALE } from './terrain';
 import { gravelTexture, rockTexture, setAnisotropy } from './textures';
-import { Traffic } from './traffic';
-import { CAPACITY, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
+import { Traffic, type MachineSound } from './traffic';
+import type { Attitude } from './hud';
+import { CAPACITY, CARRY_LIFT, PITCH_MAX, ROLL_MAX, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
+import { ViewRig, type ViewPrefs, type ViewSubject } from './view';
 
-/** Clip planes for the mine: the cab interior is close, the mountains are kilometres off. */
-const NEAR = 0.1;
-const FAR = 12000;
 /** Sun: from behind and to the left of the dozer's start, mid-morning. */
 const SUN_ELEVATION = 36;
 const SUN_AZIMUTH = 38; // degrees from straight behind (+Z) toward the left (-X)
 const EXPOSURE = 0.62;
-/** Shadow box half size round the dozer (m) and its map size. */
-const SHADOW_HALF = 14;
+/** Shadow map size (the box round the dozer, or the sand table, is the view's). */
 const SHADOW_MAP = 4096;
 /** How far from the pit centre the dozer may go: 40 m past the rim. */
 const BEYOND_RIM = 40;
@@ -51,7 +50,8 @@ const BEYOND_RIM = 40;
  * first use.
  *
  * The mine stays put and the camera rides in the cab (its pose times the
- * seat times the head), so sky, sun and fog need nothing special.
+ * seat times the head), so sky, sun and fog need nothing special. The view
+ * rig can also put it behind the dozer, or make the mine a sand table in the room.
  *
  * Rendered as its own pass before the VOW scene (screens, UI), with its own
  * camera clip planes, tone mapping and shadows; the workspace is drawn on top
@@ -74,17 +74,29 @@ export class MineScene {
   private readonly marks: TrackMarks;
   readonly vehicle = new Vehicle();
   readonly input = new DriveInput();
-  private readonly sound = new EngineSound();
+  private readonly sound = new MineSound();
+  /** What the synth is told each frame, and where things are heard from. */
+  private readonly sp = silentParams();
+  private readonly truckSnd: MachineSound = { on: false, x: 0, y: 0, z: 0, rpm: 0, load: 0, speed: 0 };
+  private readonly excSnd: MachineSound = { on: false, x: 0, y: 0, z: 0, rpm: 0, load: 0, speed: 0 };
+  private readonly listener = new Matrix4();
+  private readonly lisPos = new Vector3();
+  private readonly lisRight = new Vector3();
+  private lastLift = 0;
+  private lastTilt = 0;
+  private lastShake = 0;
   private readonly world: World;
   private readonly obstacles: Obstacle[] = [];
   private readonly textures: Texture[] = [];
   private brightness = 1;
   private t = 0;
-  /** Where the viewer's eye is, in the dozer's frame: the operator's seat unless moved for a look round (dev). */
+  /** The eye in the dozer's frame when moved for a look round (dev); else the seat's. */
+  private eyeOverride: Vector3 | null = null;
   private readonly eye = EYE.clone();
-  /** Dozer frame (with the seat and the shaking) to mine frame, this frame. */
-  private readonly cab = new Matrix4();
-  private readonly seat = new Matrix4();
+  /** Cab, chase or sand table: where the mine is seen from. */
+  readonly view: ViewRig;
+  private readonly subject: ViewSubject;
+  private shadowHalf = 0;
   private readonly camPos = new Vector3();
   private readonly tmp = new Vector3();
   private readonly tmp2 = new Vector3();
@@ -92,6 +104,7 @@ export class MineScene {
   /** Last blade position the soil saw, and whether that step changed anything. */
   private lastBlade = '';
   private soilBusy = true;
+  private readonly attitude: Attitude = { pitch: 0, roll: 0, heading: 0, elevation: 0, speed: 0, bladeGap: 1, noseLift: 0, blocked: 'none', pitchMax: PITCH_MAX, rollMax: ROLL_MAX };
   private soilAcc = 0;
   /** Messages for the user (main wires this to the toast). */
   onToast: (msg: string) => void = () => {};
@@ -128,14 +141,9 @@ export class MineScene {
 
     // Sunlight with a tight shadow box that follows the dozer: crisp pillar shadows in the cab.
     this.sun = new DirectionalLight('#ffe4c2', 4.3);
-    const sc = this.sun.shadow.camera;
-    sc.left = -SHADOW_HALF;
-    sc.right = SHADOW_HALF;
-    sc.top = SHADOW_HALF;
-    sc.bottom = -SHADOW_HALF;
-    sc.near = 60;
-    sc.far = 190;
     this.sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
+    this.view = new ViewRig(sunDir);
+    this.view.onToast = (msg) => this.onToast(msg);
     this.sun.shadow.bias = -0.0003;
     this.sun.shadow.normalBias = 0.025;
     this.sun.castShadow = true;
@@ -167,6 +175,7 @@ export class MineScene {
     const props = this.props;
     this.world = {
       support: (x, z) => Math.max(ground.height(x, z), props.supportAt(x, z)),
+      firm: (x, z) => ground.height(x, z) - ground.looseAt(x, z),
       wall: (b) => ground.wall(b),
       obstacles: this.obstacles,
       inBounds: (x, z) => terrain.toPolar(x, z)[0] < terrain.rimRho + BEYOND_RIM,
@@ -178,12 +187,14 @@ export class MineScene {
       this.marks.lay(1, 1.275, z, 0, -1, h);
     }
     this.vehicle.place(0, 0, 0, this.world);
+    const v = this.vehicle;
+    this.subject = { x: 0, y: 0, z: 0, yaw: 0, matrix: v.matrix, height: (x, z) => ground.drawnHeight(x, z) };
     // Soil seeded above (spoil, windrows, the excavator's muck pile) into the pit mesh, then the patch.
     ground.flush();
     ground.update(0, 0);
 
     this.environment(sunDir);
-    this.placeCamera(new Vector3());
+    this.placeCamera(new Vector3(), 0);
   }
 
   /** Image-based light from the same sky (no sun disc) over a dirt-coloured ground. */
@@ -214,13 +225,19 @@ export class MineScene {
   // ---- dev hooks (tests) -----------------------------------------------------
 
   /** Dev: look from another point of the dozer's frame (null = back in the seat). */
-  viewFrom(p: Vector3 | null): void {
-    this.eye.copy(p ?? EYE);
+  viewFrom(p: { x: number; y: number; z: number } | null): void {
+    this.eyeOverride = p ? new Vector3(p.x, p.y, p.z) : null;
+  }
+
+  /** Dev: set the view (mode, seat, zoom, ...). */
+  setView(p: Partial<ViewPrefs>): void {
+    this.view.set(p);
   }
 
   /** Dev: drive with these commands instead of keys and pads (null = hand back). */
   drive(c: Partial<Controls> | null): void {
     this.input.override = c;
+    if (c) this.vehicle.runEngine();
   }
 
   /** Dev: put the dozer somewhere (mine frame), facing yaw (0 = -Z). */
@@ -247,6 +264,7 @@ export class MineScene {
       slip: +v.slip.toFixed(2),
       rpm: Math.round(v.rpm),
       blocked: v.blocked,
+      view: this.view.mode,
       driving: this.input.driving,
       source: this.input.source ?? '',
     };
@@ -278,21 +296,24 @@ export class MineScene {
     this.input.enabled = on;
     if (!on) {
       if (this.input.driving) this.input.stop();
-      this.sound.update(0, 0, 0, false);
+      this.sound.update(this.sp, false, this.t);
     }
   }
 
   private onEvent(e: DriveEvent): void {
     const v = this.vehicle;
     switch (e) {
-      case 'start':
-        this.sound.start();
-        this.onToast(
+      case 'start': {
+        const starting = v.startEngine();
+        // Like an operator moving off: the blade up to carry height first.
+        if (v.lift < CARRY_LIFT) v.carryTo = CARRY_LIFT;
+        const how =
           this.input.source === 'pad'
             ? 'Driving (gamepad): left stick drive · right stick blade · LB/RB gear · Start: park'
-            : 'Driving: W/S go · A/D steer · ↑↓ blade · ←→ tilt · Q/E gear · Esc: park',
-        );
+            : 'Driving: W/S go · A/D steer · ↑↓ blade · ←→ tilt · Q/E gear · Esc: park';
+        this.onToast(starting ? `Starting the engine… · ${how}` : how);
         break;
+      }
       case 'stop':
         this.onToast('Dozer parked · Enter to drive');
         break;
@@ -306,6 +327,9 @@ export class MineScene {
         v.lift = 0;
         v.tilt = 0;
         this.onToast('Dozer back at the start');
+        break;
+      case 'view':
+        this.view.next();
         break;
       case 'sound':
         this.sound.muted = !this.sound.muted;
@@ -334,6 +358,7 @@ export class MineScene {
     const v = this.vehicle;
     const c = this.input.poll(dt);
     for (const e of this.input.take()) this.onEvent(e);
+    this.view.adjust(this.input.look, dt, t);
     v.engaged = this.input.driving || !!this.input.override;
 
     // What the dozer can run into: near obstacles, the trucks where they are now.
@@ -371,6 +396,15 @@ export class MineScene {
     // The machine: pose, blade, sticks, belts, monitor.
     const dz = this.dozer;
     dz.group.matrix.copy(v.matrix);
+    const at = this.attitude;
+    at.pitch = v.pitch;
+    at.roll = v.roll;
+    at.heading = (((-v.yaw * 180) / Math.PI) % 360 + 360) % 360;
+    at.elevation = v.y;
+    at.speed = v.speed;
+    at.bladeGap = v.bladeGap;
+    at.noseLift = v.noseLift;
+    at.blocked = v.blocked;
     dz.update(t, dt, {
       lift: v.lift,
       tilt: v.tilt,
@@ -382,17 +416,20 @@ export class MineScene {
       gear: v.gearLabel,
       speed: Math.abs(v.speed),
       load: v.load,
-      mode: !v.engaged ? 'PARK' : this.input.source === 'pad' ? 'PAD' : 'KEYS',
+      mode: v.engine === 'off' ? 'OFF' : v.engine === 'cranking' ? 'START' : !v.engaged ? 'PARK' : this.input.source === 'pad' ? 'PAD' : 'KEYS',
+      attitude: this.attitude,
     });
 
     this.effects(dt);
-    this.placeCamera(head.position);
+    this.placeCamera(head.position, dt);
     this.sky.position.copy(this.camPos);
+    // On the sand table the mine floats in the room: no sky round it.
+    this.sky.visible = this.view.mode !== 'table';
     this.sky.material.uniforms.time.value = t;
     this.dust.update(dt, this.camPos);
     this.followSun();
-    const belt = Math.max(Math.abs(v.v - v.w), Math.abs(v.v + v.w));
-    this.sound.update(v.rpm, Math.min(1, v.load / CAPACITY), belt, true);
+    head.updateMatrixWorld();
+    this.hear(head, dt);
     this.renderer.shadowMap.needsUpdate = true;
   }
 
@@ -428,45 +465,155 @@ export class MineScene {
         this.dust.emit(p, vel, 4 + Math.random() * 3, 0.6, 3 + Math.random() * 2, 0.1, DUST_COLOUR, 0.12);
       }
     }
-    const power = Math.max(0, Math.min(1, (v.rpm - 800) / 1100)) * (0.5 + 0.5 * Math.min(1, v.load / CAPACITY + v.slip));
-    this.dust.emitExhaust(p.copy(this.dozer.exhaust).applyMatrix4(m), dt, power);
+    // Exhaust: none while off, a wisp on the starter, a black puff as it catches.
+    if (v.engine === 'off' && v.rpm < 60) return;
+    let power = Math.max(0, Math.min(1, (v.rpm - 800) / 1100)) * (0.5 + 0.5 * Math.min(1, v.load / CAPACITY + v.slip));
+    power = Math.max(power, v.puff * 0.95);
+    this.dust.emitExhaust(p.copy(this.dozer.exhaust).applyMatrix4(m), v.engine === 'cranking' ? dt * 0.3 : dt, power);
   }
 
-  /** The eye in the cab: the dozer's pose, the seat, and the cab shaking (engine, tracks, knocks). */
-  private placeCamera(headPos: Vector3): void {
+  /**
+   * Place the camera rig. In the cab: the dozer's pose, the seat, and the cab
+   * shaking (engine, tracks, knocks); else the chase or table rig.
+   */
+  private placeCamera(headPos: Vector3, dt: number): void {
     const v = this.vehicle;
     const t = this.t;
-    const idle = 0.00045 + 0.0009 * Math.max(0, (v.rpm - 750) / 1150);
+    // Engine shake: a hum while it runs, a slow shudder on the starter, a shrug as it catches.
+    const on = v.engine === 'running' ? Math.min(1, v.rpm / 600) : 0;
+    const idle = on * (0.00035 + 0.0007 * Math.max(0, (v.rpm - 750) / 1150)) + (v.engine === 'cranking' ? 0.0006 * (1 + Math.sin(t * 2 * Math.PI * 9)) : 0) + 0.002 * v.puff * v.puff;
     const run = Math.min(1, Math.abs(v.speed) / 2 + v.slip * 0.5);
     const shoe = (t * Math.abs(v.v) * Math.PI * 2) / 0.26;
     const knock = 0.03 * v.shake;
-    const e = this.eye;
+    // The blade cutting firm ground judders through the frame; carried clear, it doesn't.
+    const cut = Math.min(1, Math.max(0, -v.bladeGap) / 0.08) * Math.min(1, Math.abs(v.speed) / 0.6 + v.slip);
+    const jud = 0.0035 * cut;
+    const e = this.eyeOverride ?? this.view.seatEye(this.eye);
     this.tmp.set(
-      e.x + idle * Math.sin(t * 151) * Math.sin(t * 2.1) + 0.0012 * run * Math.sin(shoe * 0.5 + 1) + knock * (Math.random() - 0.5),
-      e.y + idle * 1.4 * Math.sin(t * 173 + 1) + 0.0012 * Math.sin(t * 1.7) + 0.0035 * run * Math.abs(Math.sin(shoe)) + knock * (Math.random() - 0.5),
-      e.z + idle * Math.sin(t * 137 + 2) + knock * (Math.random() - 0.5),
+      e.x + idle * Math.sin(t * 151) * Math.sin(t * 2.1) + 0.0006 * run * Math.sin(shoe * 0.5 + 1) + jud * Math.sin(t * 57 + Math.sin(t * 13)) + knock * (Math.random() - 0.5),
+      e.y + idle * 1.4 * Math.sin(t * 173 + 1) + 0.0008 * Math.sin(t * 1.7) + 0.0016 * run * Math.abs(Math.sin(shoe)) + jud * 1.3 * Math.sin(t * 71 + 2 * Math.sin(t * 9)) + knock * (Math.random() - 0.5),
+      e.z + idle * Math.sin(t * 137 + 2) + jud * 0.6 * Math.sin(t * 43 + 1) + knock * (Math.random() - 0.5),
     );
-    this.cab.copy(v.matrix).multiply(this.seat.makeTranslation(this.tmp.x, this.tmp.y, this.tmp.z));
-    this.camPos.copy(headPos).applyMatrix4(this.cab);
+    const s = this.subject;
+    s.x = v.x;
+    s.y = v.y;
+    s.z = v.z;
+    s.yaw = v.yaw;
+    this.view.update(s, this.tmp, headPos, dt);
+    VIEW_SCALE.value = this.view.scale;
+    this.camPos.copy(headPos).applyMatrix4(this.view.cab);
   }
 
-  /** Keep the sun's shadow box on the dozer, moved in whole shadow-map texels so edges don't crawl. */
-  private followSun(): void {
+  /**
+   * The sound: what the machine is doing, and where each part of it (and the
+   * nearest truck, the excavator) is heard from: panned by where the head
+   * faces, muffled by the cab's walls inside, open and fading with distance outside.
+   */
+  private hear(head: Camera, dt: number): void {
     const v = this.vehicle;
+    const sp = this.sp;
+    const c = v.controls;
+    const running = v.engine === 'running';
+    const k = 1 / Math.max(dt, 1e-3);
+    const liftRate = Math.abs(v.lift - this.lastLift) * k;
+    const tiltRate = Math.abs(v.tilt - this.lastTilt) * k;
+    this.lastLift = v.lift;
+    this.lastTilt = v.tilt;
+    const hyd = Math.min(1, liftRate / 0.5 + tiltRate / 0.25);
+    // A valve over relief: the stick held but the blade going nowhere (at its stop, or pressed into the ground).
+    const relief = running ? Math.max(Math.abs(c.lift) > 0.3 && liftRate < 0.03 ? Math.abs(c.lift) : 0, Math.abs(c.tilt) > 0.3 && tiltRate < 0.02 ? Math.abs(c.tilt) : 0) : 0;
+    const climb = Math.max(0, Math.sin(v.pitch) * Math.sign(v.v)) * 3;
+    const cut = Math.min(1, Math.max(0, -v.bladeGap) / 0.05) * Math.min(1, Math.abs(v.speed) / 0.5 + v.slip);
+    const carry = Math.min(1, v.load / 6) * Math.min(1, Math.abs(v.speed) / 0.6 + v.slip);
+    sp.rpm = v.rpm;
+    sp.fire = running ? 1 : 0;
+    sp.crank = v.engine === 'cranking' ? 1 : 0;
+    sp.load = running ? Math.min(1, 0.08 + 0.3 * Math.abs(c.throttle) + 0.4 * Math.min(1, v.load / CAPACITY) + 0.6 * v.slip + 0.2 * hyd + 0.3 * relief + 0.3 * climb) : 0;
+    sp.hyd = running ? hyd : 0;
+    sp.relief = relief;
+    sp.drive = Math.min(1, Math.abs(v.v) / 2.5 + Math.abs(v.w) * 0.8);
+    sp.beltL = v.v - (v.w * 2.55) / 2;
+    sp.beltR = v.v + (v.w * 2.55) / 2;
+    sp.scrape = Math.min(1, cut * 0.8 + carry * 0.6);
+    sp.backup = running && v.engaged && v.v < -0.15 ? 1 : 0;
+    if (v.shake > this.lastShake + 0.15) this.sound.hit(v.shake - this.lastShake);
+    this.lastShake = v.shake;
+
+    // The listener: the mine camera's pose (the rig times the head).
+    const L = this.listener.multiplyMatrices(this.view.cab, head.matrixWorld);
+    const pos = this.lisPos.setFromMatrixPosition(L);
+    const right = this.lisRight.setFromMatrixColumn(L, 0).normalize();
+    const inCab = this.view.mode === 'cab' && !this.eyeOverride;
+    const p = this.tmp;
+    const place = (send: Send, x: number, y: number, z: number, local: boolean, cabGain: number, cabCut: number) => {
+      if (local) p.set(x, y, z).applyMatrix4(v.matrix);
+      else p.set(x, y, z);
+      p.sub(pos);
+      const d = Math.max(1e-3, p.length());
+      const pan = p.dot(right) / d;
+      if (inCab && local) {
+        // Through the cab: mostly the frame and the floor carry it, so it hardly pans.
+        send.gain = cabGain;
+        send.pan = pan * 0.4;
+        send.cut = cabCut;
+        return;
+      }
+      const air = Math.min(16000, Math.max(450, 16000 * Math.exp(-d / 260)));
+      send.gain = Math.min(1, 6 / Math.max(6, d)) * (inCab ? 0.45 : 1);
+      send.pan = pan * (inCab ? 0.6 : 1);
+      send.cut = inCab ? Math.min(air, 850) : air;
+    };
+    place(sp.engine, 0, 2.4, -2.6, true, 0.8, 1000);
+    place(sp.trackL, -1.275, 0.5, -0.2, true, 0.6, 1300);
+    place(sp.trackR, 1.275, 0.5, -0.2, true, 0.6, 1300);
+    place(sp.blade, 0, 0.8, -5.3, true, 0.6, 1100);
+    place(sp.rear, 0, 1.6, 3.0, true, 0.3, 1500);
+    const tr = this.truckSnd;
+    const ex = this.excSnd;
+    this.traffic.sounds(v.x, v.z, tr, ex);
+    place(sp.truck, tr.x, tr.y, tr.z, false, 0, 0);
+    sp.truck.gain = tr.on ? sp.truck.gain * 0.9 : 0;
+    sp.truck.rpm = tr.rpm;
+    sp.truck.load = tr.load;
+    sp.truck.speed = tr.speed;
+    place(sp.exc, ex.x, ex.y, ex.z, false, 0, 0);
+    sp.exc.gain *= 0.7;
+    sp.exc.rpm = ex.rpm;
+    sp.exc.load = ex.load;
+    sp.wind = inCab ? 0.012 : this.view.mode === 'table' ? 0.02 : 0.05;
+    // The cab's fan runs with the ignition.
+    sp.fan = inCab && v.engine !== 'off' ? 0.02 : 0;
+    sp.master = 0.32;
+    this.sound.update(sp, true, this.t);
+  }
+
+  /**
+   * Keep the sun's shadow box on what's being looked at (the dozer, or the whole
+   * sand table), moved in whole shadow-map texels so edges don't crawl.
+   */
+  private followSun(): void {
     const d = this.sunDir;
+    const half = this.view.shadowHalf;
+    const back = Math.max(120, 2 * half + 60);
+    if (half !== this.shadowHalf) {
+      this.shadowHalf = half;
+      const sc = this.sun.shadow.camera;
+      sc.left = sc.bottom = -half;
+      sc.right = sc.top = half;
+      sc.near = back - Math.max(60, 1.5 * half);
+      sc.far = back + Math.max(70, 1.5 * half);
+      sc.updateProjectionMatrix();
+    }
     const right = this.tmp.set(d.z, 0, -d.x).normalize();
     const up = this.tmp2.crossVectors(d, right);
-    const texel = (2 * SHADOW_HALF) / SHADOW_MAP;
-    // Centre a little ahead of the cab, so the blade's shadow is in the box too.
-    const px = v.x - Math.sin(v.yaw) * 1.5;
-    const py = v.y + 2;
-    const pz = v.z - Math.cos(v.yaw) * 1.5;
+    const texel = (2 * half) / SHADOW_MAP;
+    const { x: px, y: py, z: pz } = this.view.shadowCentre;
     const a = Math.round((px * right.x + py * right.y + pz * right.z) / texel) * texel;
     const b = Math.round((px * up.x + py * up.y + pz * up.z) / texel) * texel;
     const c = px * d.x + py * d.y + pz * d.z;
     const target = this.sun.target.position;
     target.set(right.x * a + up.x * b + d.x * c, right.y * a + up.y * b + d.y * c, right.z * a + up.z * b + d.z * c);
-    this.sun.position.copy(target).addScaledVector(d, 120);
+    this.sun.position.copy(target).addScaledVector(d, back);
     this.sun.target.updateMatrixWorld();
   }
 
@@ -476,20 +623,38 @@ export class MineScene {
     const c = this.cam;
     c.matrixAutoUpdate = false;
     c.matrixWorldAutoUpdate = false;
-    c.matrixWorld.multiplyMatrices(this.cab, eye.matrixWorld);
+    const view = this.view;
+    c.matrixWorld.multiplyMatrices(view.cab, eye.matrixWorld);
     c.matrixWorldInverse.copy(c.matrixWorld).invert();
     c.projectionMatrix.copy(eye.projectionMatrix);
     const e = c.projectionMatrix.elements;
-    e[10] = -(FAR + NEAR) / (FAR - NEAR);
-    e[14] = (-2 * FAR * NEAR) / (FAR - NEAR);
+    // A wider field of view than the display's (seen from further back): scale the image about
+    // its centre, but keep each eye's offset, so far things stay where the eyes expect them.
+    e[0] /= view.zoom;
+    e[5] /= view.zoom;
+    const near = view.near;
+    const far = view.far;
+    e[10] = -(far + near) / (far - near);
+    e[14] = (-2 * far * near) / (far - near);
     c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
-    c.near = NEAR;
-    c.far = FAR;
+    c.near = near;
+    c.far = far;
     const tm = renderer.toneMapping;
     const ex = renderer.toneMappingExposure;
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = EXPOSURE * this.brightness;
+    const table = view.mode === 'table';
+    const planes = renderer.clippingPlanes;
+    if (table) renderer.clippingPlanes = view.planes;
     renderer.render(this.scene, c);
+    if (table) {
+      // The table's earth sides and board, not cut by its own sides.
+      renderer.clippingPlanes = planes;
+      const ac = renderer.autoClear;
+      renderer.autoClear = false;
+      renderer.render(view.tableScene, c);
+      renderer.autoClear = ac;
+    }
     renderer.toneMapping = tm;
     renderer.toneMappingExposure = ex;
   }

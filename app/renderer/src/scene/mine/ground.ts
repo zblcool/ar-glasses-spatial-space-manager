@@ -245,6 +245,15 @@ export class Ground {
     return a + (b - a) * tz;
   }
 
+  /** Height of the ground as drawn at (x, z): the patch round the dozer, the pit mesh elsewhere. */
+  drawnHeight(x: number, z: number): number {
+    const x0 = this.pi0 * CELL;
+    const z0 = this.pj0 * CELL;
+    const e = N * CELL;
+    if (this.built && x > x0 + 0.5 && x < x0 + e - 0.5 && z > z0 + 0.5 && z < z0 + e - 0.5) return this.height(x, z);
+    return this.terrain.coarseHeight(x, z);
+  }
+
   /** Bilinear read of a per-corner field over tiles that exist (0 elsewhere). */
   private field(x: number, z: number, pick: (t: Tile) => Float32Array): number {
     const fx = x / CELL;

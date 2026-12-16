@@ -221,7 +221,8 @@ export class Terrain {
           const bd = rho - bc;
           if (bd > 0.3 && bd < 4) h += 1.35 * Math.max(0, 1 - Math.abs(bd - 2) / 1.6);
         }
-        out.h = h + 0.12 * this.noise.noise(x / 6, z / 6) + 0.05 * this.noise2.noise(x / 1.7, z / 1.7);
+        // Benches are graded and rolled: long gentle swells, little fine roughness.
+        out.h = h + 0.12 * this.noise.noise(x / 6, z / 6) + 0.018 * this.noise2.noise(x / 1.7, z / 1.7);
         return;
       }
       if (rho <= crest) {
@@ -291,7 +292,7 @@ export class Terrain {
       if (ad > ROAD_W + ROAD_BLEND) continue;
       let h: number;
       if (ad < ROAD_W) {
-        h = c.h + 0.1 * this.noise2.noise(x / 3, z / 3);
+        h = c.h + 0.04 * this.noise2.noise(x / 3, z / 3);
         out.road = 1;
         out.face = 0;
         out.ao = 1;
@@ -311,7 +312,7 @@ export class Terrain {
     const dth = Math.abs(thN - PAD.theta);
     if (dth < PAD.halfWidth + 0.06 && rho < PAD.back + 8 && rho > FACES[3].crest + 4) {
       const w = 1 - smoothstep(PAD.halfWidth - 0.03, PAD.halfWidth + 0.05, dth);
-      const target = PAD.h + (0 - PAD.h) * smoothstep(PAD.back, PAD.back + 6, rho) + 0.1 * this.noise2.noise(x / 3, z / 3);
+      const target = PAD.h + (0 - PAD.h) * smoothstep(PAD.back, PAD.back + 6, rho) + 0.04 * this.noise2.noise(x / 3, z / 3);
       if (target < out.h && w > 0) {
         out.face = Math.max(out.face * (1 - w), rho > PAD.back ? w : 0);
         out.h = lerp(out.h, target, w);
@@ -779,6 +780,9 @@ export class SunBaker {
   }
 }
 
+/** Mine metres per unit of the view (1, or the sand table's scale): the bump is sized in the mine's metres. */
+export const VIEW_SCALE = { value: 1 };
+
 /**
  * Terrain shading: vertex colour (strata, roads, AO) x triplanar detail (gravel
  * from above, bedded rock on the faces), bump from the detail height, and the
@@ -789,6 +793,7 @@ function terrainMaterial(gravel: Texture, rock: Texture, hole: { value: Vector4 
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.tGravel = { value: gravel };
     sh.uniforms.tRock = { value: rock };
+    sh.uniforms.uViewScale = VIEW_SCALE;
     if (hole) sh.uniforms.uHole = hole;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float sunVis;\nvarying float vSunVis;\nvarying vec3 vTPos;\nvarying vec3 vTNorm;')
@@ -796,7 +801,7 @@ function terrainMaterial(gravel: Texture, rock: Texture, hole: { value: Vector4 
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
-        `#include <common>\nuniform sampler2D tGravel;\nuniform sampler2D tRock;\nvarying float vSunVis;\nvarying vec3 vTPos;\nvarying vec3 vTNorm;\nfloat detH = 0.5;${hole ? '\nuniform vec4 uHole;' : ''}`,
+        `#include <common>\nuniform sampler2D tGravel;\nuniform sampler2D tRock;\nuniform float uViewScale;\nvarying float vSunVis;\nvarying vec3 vTPos;\nvarying vec3 vTNorm;\nfloat detH = 0.5;${hole ? '\nuniform vec4 uHole;' : ''}`,
       )
       .replace(
         '#include <clipping_planes_fragment>',
@@ -829,8 +834,8 @@ function terrainMaterial(gravel: Texture, rock: Texture, hole: { value: Vector4 
           vec3 R1 = cross(vSigmaY, normal);
           vec3 R2 = cross(normal, vSigmaX);
           float fDet = dot(vSigmaX, R1);
-          float fade = 1.0 - smoothstep(30.0, 120.0, length(vViewPosition));
-          vec2 dH = vec2(dFdx(detH), dFdy(detH)) * 0.03 * fade;
+          float fade = 1.0 - smoothstep(30.0, 120.0, length(vViewPosition) * uViewScale);
+          vec2 dH = vec2(dFdx(detH), dFdy(detH)) * 0.03 * fade / uViewScale;
           vec3 vGrad = sign(fDet) * (dH.x * R1 + dH.y * R2);
           normal = normalize(abs(fDet) * normal - vGrad);
         }`,

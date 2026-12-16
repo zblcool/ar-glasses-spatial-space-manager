@@ -33,6 +33,8 @@ export interface Controls {
 export interface World {
   /** Height of whatever the tracks stand on at (x, z): ground, soil, rocks. */
   support(x: number, z: number): number;
+  /** Height of the firm ground at (x, z), under any loose soil: what the blade has to cut. */
+  firm(x: number, z: number): number;
   /** Fraction of the blade's edge up against ground higher than the blade (0..1). */
   wall(b: Blade): number;
   obstacles: Obstacle[];
@@ -46,15 +48,31 @@ const GAUGE = 2.55;
 const TURN = 0.42;
 const ACCEL = 1.1;
 const DECEL = 2.6;
-const PITCH_MAX = (32 * Math.PI) / 180;
-const ROLL_MAX = (30 * Math.PI) / 180;
+export const PITCH_MAX = (32 * Math.PI) / 180;
+export const ROLL_MAX = (30 * Math.PI) / 180;
 /** Loose soil the blade carries before it slows the dozer to a crawl (m^3). */
 export const CAPACITY = 12;
 /** Footprint, blade to ripper: centre z and half sizes. */
 const BOX = { cz: -1.05, hx: 2.5, hz: 4.35 };
-/** Track contact samples (dozer frame): along each track, and across its width. */
-const TRACK_Z = [-1.85, -1.2, -0.55, 0.1, 0.75, 1.4];
+/** Track contact samples (dozer frame): every 0.325 m along each track, and across its width. */
+const TRACK_Z = Array.from({ length: 11 }, (_, k) => -1.85 + k * 0.325);
 const TRACK_DX = [-0.25, 0.25];
+const TRACK_ZC = TRACK_Z.reduce((a, b) => a + b, 0) / TRACK_Z.length;
+const TRACK_ZZ = TRACK_Z.reduce((a, z) => a + (z - TRACK_ZC) ** 2, 0);
+/** How far a track may sink into a lump before it rides up on it (soft ground) (m). */
+const SINK = 0.03;
+/** Most the dozer can lift its own nose by pushing the blade into the ground (rad). */
+const NOSE_LIFT_MAX = (12 * Math.PI) / 180;
+/** Where the tracks' rear ends touch (the pivot when the blade lifts the nose), dozer frame z. */
+const PIVOT_Z = 1.4;
+/** Blade height when travelling, raised to as you take the controls (m). */
+export type EngineState = 'off' | 'cranking' | 'running';
+/** Idle speed (rpm); how long the starter cranks; how long it takes to settle once it catches (s). */
+export const IDLE = 750;
+const CRANK_T = 1.5;
+const CATCH_T = 1.2;
+const STILL: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0 };
+export const CARRY_LIFT = 0.3;
 /** Blade hydraulics: lift (m/s) and tilt (rad/s) at full stick. */
 const LIFT_RATE = 0.45;
 const TILT_RATE = 0.22;
@@ -66,6 +84,9 @@ interface Pose {
   /** How far the ground falls away just past the front and rear ends of the tracks (a drop-off). */
   dropF: number;
   dropR: number;
+  /** Blade edge against firm ground (see Vehicle.bladeGap), and nose lift from the blade (rad). */
+  gap: number;
+  lift: number;
 }
 /** Look this far, and twice as far, past the ends of the tracks for a drop-off (m)… */
 const DROP_LOOK = 1.2;
@@ -106,7 +127,7 @@ export class Vehicle {
   load = 0;
   /** 0..1: belts running without moving the dozer (stalled against soil or a face). */
   slip = 0;
-  rpm = 750;
+  rpm = 0;
   beltL = 0;
   beltR = 0;
   /** Knock felt in the cab (decays). */
@@ -115,14 +136,32 @@ export class Vehicle {
   blocked: Blocked = 'none';
   /** The driver is on the controls (engine above idle). */
   engaged = false;
+  /** The engine: off until the driver first takes the controls, then the starter turns it over and it catches. */
+  engine: EngineState = 'off';
+  /** Seconds in the current engine state. */
+  engineT = 0;
+  /** Black smoke as it catches (1, fading). */
+  puff = 0;
+  /**
+   * The cutting edge against the firm ground under it (m): positive = clear of the ground,
+   * about zero = touching, negative = cutting that deep.
+   */
+  bladeGap = 1;
+  /** The blade is pressed into firm ground hard enough to carry the nose (rad of lift). */
+  noseLift = 0;
+  /** Raise (or lower) the blade to this height on its own, until the driver touches the blade stick. */
+  carryTo: number | null = null;
+  /** How far the edge may go below the firm ground this step: a blade bites in only when driven forward. */
+  private bite = 0.02;
   /** Last commands, for the joysticks. */
   readonly controls: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0 };
   readonly matrix = new Matrix4();
   readonly blade: Blade = { cx: 0, cz: 0, ux: 1, uz: 0, vx: 0, vz: -1, halfW: BLADE_HALF_W, yL: 0, yR: 0, top: BLADE_TOP };
   private accelPitch = 0;
   private lastV = 0;
-  private readonly fitOut: Pose = { y: 0, pitch: 0, roll: 0, dropF: 0, dropR: 0 };
-  private readonly target: Pose = { y: 0, pitch: 0, roll: 0, dropF: 0, dropR: 0 };
+  private readonly fitOut: Pose = { y: 0, pitch: 0, roll: 0, dropF: 0, dropR: 0, gap: 1, lift: 0 };
+  private readonly target: Pose = { y: 0, pitch: 0, roll: 0, dropF: 0, dropR: 0, gap: 1, lift: 0 };
+  private readonly hs = new Float64Array(TRACK_Z.length);
   private readonly m = new Matrix4();
   private readonly bm = new Matrix4();
   private readonly q = new Quaternion();
@@ -160,9 +199,44 @@ export class Vehicle {
     return `${this.gear}${t > 0.05 ? 'F' : t < -0.05 ? 'R' : 'N'}`;
   }
 
+  /** Turn the key: the starter cranks it, then it catches. False if it's already going. */
+  startEngine(): boolean {
+    if (this.engine !== 'off') return false;
+    this.engine = 'cranking';
+    this.engineT = 0;
+    return true;
+  }
+
+  /** Dev: running at once (tests that drive straight away). */
+  runEngine(): void {
+    if (this.engine === 'running') return;
+    this.engine = 'running';
+    this.engineT = CATCH_T;
+    this.rpm = IDLE;
+  }
+
   step(dt: number, c: Controls, w: World): void {
+    // The engine: nothing moves (no drive, no hydraulics) until it runs.
+    this.engineT += dt;
+    if (this.engine === 'cranking' && this.engineT >= CRANK_T) {
+      this.engine = 'running';
+      this.engineT = 0;
+      this.puff = 1;
+    }
+    this.puff *= Math.exp(-dt * 1.6);
+    const running = this.engine === 'running';
+    if (!running) c = STILL;
+    if (Math.abs(c.lift) > 0.05) this.carryTo = null;
     Object.assign(this.controls, c);
-    this.lift = Math.max(LIFT_MIN, Math.min(LIFT_MAX, this.lift + c.lift * LIFT_RATE * dt));
+    let lift = c.lift;
+    if (this.carryTo !== null && running) {
+      const d = this.carryTo - this.lift;
+      lift = Math.max(-1, Math.min(1, d / (LIFT_RATE * 0.25)));
+      if (Math.abs(d) < 0.005) this.carryTo = null;
+    }
+    this.lift = Math.max(LIFT_MIN, Math.min(LIFT_MAX, this.lift + lift * LIFT_RATE * dt));
+    // The engine and the joystick answer the automatic raise too.
+    c = lift === c.lift ? c : { ...c, lift };
     this.tilt = Math.max(-TILT_MAX, Math.min(TILT_MAX, this.tilt + c.tilt * TILT_RATE * dt));
 
     // Travel: belts follow the stick, slower with a full blade or uphill.
@@ -178,6 +252,10 @@ export class Vehicle {
     const sgn = this.v < -0.1 ? -1 : 1;
     const wt = -c.steer * TURN * sgn * (1 - 0.3 * loadK);
     this.w += Math.max(-1.2 * dt, Math.min(1.2 * dt, wt - this.w));
+
+    // The blade bites into firm ground only while it is driven forward; standing (or reversing,
+    // back-dragging) it rests on the ground, and pushing it down lifts the dozer's nose instead.
+    this.bite = 0.02 + 0.06 * Math.max(0, this.v);
 
     // Ground motion: a blade heaped past capacity stalls it (the belts keep running).
     const overload = clamp01((this.load - CAPACITY * 1.25) / (CAPACITY * 0.5));
@@ -218,24 +296,39 @@ export class Vehicle {
     this.beltL += (this.v - (this.w * GAUGE) / 2) * dt;
     this.beltR += (this.v + (this.w * GAUGE) / 2) * dt;
 
-    // Body: springs toward where the tracks rest; it rocks on bumps, dips when it stops.
+    // Body: springs toward where the tracks (and the blade, if it bears) rest; 60 t settles heavily.
     this.fit(this.x, this.z, this.yaw, w, this.target);
+    this.bladeGap = this.target.gap;
+    this.noseLift = this.target.lift;
     const spring = (x: number, v: number, t: number, om: number) => v + (om * om * (t - x) - 2 * om * v) * dt;
-    this.vy = spring(this.y, this.vy, this.target.y, 16);
-    this.vp = spring(this.pitch, this.vp, this.target.pitch, 12);
-    this.vr = spring(this.roll, this.vr, this.target.roll, 12);
+    this.vy = spring(this.y, this.vy, this.target.y, 11);
+    this.vp = spring(this.pitch, this.vp, this.target.pitch, 8);
+    this.vr = spring(this.roll, this.vr, this.target.roll, 8);
     this.y += this.vy * dt;
     this.pitch += this.vp * dt;
     this.roll += this.vr * dt;
     const accel = (this.speed - this.lastV) / Math.max(dt, 1e-3);
     this.lastV = this.speed;
-    this.accelPitch += (Math.max(-0.03, Math.min(0.03, accel * 0.012)) - this.accelPitch) * Math.min(1, dt * 5);
+    this.accelPitch += (Math.max(-0.012, Math.min(0.012, accel * 0.006)) - this.accelPitch) * Math.min(1, dt * 4);
     this.shake *= Math.exp(-dt * 5);
 
     // Engine: up with the sticks, lugging down under load.
     const demand = this.engaged ? Math.max(Math.abs(c.throttle), Math.abs(c.steer) * 0.7, Math.abs(c.lift) * 0.6, Math.abs(c.tilt) * 0.5) : 0;
-    const rpmT = 750 + 1150 * demand - 280 * loadK * Math.max(0, c.throttle) - 220 * this.slip;
-    this.rpm += (rpmT - this.rpm) * (1 - Math.exp(-dt * 2.5));
+    let rpmT = IDLE + 1150 * demand - 280 * loadK * Math.max(0, c.throttle) - 220 * this.slip;
+    let rate = 2.5;
+    if (this.engine === 'off') {
+      rpmT = 0;
+      rate = 1.8;
+    } else if (this.engine === 'cranking') {
+      // The starter drags it round, unevenly, against each compression.
+      rpmT = 175 + 30 * Math.sin(this.engineT * 2 * Math.PI * 1.3);
+      rate = 6;
+    } else if (this.engineT < CATCH_T) {
+      // It catches: flares up, then the governor brings it down to idle.
+      rpmT = this.engineT < 0.35 ? 1180 : rpmT;
+      rate = this.engineT < 0.35 ? 9 : 3;
+    }
+    this.rpm += (rpmT - this.rpm) * (1 - Math.exp(-dt * rate));
     this.updateMatrix();
   }
 
@@ -261,51 +354,98 @@ export class Vehicle {
     return 'none';
   }
 
-  /** Where the tracks would rest at (x, z, yaw): the highest points under each half of each track. */
+  /**
+   * Where the dozer would rest at (x, z, yaw). Each track is a rigid beam: its slope is the
+   * least-squares line through the ground under it (so it doesn't hop from lump to lump), raised
+   * until it sinks no more than SINK into the highest of them. Then, if the blade is pushed into
+   * firm ground deeper than it can bite, the body pivots on the rear of the tracks to lift it.
+   */
   private fit(x: number, z: number, yaw: number, w: World, out: Pose): Pose {
     const s = Math.sin(yaw);
     const c = Math.cos(yaw);
-    let fL = -Infinity;
-    let rL = -Infinity;
-    let fR = -Infinity;
-    let rR = -Infinity;
     const last = TRACK_Z.length - 1;
     const ends = this.ends;
-    ends.fill(-Infinity);
     const past = this.past;
     const far = this.far;
-    past.fill(-Infinity);
-    far.fill(-Infinity);
+    const hs = this.hs;
+    let hL = 0;
+    let hR = 0;
+    let bL = 0;
+    let bR = 0;
     for (const side of [-1, 1]) {
-      for (let k = 0; k < TRACK_Z.length; k++) {
+      let mean = 0;
+      for (let k = 0; k <= last; k++) {
         const lz = TRACK_Z[k];
+        let h = -Infinity;
         for (const dx of TRACK_DX) {
           const lx = side * 1.275 + dx;
-          const h = w.support(x + lx * c + lz * s, z - lx * s + lz * c);
-          if (k === 0 || k === last) {
-            const e = (k === 0 ? 0 : 2) + (side < 0 ? 0 : 1);
-            const pz = lz + (k === 0 ? -DROP_LOOK : DROP_LOOK);
-            const fz = lz + (k === 0 ? -2 * DROP_LOOK : 2 * DROP_LOOK);
-            ends[e] = Math.max(ends[e], h);
-            past[e] = Math.max(past[e], w.support(x + lx * c + pz * s, z - lx * s + pz * c));
-            far[e] = Math.max(far[e], w.support(x + lx * c + fz * s, z - lx * s + fz * c));
-          }
-          if (side < 0) {
-            if (k < 3) fL = Math.max(fL, h);
-            else rL = Math.max(rL, h);
-          } else if (k < 3) fR = Math.max(fR, h);
-          else rR = Math.max(rR, h);
+          h = Math.max(h, w.support(x + lx * c + lz * s, z - lx * s + lz * c));
+        }
+        hs[k] = h;
+        mean += h;
+        if (k === 0 || k === last) {
+          const e = (k === 0 ? 0 : 2) + (side < 0 ? 0 : 1);
+          const lx = side * 1.275;
+          const pz = lz + (k === 0 ? -DROP_LOOK : DROP_LOOK);
+          const fz = lz + (k === 0 ? -2 * DROP_LOOK : 2 * DROP_LOOK);
+          ends[e] = h;
+          past[e] = w.support(x + lx * c + pz * s, z - lx * s + pz * c);
+          far[e] = w.support(x + lx * c + fz * s, z - lx * s + fz * c);
         }
       }
+      mean /= TRACK_Z.length;
+      let sxy = 0;
+      for (let k = 0; k <= last; k++) sxy += (TRACK_Z[k] - TRACK_ZC) * (hs[k] - mean);
+      const b = sxy / TRACK_ZZ;
+      let rise = -Infinity;
+      for (let k = 0; k <= last; k++) rise = Math.max(rise, hs[k] - (mean + b * (TRACK_Z[k] - TRACK_ZC)));
+      // Height of this track's line under the dozer's origin (z = 0).
+      const h0 = mean + Math.max(0, rise - SINK) - b * TRACK_ZC;
+      if (side < 0) {
+        hL = h0;
+        bL = b;
+      } else {
+        hR = h0;
+        bR = b;
+      }
     }
-    const hF = (fL + fR) / 2;
-    const hR = (rL + rR) / 2;
-    out.pitch = Math.atan2(hF - hR, 1.95);
-    out.roll = Math.atan2((fR + rR - fL - rL) / 2, GAUGE);
-    out.y = (hF + hR) / 2 - 0.225 * Math.sin(out.pitch);
+    out.pitch = -Math.atan((bL + bR) / 2);
+    out.roll = Math.atan2(hR - hL, GAUGE);
+    out.y = (hL + hR) / 2;
     const drop = (e: number) => Math.min(ends[e] - past[e], (ends[e] - far[e]) / 2);
     out.dropF = Math.max(drop(0), drop(1));
     out.dropR = Math.max(drop(2), drop(3));
+
+    // The blade against firm ground: how far each end of the edge is pushed below what it can bite.
+    // Only the ground under the edge bears (just behind its line, a little inside its corners):
+    // a bank in front of the blade is pushed, not climbed.
+    const nb = this.bladeAt(x, z, yaw, out, this.tmpBlade);
+    const u = nb.halfW * 0.85;
+    const bx = nb.cx - nb.vx * 0.2;
+    const bz = nb.cz - nb.vz * 0.2;
+    const gL = w.firm(bx - nb.ux * u, bz - nb.uz * u);
+    const gC = w.firm(bx, bz);
+    const gR = w.firm(bx + nb.ux * u, bz + nb.uz * u);
+    const yC = (nb.yL + nb.yR) / 2;
+    const yL = yC + (nb.yL - yC) * 0.85;
+    const yR = yC + (nb.yR - yC) * 0.85;
+    out.gap = Math.min(yL - gL, yC - gC, yR - gR);
+    const dL = gL - this.bite - yL;
+    const dC = gC - this.bite - yC;
+    const dR = gR - this.bite - yR;
+    const d = Math.max(dL, dC, dR);
+    out.lift = 0;
+    if (d > 0) {
+      // Pivot on the rear of the tracks until the edge is back where it can cut.
+      const lzEdge = (nb.cx - x) * s + (nb.cz - z) * c;
+      const lever = Math.max(3, PIVOT_Z - lzEdge);
+      const lift = Math.min(NOSE_LIFT_MAX, Math.atan(d / lever));
+      out.lift = lift;
+      out.pitch += lift;
+      out.y += PIVOT_Z * Math.tan(lift);
+      out.roll += Math.max(-0.08, Math.min(0.08, ((Math.max(0, dR) - Math.max(0, dL)) / (2 * u)) * 0.6));
+      out.gap = Math.max(out.gap, -this.bite);
+    }
     return out;
   }
 

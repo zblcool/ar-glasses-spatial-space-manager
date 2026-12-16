@@ -91,6 +91,17 @@ interface Truck {
 const TRUCK_HX = 3.75;
 const TRUCK_HZ = 6.8;
 
+/** A machine as heard: where, engine speed, load 0..1, road speed (m/s). */
+export interface MachineSound {
+  on: boolean;
+  x: number;
+  y: number;
+  z: number;
+  rpm: number;
+  load: number;
+  speed: number;
+}
+
 /** Where the dozer is, for the trucks to keep clear of it: its footprint box (centre, half sizes, yaw). */
 export interface Dozer {
   x: number;
@@ -133,6 +144,7 @@ export class Traffic {
   private readonly swingToTruck: number;
   private readonly swingIdle: number;
   private excT = 0;
+  private excWaits = false;
   private excTruck: Truck | null = null;
   private passes = 0;
   private readonly m = new Matrix4();
@@ -197,6 +209,47 @@ export class Traffic {
     // It is loose soil in the ground: the dozer can push it too.
     const pileAt = E.clone().addScaledVector(ahead, 14).addScaledVector(outward, 4);
     ground.addMound(pileAt.x, pileAt.z, 9, 8, 5.5, yaw, 9, 0.6);
+  }
+
+  /**
+   * What's heard of the traffic from (x, z): the nearest truck (where, engine speed,
+   * how hard it works, road speed) and the excavator (always working).
+   */
+  sounds(x: number, z: number, truck: MachineSound, exc: MachineSound): void {
+    let best: Truck | null = null;
+    let bd = Infinity;
+    for (const tr of this.trucks) {
+      if (tr.state === 'away') continue;
+      const d = (tr.cx - x) ** 2 + (tr.cz - z) ** 2;
+      if (d < bd) {
+        bd = d;
+        best = tr;
+      }
+    }
+    if (best) {
+      const { a, b } = this.tmp;
+      const grade = (this.route.at(best.s + 6, a).y - this.route.at(best.s - 6, b).y) / 12;
+      const loaded = best.load > 0.99;
+      const moving = Math.min(1, Math.abs(best.v) / 3);
+      const climb = grade > 0.03 ? 1 : 0;
+      truck.x = best.cx;
+      truck.y = best.cy + 2;
+      truck.z = best.cz;
+      truck.speed = Math.abs(best.v);
+      truck.load = Math.min(1, 0.15 + moving * (0.3 + 0.5 * climb * (loaded ? 1 : 0.6)));
+      truck.rpm = 700 + moving * (600 + 500 * climb);
+      truck.on = true;
+    } else truck.on = false;
+    const p = this.exc.group.position;
+    exc.x = p.x;
+    exc.y = p.y + 3;
+    exc.z = p.z;
+    exc.speed = 0;
+    // Its cycle: hardest digging, then swinging loaded; idling while the dozer is in its way.
+    const ph = this.excT;
+    exc.load = this.excWaits ? 0.05 : ph < 5 ? 0.8 : ph < 13 ? 0.55 : ph < 16.5 ? 0.3 : 0.4;
+    exc.rpm = this.excWaits ? 800 : 1450 + 250 * exc.load;
+    exc.on = true;
   }
 
   /** Trucks on the road and the excavator, as obstacles for the dozer. */
@@ -327,6 +380,7 @@ export class Traffic {
     // The excavator holds still while the dozer works close to it.
     const ep = this.exc.group.position;
     const near = dozer && Math.hypot(dozer.x - ep.x, dozer.z - ep.z) < 16 && Math.abs(dozer.y - ep.y) < 6;
+    this.excWaits = !!near;
     if (!near) this.updateExcavator(dt);
     this.place(dt, c, d);
   }

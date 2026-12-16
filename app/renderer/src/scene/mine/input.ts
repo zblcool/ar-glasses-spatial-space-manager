@@ -1,7 +1,17 @@
 import type { Controls } from './vehicle';
 
 /** One-off commands from the driver. */
-export type DriveEvent = 'start' | 'stop' | 'gearUp' | 'gearDown' | 'reset' | 'sound';
+export type DriveEvent = 'start' | 'stop' | 'gearUp' | 'gearDown' | 'reset' | 'sound' | 'view';
+
+/** Camera commands, each -1..1: zoom out (+) / in (-), up (+) / down (-), round right (+) / left (-). */
+export interface LookControls {
+  zoom: number;
+  up: number;
+  side: number;
+}
+
+/** Camera keys: taken whenever the mine is on screen, driving or not (VOW doesn't use them). */
+const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL']);
 
 /** Keys the dozer takes while driving (event.code, so any keyboard layout). */
 const DRIVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyN', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Enter', 'NumpadEnter', 'Escape']);
@@ -28,6 +38,8 @@ export class DriveInput {
   driving = false;
   source: 'keys' | 'pad' | null = null;
   readonly controls: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0 };
+  readonly look: LookControls = { zoom: 0, up: 0, side: 0 };
+  private readonly lookKeys = new Set<string>();
   private readonly keys = new Set<string>();
   private readonly events: DriveEvent[] = [];
   private padButtons: boolean[] = [];
@@ -72,6 +84,14 @@ export class DriveInput {
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
     const c = e.code;
+    if (LOOK_KEYS.has(c)) {
+      if (c === 'KeyU') {
+        if (!e.repeat) this.events.push('view');
+      } else this.lookKeys.add(c === 'KeyZ' && e.shiftKey ? 'ZoomIn' : c);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (!this.driving) {
       if (c !== 'Enter' && c !== 'NumpadEnter') return;
       this.start('keys');
@@ -91,13 +111,22 @@ export class DriveInput {
   };
 
   private onUp = (e: KeyboardEvent): void => {
+    if (e.code === 'KeyZ') this.lookKeys.delete('ZoomIn');
+    if (this.lookKeys.delete(e.code) || e.code === 'KeyZ') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (this.keys.delete(e.code)) {
       e.preventDefault();
       e.stopImmediatePropagation();
     }
   };
 
-  private onBlur = (): void => this.keys.clear();
+  private onBlur = (): void => {
+    this.keys.clear();
+    this.lookKeys.clear();
+  };
 
   /** Read the keys and the gamepad; once per frame. */
   poll(dt: number): Controls {
@@ -115,6 +144,10 @@ export class DriveInput {
       tilt = (k.has('ArrowRight') ? 1 : 0) - (k.has('ArrowLeft') ? 1 : 0);
       fromKeys = true;
     }
+    const lk = this.lookKeys;
+    let zoom = (lk.has('KeyZ') ? 1 : 0) - (lk.has('ZoomIn') ? 1 : 0);
+    let up = (lk.has('KeyI') ? 1 : 0) - (lk.has('KeyK') ? 1 : 0);
+    let side = (lk.has('KeyL') ? 1 : 0) - (lk.has('KeyJ') ? 1 : 0);
     const pad = this.enabled ? this.gamepad() : null;
     if (pad) {
       const [lx, ly, rx, ry] = [dz(pad.axes[0] ?? 0), dz(pad.axes[1] ?? 0), dz(pad.axes[2] ?? 0), dz(pad.axes[3] ?? 0)];
@@ -127,6 +160,12 @@ export class DriveInput {
         if (pressed(8)) this.events.push('reset');
         if (pressed(3)) this.events.push('sound');
       }
+      // Camera: X next view, d-pad up / down / round, triggers zoom out (left) / in (right).
+      if (pressed(2)) this.events.push('view');
+      const b = (i: number) => (pad.buttons[i]?.pressed ? 1 : 0);
+      up += b(12) - b(13);
+      side += b(15) - b(14);
+      zoom += (pad.buttons[6]?.value ?? 0) - (pad.buttons[7]?.value ?? 0);
       if (pressed(9)) {
         if (this.driving) this.stop();
         else this.start('pad');
@@ -148,6 +187,9 @@ export class DriveInput {
       tilt = o.tilt ?? 0;
       fromKeys = true;
     }
+    this.look.zoom = Math.max(-1, Math.min(1, zoom));
+    this.look.up = Math.max(-1, Math.min(1, up));
+    this.look.side = Math.max(-1, Math.min(1, side));
     if (!this.driving && !this.override) throttle = steer = lift = tilt = 0;
     // Keys are on/off: ease them in so the machine doesn't lurch. Sticks pass straight through.
     const ease = (cur: number, to: number, rate: number) => (fromKeys ? cur + Math.max(-rate * dt, Math.min(rate * dt, to - cur)) : to);
