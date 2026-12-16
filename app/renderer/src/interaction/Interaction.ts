@@ -89,7 +89,7 @@ const SIZE_STEP = 1.05;
 /**
  * Mouse, hand and keyboard control. Mouse and hand both arrive as a pointer
  * ray plus a pressed state (press / move / release), so they behave the same:
- * the hand's pinch is a click. Mouse: drag a screen's pill (or the screen) to
+ * the hand's tap (or pinch) is a click. Mouse: drag a screen's pill (or the screen) to
  * move it, drag a corner arc to resize, wheel to scale (Option+wheel:
  * distance), drag empty space to look around (when the glasses aren't
  * tracking), click a live display to put the real cursor on it. The pointer is
@@ -637,16 +637,18 @@ export const HELP: Array<[string, string]> = [
   ['⌃⌥⎋', 'bring the mouse back (works anywhere)'],
   ['drag', 'pill / screen: move · empty: look (no glasses)'],
   ['corner', 'drag the arc to resize'],
-  ['pinch', 'Hands on: point = move dot, pinch = click / drag'],
-  ['pinch+push', 'hold a screen, push hand away / pull back: move it far / near'],
+  ['tap', 'Hands on: the dot is your index fingertip · tap (dip the finger, like a key) = click · keep it down = drag · a quick jab forward or a pinch also clicks'],
+  ['tap+push', 'hold a screen (tap and hold, or pinch), push hand away / pull back: move it far / near'],
   ['T', 'cinema: send screen far away, huge'],
   ['V', 'see-through: camera → outlines only → off'],
   ['B', 'Dozer Cab: sit in a dozer at an open-pit mine · B again: panorama'],
   ['Enter', 'Dozer Cab: drive · W/S go · A/D steer · ↑↓ blade · ←→ tilt · Q/E gear · ⌫ back to start · N sound · Esc park (or a gamepad)'],
   ['U', 'Dozer Cab: next view (cab · chase · sand table) · Z/⇧Z zoom · I/K seat or height · J/L round'],
+  ['Y  ⇧Y', 'Dozer Cab: see through the machine (360° cameras) · next camera on the 360° display'],
+  ['T  ⇧T', 'Dozer Cab, driving: next training drill (stockpile · pad · trench) · start it over'],
   ['O  ⇧O', '3D model: open a file · the demo model'],
   ['X', '3D model: explode / assemble'],
-  ['model', 'drag / pinch: move (push / pull: far / near) · ring: turn · ⌥ drag: turn'],
+  ['model', 'drag / tap-hold: move (push / pull: far / near) · ring: turn · ⌥ drag: turn'],
   ['wheel', 'scale screen · ⌥ wheel: distance'],
   ['Tab', 'cycle selection (⇧ reverse)'],
   ['G', 'select screen in centre of view'],

@@ -1,7 +1,7 @@
 import type { Controls } from './vehicle';
 
 /** One-off commands from the driver. */
-export type DriveEvent = 'start' | 'stop' | 'gearUp' | 'gearDown' | 'reset' | 'sound' | 'view';
+export type DriveEvent = 'start' | 'stop' | 'gearUp' | 'gearDown' | 'reset' | 'sound' | 'view' | 'seeThrough' | 'camera' | 'drill' | 'redrill';
 
 /** Camera commands, each -1..1: zoom out (+) / in (-), up (+) / down (-), round right (+) / left (-). */
 export interface LookControls {
@@ -10,11 +10,11 @@ export interface LookControls {
   side: number;
 }
 
-/** Camera keys: taken whenever the mine is on screen, driving or not (VOW doesn't use them). */
-const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL']);
+/** Camera keys (and Y, the 360 view): taken whenever the mine is on screen, driving or not (VOW doesn't use them). */
+const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL', 'KeyY']);
 
 /** Keys the dozer takes while driving (event.code, so any keyboard layout). */
-const DRIVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyN', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Enter', 'NumpadEnter', 'Escape']);
+const DRIVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyN', 'KeyT', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace', 'Enter', 'NumpadEnter', 'Escape']);
 const DEAD = 0.15;
 
 /** Stick deadzone, rescaled so the stick still reaches 1. */
@@ -87,6 +87,8 @@ export class DriveInput {
     if (LOOK_KEYS.has(c)) {
       if (c === 'KeyU') {
         if (!e.repeat) this.events.push('view');
+      } else if (c === 'KeyY') {
+        if (!e.repeat) this.events.push(e.shiftKey ? 'camera' : 'seeThrough');
       } else this.lookKeys.add(c === 'KeyZ' && e.shiftKey ? 'ZoomIn' : c);
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -103,6 +105,7 @@ export class DriveInput {
         else if (c === 'KeyE') this.events.push('gearUp');
         else if (c === 'Backspace') this.events.push('reset');
         else if (c === 'KeyN') this.events.push('sound');
+        else if (c === 'KeyT') this.events.push(e.shiftKey ? 'redrill' : 'drill');
       }
       if (this.driving) this.keys.add(c);
     }
@@ -159,7 +162,10 @@ export class DriveInput {
         if (pressed(5)) this.events.push('gearUp');
         if (pressed(8)) this.events.push('reset');
         if (pressed(3)) this.events.push('sound');
+        if (pressed(1)) this.events.push('drill');
       }
+      // A: see through the machine (the 360 view).
+      if (pressed(0)) this.events.push('seeThrough');
       // Camera: X next view, d-pad up / down / round, triggers zoom out (left) / in (right).
       if (pressed(2)) this.events.push('view');
       const b = (i: number) => (pad.buttons[i]?.pressed ? 1 : 0);

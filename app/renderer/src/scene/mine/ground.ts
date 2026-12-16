@@ -323,6 +323,31 @@ export class Ground {
     this.touch(i0, i1, j0, j1);
   }
 
+  /**
+   * Lay out ground over a box: for each corner, shape(x, z, generated height)
+   * gives the firm ground's height and the loose soil on it, or null to leave
+   * it be. Whatever was pushed there before is replaced (a training drill
+   * starting over).
+   */
+  sculpt(x0: number, z0: number, x1: number, z1: number, shape: (x: number, z: number, base: number) => { firm: number; loose: number } | null): void {
+    const i0 = Math.floor(x0 / CELL);
+    const i1 = Math.ceil(x1 / CELL);
+    const j0 = Math.floor(z0 / CELL);
+    const j1 = Math.ceil(z1 / CELL);
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const t = this.tile(i >> TSHIFT, j >> TSHIFT);
+        const k = ((j & TMASK) << TSHIFT) | (i & TMASK);
+        const s = shape(i * CELL, j * CELL, t.base[k]);
+        if (!s) continue;
+        const loose = Math.max(0, s.loose);
+        t.delta[k] = s.firm - t.base[k] + loose;
+        t.loose[k] = loose;
+      }
+    }
+    this.touch(i0, i1, j0, j1);
+  }
+
   // ---- soil ----------------------------------------------------------------
 
   private edgeAt(b: Blade, u: number): number {

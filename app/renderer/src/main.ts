@@ -433,8 +433,8 @@ async function boot() {
   const handOutline = new HandOutline(camera);
   camera.add(handOutline.mesh);
   const hands = new HandTracker({
-    hand: (points, pinched) => handOutline.update(points, pinched),
-    pointer: (ndc, pinched, reach) => interaction.handInput(ndc, pinched, reach),
+    hand: (points, pressed, armed) => handOutline.update(points, pressed, armed),
+    pointer: (ndc, pressed, reach) => interaction.handInput(ndc, pressed, reach),
     viewTan: () => {
       const ty = Math.tan(MathUtils.degToRad(camera.fov / 2));
       return { x: ty * camera.aspect, y: ty };
@@ -454,7 +454,7 @@ async function boot() {
     prefs.hands = on;
     savePrefs();
     if (on) {
-      overlay.toast('Hands: point with your index finger, pinch to click · pinch a screen and push / pull to move it back / in');
+      overlay.toast('Hands: the dot is your index fingertip · tap (a quick dip of the finger) to click, keep it down to drag · a pinch works too · holding a screen, push / pull to move it back / in');
       startHands();
     } else hands.stop();
     pushControlState();

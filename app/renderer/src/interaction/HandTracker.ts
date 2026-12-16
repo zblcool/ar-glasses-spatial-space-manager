@@ -1,27 +1,21 @@
 import { Vector2 } from 'three';
 import type { HandLandmarker, NormalizedLandmark } from '@mediapipe/tasks-vision';
+import { HandGesture, handNearness, indexCurl, pinchRatio, type P3 } from './HandGesture';
 import { OneEuro } from './OneEuro';
 
 /** Hand landmarks used (MediaPipe numbering). */
-const WRIST = 0;
-const THUMB_TIP = 4;
 const INDEX_MCP = 5;
 const INDEX_TIP = 8;
 
 /**
  * Part of the camera image that maps to the full view, so the hand doesn't
  * have to reach the edges of the frame: centre and half-size in normalised
- * image coordinates. Hands sit a little low in a laptop camera's frame.
+ * image coordinates. Hands sit a little low in a laptop camera's frame
+ * (this is where the pointing fingertip is).
  */
-const REGION = { cx: 0.5, cy: 0.55, hw: 0.3, hh: 0.25 };
+const REGION = { cx: 0.5, cy: 0.5, hw: 0.3, hh: 0.25 };
 /** The pointer may go a bit past the edge of the view. */
 const NDC_LIMIT = 1.15;
-/**
- * Pinch = thumb tip to index tip, relative to hand size (wrist to index
- * knuckle). Two thresholds so a pinch held near the limit doesn't flicker.
- */
-const PINCH_ON = 0.25;
-const PINCH_OFF = 0.4;
 /**
  * The Mac camera's mapping magnifies the middle of the frame ~3×; drawn at
  * that scale the hand outline would cover half the view, so it is shrunk
@@ -53,27 +47,29 @@ export type HandState = 'off' | 'starting' | 'tracking' | 'no-hand' | 'error';
 
 export interface HandCallbacks {
   /**
-   * Per camera frame: pointer in NDC + pinch, or null when no hand is seen.
-   * reach grows as the hand moves away from you (log of its apparent size,
-   * sign-corrected for the camera), for pushing screens back.
+   * Per camera frame: pointer in NDC + pressed (a tap, poke or pinch; see
+   * HandGesture), or null when no hand is seen. reach grows as the hand moves
+   * away from you (log of its apparent size, sign-corrected for the camera),
+   * for pushing screens back.
    */
-  pointer(ndc: Vector2 | null, pinched: boolean, reach: number): void;
+  pointer(ndc: Vector2 | null, pressed: boolean, reach: number): void;
   state(state: HandState, detail?: string): void;
   /** tan(half FOV) of the view, horizontally and vertically (glasses camera mapping). */
   viewTan(): { x: number; y: number };
   /**
    * The whole hand for drawing its outline: the 21 landmarks in NDC (shifted
-   * to sit on the smoothed pointer), or null when no hand is seen.
+   * to sit on the smoothed pointer), or null when no hand is seen. armed:
+   * the index finger is straight, so a tap would click now.
    */
-  hand?(points: Vector2[] | null, pinched: boolean): void;
+  hand?(points: Vector2[] | null, pressed: boolean, armed: boolean): void;
 }
 
 /**
- * Hand pointer from a camera, like Viture's own ray + pinch: the Mac's camera
- * or the glasses' own front camera (a setting; falls back to the Mac's). MediaPipe HandLandmarker
- * finds the hand, a ray through the index finger's knuckle becomes the pointer (the knuckle barely moves when you
- * pinch, unlike the fingertip), smoothed with a One-Euro filter, and
- * thumb–index pinch is the button. Everything runs locally: the WASM runtime
+ * Hand pointer from a camera: the Mac's camera or the glasses' own front
+ * camera (a setting; falls back to the Mac's). MediaPipe HandLandmarker finds
+ * the hand; a ray through the index fingertip becomes the pointer, smoothed
+ * with a One-Euro filter, and a tap of that finger (or a poke, or a pinch)
+ * is the button: see HandGesture. Everything runs locally: the WASM runtime
  * and model are served from assets/public/mediapipe/.
  */
 export class HandTracker {
@@ -83,16 +79,18 @@ export class HandTracker {
   private raf = 0;
   private lastVideoTime = -1;
   private lastSeen = 0;
-  private pinched = false;
   private seen = false;
   private wanted = false;
-  private readonly fx = new OneEuro(1.2, 1.5);
-  private readonly fy = new OneEuro(1.2, 1.5);
+  private readonly gesture = new HandGesture();
   private readonly freach = new OneEuro(0.8, 0.5);
   /** Which camera is in use (a test stream counts as the Mac's). */
   camera: HandCamera = 'mac';
   private readonly ndc = new Vector2();
+  private readonly tip = new Vector2();
+  private readonly knuckle = new Vector2();
   private readonly points = Array.from({ length: 21 }, () => new Vector2());
+  /** Image landmarks as 3D points (x and z in y's unit), when the model gives no world landmarks. */
+  private readonly flat: P3[] = Array.from({ length: 21 }, () => ({ x: 0, y: 0, z: 0 }));
 
   constructor(private readonly cb: HandCallbacks) {}
 
@@ -154,36 +152,50 @@ export class HandTracker {
     if (!video || !lm || video.readyState < 2 || video.currentTime === this.lastVideoTime) return;
     this.lastVideoTime = video.currentTime;
     const now = performance.now();
-    const hand = lm.detectForVideo(video, now).landmarks[0];
-    if (hand) this.onHand(hand, video.videoWidth / video.videoHeight, now);
+    const res = lm.detectForVideo(video, now);
+    const hand = res.landmarks[0];
+    if (hand) this.onHand(hand, res.worldLandmarks?.[0], video.videoWidth / video.videoHeight, now);
     else if (now - this.lastSeen > LOST_GRACE_MS) this.release();
   };
 
-  private onHand(hand: NormalizedLandmark[], aspect: number, now: number): void {
+  private onHand(hand: NormalizedLandmark[], world: P3[] | undefined, aspect: number, now: number): void {
     this.lastSeen = now;
     if (!this.seen) {
       this.seen = true;
       this.cb.state('tracking');
     }
-    const p = hand[INDEX_MCP];
     const t = now / 1000;
-    const raw = this.toNdc(p, aspect, new Vector2());
-    const x = clamp(raw.x, NDC_LIMIT);
-    const y = clamp(raw.y, NDC_LIMIT);
-    this.ndc.set(this.fx.filter(x, t), this.fy.filter(y, t));
-    if (this.cb.hand) {
-      // Same mapping for every landmark, anchored on the smoothed dot (and shrunk for the Mac camera).
-      const k = this.camera === 'glasses' ? 1 : MAC_OUTLINE_SCALE;
-      hand.forEach((l, i) => this.toNdc(l, aspect, this.points[i]).sub(raw).multiplyScalar(k).add(this.ndc));
+    const real = world && world.length >= 21 ? world : null;
+    // Away from you = nearer the Mac's camera, further from the glasses'.
+    const near = (this.camera === 'glasses' ? -1 : 1) * handNearness(hand, real, aspect);
+    const reach = this.freach.filter(near, t);
+    // Finger bend and pinch from the 3D hand (the image's own depth estimate if there is none).
+    let w = real;
+    if (!w) {
+      hand.forEach((l, i) => {
+        this.flat[i].x = l.x * aspect;
+        this.flat[i].y = l.y;
+        this.flat[i].z = l.z * aspect;
+      });
+      w = this.flat;
     }
-
-    const size = dist(hand[WRIST], hand[INDEX_MCP], aspect);
-    // Away from you = bigger in the Mac's camera (nearer to it), smaller in the glasses'.
-    const reach = size > 0 ? this.freach.filter((this.camera === 'glasses' ? -1 : 1) * Math.log(size), t) : 0;
-    const pinch = size > 0 ? dist(hand[THUMB_TIP], hand[INDEX_TIP], aspect) / size : Infinity;
-    this.pinched = this.pinched ? pinch < PINCH_OFF : pinch < PINCH_ON;
-    this.cb.pointer(this.ndc, this.pinched, reach);
-    this.cb.hand?.(this.points, this.pinched);
+    const g = this.gesture;
+    g.update({
+      t,
+      tip: this.toNdc(hand[INDEX_TIP], aspect, this.tip),
+      knuckle: this.toNdc(hand[INDEX_MCP], aspect, this.knuckle),
+      curl: indexCurl(w),
+      pinch: pinchRatio(w),
+      near,
+    });
+    this.ndc.set(clamp(g.ndc.x, NDC_LIMIT), clamp(g.ndc.y, NDC_LIMIT));
+    if (this.cb.hand) {
+      // Same mapping for every landmark, anchored on the dot (and shrunk for the Mac camera).
+      const k = this.camera === 'glasses' ? 1 : MAC_OUTLINE_SCALE;
+      hand.forEach((l, i) => this.toNdc(l, aspect, this.points[i]).sub(g.anchor).multiplyScalar(k).add(this.ndc));
+    }
+    this.cb.pointer(this.ndc, g.pressed, reach);
+    this.cb.hand?.(this.points, g.pressed, g.armed);
   }
 
   /** Image point → view NDC (unclamped). */
@@ -198,18 +210,16 @@ export class HandTracker {
     return out.set((REGION.cx - p.x) / REGION.hw, (REGION.cy - p.y) / REGION.hh);
   }
 
-  /** No hand: drop the pointer (and any pinch) and reset the filters. */
+  /** No hand: drop the pointer (and any press) and reset the filters. */
   private release(): void {
-    this.pinched = false;
-    this.fx.reset();
-    this.fy.reset();
+    this.gesture.reset();
     this.freach.reset();
     if (this.seen) {
       this.seen = false;
       if (this.wanted) this.cb.state('no-hand');
     }
     this.cb.pointer(null, false, 0);
-    this.cb.hand?.(null, false);
+    this.cb.hand?.(null, false, false);
   }
 }
 
@@ -255,11 +265,6 @@ async function createLandmarker(): Promise<HandLandmarker> {
     console.warn('[hands] GPU delegate failed, using CPU:', err);
     return await HandLandmarker.createFromOptions(fileset, options('CPU'));
   }
-}
-
-/** Distance in image space, with x scaled so both axes use the same unit. */
-function dist(a: NormalizedLandmark, b: NormalizedLandmark, aspect: number): number {
-  return Math.hypot((a.x - b.x) * aspect, a.y - b.y, (a.z - b.z) * aspect);
 }
 
 function clamp(v: number, limit: number): number {

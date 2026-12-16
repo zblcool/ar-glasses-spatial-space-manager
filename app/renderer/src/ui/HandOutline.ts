@@ -46,8 +46,11 @@ export class HandOutline {
     this.mesh.frustumCulled = false;
   }
 
-  /** Draw a hand (21 landmarks in view NDC), or hide when null. */
-  update(points: Vector2[] | null, pinched: boolean): void {
+  /**
+   * Draw a hand (21 landmarks in view NDC), or hide when null. Pressed: white.
+   * Armed (index finger straight, a tap would click): a ring on the fingertip.
+   */
+  update(points: Vector2[] | null, pinched: boolean, armed = false): void {
     if (!points) {
       this.mesh.visible = false;
       return;
@@ -92,6 +95,25 @@ export class HandOutline {
     g.globalAlpha = pinched ? 0.22 : 0.12;
     g.drawImage(this.fill[0], 0, 0);
     g.globalAlpha = 1;
+    if (armed || pinched) {
+      // The fingertip that taps: a ring round it, filled while pressed.
+      const tip = this.px[8];
+      const r = Math.max(5, size * 0.16);
+      g.save();
+      g.shadowColor = pinched ? 'rgba(255,255,255,0.9)' : 'rgba(95,232,255,0.9)';
+      g.shadowBlur = rim * 3;
+      g.strokeStyle = pinched ? '#ffffff' : '#bff7ff';
+      g.lineWidth = Math.max(1.5, rim * 0.9);
+      g.beginPath();
+      g.arc(tip.x, tip.y, r, 0, Math.PI * 2);
+      g.stroke();
+      if (pinched) {
+        g.globalAlpha = 0.35;
+        g.fillStyle = '#ffffff';
+        g.fill();
+      }
+      g.restore();
+    }
 
     (this.mesh.material.map as CanvasTexture).needsUpdate = true;
     this.mesh.visible = true;

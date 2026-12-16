@@ -203,6 +203,8 @@ export function buildDozer(kit: Kit): Dozer {
   screen.position.copy(screenAt);
   screen.quaternion.copy(q);
   screen.receiveShadow = true;
+  // Screens stay solid when the machine turns to glass (see-through).
+  screen.userData.overlay = true;
   const arm = new Builder(1);
   arm.rod(kit.darkSteel, [0.56, F + 0.84, -0.6], [0.74, F + 0.78, -0.8], 0.018);
   group.add(bezel, screen, arm.build('monitor-arm'));
@@ -219,6 +221,7 @@ export function buildDozer(kit: Kit): Dozer {
   hudScreen.position.copy(hudAt);
   hudScreen.quaternion.copy(hq);
   hudScreen.receiveShadow = true;
+  hudScreen.userData.overlay = true;
   const hudArm = new Builder(1);
   hudArm.rod(kit.darkSteel, [-0.56, F + 0.84, -0.6], [-0.74, F + 0.78, -0.8], 0.018);
   group.add(hudBezel, hudScreen, hudArm.build('hud-arm'));
@@ -230,6 +233,7 @@ export function buildDozer(kit: Kit): Dozer {
   cluster.position.copy(clusterAt);
   cluster.quaternion.setFromRotationMatrix(new Matrix4().lookAt(EYE, clusterAt, new Vector3(0, 1, 0)));
   cluster.receiveShadow = true;
+  cluster.userData.overlay = true;
   group.add(cluster);
   const sticker = new Mesh(new PlaneGeometry(0.09, 0.14), new MeshStandardMaterial({ map: stickerTexture(), roughness: 0.5 }));
   sticker.position.set(-0.745, F + 1.05, zf(F + 1.05) + 0.12);
@@ -412,7 +416,7 @@ function cabInterior(b: Builder, k: Kit): void {
   // A hard hat left on the dash, and a logbook.
   b.add(k.white, new SphereGeometry(0.15, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), xf([-0.5, F + 0.575, -0.82], [0, 0.6, 0], [1, 0.85, 1.12]));
   b.cyl(k.white, 0.19, 0.19, 0.012, [-0.5, F + 0.575, -0.82], [0, 0, 0], 20);
-  b.box(k.red, [0.17, 0.025, 0.24], [0.4, F + 0.575, -0.84], [0, 0.4, 0]);
+  b.box(k.red, [0.17, 0.025, 0.24], [0.42, F + 0.575, -0.86], [0, 0.4, 0]);
 
   // Headliner, overhead console, dome light, speakers, vents, mirror, sunshade.
   b.box(k.plasticLight, [1.6, 0.05, 1.76], [0, ROOF - 0.045, -0.02]);

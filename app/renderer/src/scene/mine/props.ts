@@ -24,6 +24,7 @@ import { rng, Simplex } from './noise';
 import { DOZER_CREST, PAD, RHO_D, type Terrain } from './terrain';
 import { overlaps, type Obstacle } from './vehicle';
 import { drillRig, lightTower, pickup } from './vehicles';
+import { inYard } from './training';
 
 interface Rock {
   x: number;
@@ -224,6 +225,8 @@ export class Props {
       // Keep the haul roads clear: graders would have.
       const [rho, th] = t.toPolar(x, z);
       if (t.sample(rho, th, x, z).road > 0.2) return;
+      // And the training yards.
+      if (inYard(x, z)) return;
       list.push({ x, z, y: y - s * 0.25, s, scale, q, r: rad, fixed: rad > 1.5 });
     };
     // On the dozer's bench round it (not under it, not on the road).

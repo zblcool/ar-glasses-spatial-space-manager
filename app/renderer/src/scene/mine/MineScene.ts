@@ -1,5 +1,6 @@
 import {
   ACESFilmicToneMapping,
+  BoxGeometry,
   CircleGeometry,
   Color,
   DirectionalLight,
@@ -10,6 +11,7 @@ import {
   PCFShadowMap,
   PerspectiveCamera,
   PMREMGenerator,
+  Quaternion,
   Scene,
   ShaderChunk,
   Vector3,
@@ -18,13 +20,16 @@ import {
   type WebGLRenderer,
 } from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import { buildDozer, EYE, type Dozer } from './dozer';
+import { Builder } from './build';
+import { buildDozer, CAB_FLOOR, EYE, type Dozer } from './dozer';
 import { DUST_COLOUR, Dust } from './dust';
 import { Ground } from './ground';
 import { DriveInput, type DriveEvent } from './input';
 import { TrackMarks } from './marks';
 import { Kit } from './materials';
 import { Props } from './props';
+import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
+import { DRILL_COUNT, Training } from './training';
 import { MineSound } from './sound';
 import { silentParams, type Send } from './synth';
 import { Terrain, VIEW_SCALE } from './terrain';
@@ -72,6 +77,12 @@ export class MineScene {
   private readonly traffic: Traffic;
   private readonly dust: Dust;
   private readonly marks: TrackMarks;
+  /** The 360 camera system (cab display, see-through) and the training yard. */
+  readonly surround = new SurroundView();
+  private readonly surroundState: SurroundState;
+  /** The cameras still need their turn this frame (after the first eye's view). */
+  private surroundDue = false;
+  readonly training: Training;
   readonly vehicle = new Vehicle();
   readonly input = new DriveInput();
   private readonly sound = new MineSound();
@@ -159,7 +170,10 @@ export class MineScene {
     this.ground = new Ground(terrain);
     this.scene.add(this.ground.mesh);
     this.dozer = buildDozer(kit);
-    this.scene.add(this.dozer.group);
+    this.mountDisplay(kit);
+    // The machine on its own layer (glass in see-through, out of its own cameras); its screens stay solid.
+    this.dozer.group.traverse((o) => o.layers.set(o.userData.overlay ? LAYER_OVERLAY : LAYER_MACHINE));
+    this.scene.add(this.dozer.group, this.surround.decal);
     this.props = new Props(terrain, this.ground, kit, gravel, rock);
     this.scene.add(this.props.group);
     this.dust = new Dust();
@@ -189,12 +203,46 @@ export class MineScene {
     this.vehicle.place(0, 0, 0, this.world);
     const v = this.vehicle;
     this.subject = { x: 0, y: 0, z: 0, yaw: 0, matrix: v.matrix, height: (x, z) => ground.drawnHeight(x, z) };
+    this.surroundState = { matrix: v.matrix, x: 0, y: 0, z: 0, yaw: 0, reversing: false, height: (x, z) => ground.drawnHeight(x, z) };
+    this.training = new Training({
+      height: (x, z) => ground.height(x, z),
+      sculpt: (x0, z0, x1, z1, shape) => ground.sculpt(x0, z0, x1, z1, shape),
+      settle: (x0, z0, x1, z1) => {
+        ground.flush();
+        this.marks.erase(x0, z0, x1, z1, h);
+      },
+    });
+    this.training.onToast = (msg) => this.onToast(msg);
+    this.scene.add(this.training.group);
     // Soil seeded above (spoil, windrows, the excavator's muck pile) into the pit mesh, then the patch.
     ground.flush();
     ground.update(0, 0);
 
     this.environment(sunDir);
     this.placeCamera(new Vector3(), 0);
+  }
+
+  /**
+   * The 360 view's display: on a short stand on the right of the dash, below
+   * the blade's corner as seen from the seat, turned to the operator.
+   */
+  private mountDisplay(kit: Kit): void {
+    const F = CAB_FLOOR;
+    const at = new Vector3(0.42, F + 0.685, -0.735);
+    const q = new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(EYE, at, new Vector3(0, 1, 0)));
+    const d = this.surround.display;
+    d.position.copy(at);
+    d.quaternion.copy(q);
+    d.userData.overlay = true;
+    const bezel = new Mesh(new BoxGeometry(DISPLAY_W + 0.03, DISPLAY_H + 0.03, 0.03), kit.plastic);
+    bezel.position.copy(at).add(new Vector3(0, 0, -0.017).applyQuaternion(q));
+    bezel.quaternion.copy(q);
+    bezel.castShadow = bezel.receiveShadow = true;
+    const stand = new Builder(1);
+    const foot = new Vector3(0, -DISPLAY_H / 2 + 0.03, -0.05).applyQuaternion(q).add(at);
+    stand.rod(kit.darkSteel, [foot.x, foot.y, foot.z], [foot.x, F + 0.56, foot.z - 0.01], 0.02);
+    stand.box(kit.plastic, [0.12, 0.015, 0.09], [foot.x, F + 0.567, foot.z - 0.01]);
+    this.dozer.group.add(bezel, d, stand.build('surround-stand'));
   }
 
   /** Image-based light from the same sky (no sun disc) over a dirt-coloured ground. */
@@ -270,6 +318,17 @@ export class MineScene {
     };
   }
 
+  /** Dev: start a drill (0..), or stop the training (-1). */
+  drill(i: number): void {
+    if (i < 0) this.training.stop();
+    else this.startDrill(i);
+  }
+
+  /** Dev: see through the machine (the 360 view's memory of the ground under it). */
+  seeThrough(on: boolean): void {
+    this.surround.seeThrough = on;
+  }
+
   /** Dev: soil moved over a box (m^3, + heaped, - dug) and the ground height at a point. */
   soil(x0: number, z0: number, x1: number, z1: number): number {
     return this.ground.volume(x0, z0, x1, z1);
@@ -335,7 +394,45 @@ export class MineScene {
         this.sound.muted = !this.sound.muted;
         this.onToast(this.sound.muted ? 'Engine sound off' : 'Engine sound on');
         break;
+      case 'seeThrough': {
+        const sv = this.surround;
+        sv.seeThrough = !sv.seeThrough;
+        this.onToast(
+          sv.seeThrough
+            ? 'See-through on: the machine turns to glass; the ground under it is what the 4 cameras saw before you drove over it · Y: off'
+            : 'See-through off · Y: on · ⇧Y: camera on the 360 display',
+        );
+        break;
+      }
+      case 'camera': {
+        const f = this.surround.nextFeed();
+        this.onToast(f === 'auto' ? '360 display camera: auto (front, rear when reversing)' : `360 display camera: ${f}`);
+        break;
+      }
+      case 'drill': {
+        const i = this.training.current + 1;
+        if (i >= DRILL_COUNT) {
+          this.training.stop();
+          this.onToast('Training off · T: the drills again');
+        } else this.startDrill(i);
+        break;
+      }
+      case 'redrill':
+        this.startDrill(Math.max(0, this.training.current));
+        break;
     }
+  }
+
+  /** Lay a drill out (or again) and put the dozer at its start, blade carried. */
+  private startDrill(i: number): void {
+    const p = this.training.start(i);
+    this.teleport(p.x, p.z, p.yaw);
+    const v = this.vehicle;
+    v.lift = CARRY_LIFT;
+    v.tilt = 0;
+    v.load = 0;
+    this.soilBusy = true;
+    this.onToast(`${this.training.how(i)} · the 360 display shows the blade against the design · Y: see under the machine`);
   }
 
   /** Soil against the blade (skipped while nothing moves or settles). */
@@ -419,6 +516,20 @@ export class MineScene {
       mode: v.engine === 'off' ? 'OFF' : v.engine === 'cranking' ? 'START' : !v.engaged ? 'PARK' : this.input.source === 'pad' ? 'PAD' : 'KEYS',
       attitude: this.attitude,
     });
+
+    // The 360 cameras (they take their pictures after the view is drawn) and the drill's numbers.
+    this.training.update(t);
+    const ss = this.surroundState;
+    ss.x = v.x;
+    ss.y = v.y;
+    ss.z = v.z;
+    ss.yaw = v.yaw;
+    ss.reversing = v.v < -0.1;
+    const sv = this.surround;
+    sv.info = this.training.info(b, t);
+    sv.update(ss, t);
+    sv.active = true;
+    this.surroundDue = true;
 
     this.effects(dt);
     this.placeCamera(head.position, dt);
@@ -646,7 +757,30 @@ export class MineScene {
     const table = view.mode === 'table';
     const planes = renderer.clippingPlanes;
     if (table) renderer.clippingPlanes = view.planes;
+    const sv = this.surround;
+    // The world and the operator's overlays; the machine too, unless it is seen through.
+    c.layers.set(0);
+    c.layers.enable(LAYER_OVERLAY);
+    if (!sv.seeThrough) c.layers.enable(LAYER_MACHINE);
     renderer.render(this.scene, c);
+    if (sv.seeThrough) {
+      // The machine as glass over the remembered ground.
+      const ac = renderer.autoClear;
+      renderer.autoClear = false;
+      c.layers.set(LAYER_MACHINE);
+      this.scene.overrideMaterial = sv.ghost;
+      renderer.render(this.scene, c);
+      this.scene.overrideMaterial = null;
+      renderer.autoClear = ac;
+    }
+    if (this.surroundDue) {
+      // Once a frame, after the first eye (its shadows are reused): the 360 cameras.
+      this.surroundDue = false;
+      const vs = VIEW_SCALE.value;
+      VIEW_SCALE.value = 1;
+      sv.render(renderer, this.scene);
+      VIEW_SCALE.value = vs;
+    }
     if (table) {
       // The table's earth sides and board, not cut by its own sides.
       renderer.clippingPlanes = planes;
