@@ -741,7 +741,9 @@ class CabDisplay {
     const g = this.g;
     const W = this.canvas.width;
     const H = this.canvas.height;
-    this.rpm += (st.rpm + Math.sin(t * 0.7) * 6 + (Math.random() - 0.5) * 14 - this.rpm) * 0.4;
+    // A live needle wavers a little while the engine runs; stopped, it reads 0.
+    const waver = st.rpm > 300 ? Math.sin(t * 0.7) * 6 + (Math.random() - 0.5) * 14 : 0;
+    this.rpm = Math.max(0, this.rpm + (st.rpm + waver - this.rpm) * 0.4);
     const bg = g.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, '#0d1a24');
     bg.addColorStop(1, '#05090d');
