@@ -516,7 +516,7 @@ export class HaulDrill {
       this.route = null;
       this.showSlot(-1);
       this.loader.park();
-      this.onToast(`Haul drill complete: ${this.results.length} loads, ${this.tonnes.toFixed(0)} t · ${Math.round(this.score * 100)}% · T: again`);
+      this.onToast(`Haul drill complete: ${this.results.length} loads, ${this.tonnes.toFixed(0)} t · ${Math.round(this.score * 100)}% · ⇧T: again · T: training menu`);
     } else this.beginCycle(t);
   }
 
@@ -551,7 +551,7 @@ export class HaulDrill {
     const titles: Record<Phase, string> = { toLoader: 'TO THE LOADER', loading: 'LOADING', loaded: 'LOADED', toDump: `TO DUMP BAY ${this.cycle + 1}`, dumping: 'DUMPING', done: 'COMPLETE' };
     const title = this.phase === 'done' ? `HAUL DRILL · COMPLETE · ${Math.round(this.score * 100)}%` : `HAUL ${this.cycle + 1}/${CYCLES} · ${titles[this.phase]}`;
     if (this.phase === 'done') {
-      lines.push({ text: `${this.results.length} loads · ${this.tonnes.toFixed(0)} t hauled · T: again`, colour: '#41f08a' });
+      lines.push({ text: `${this.results.length} loads · ${this.tonnes.toFixed(0)} t hauled · ⇧T: again`, colour: '#41f08a' });
     } else lines.push({ text: this.hint, colour: this.hintColour });
     const p = truck.payload;
     const over = p > BAND[1] + 0.05;

@@ -15,6 +15,7 @@ import { ScreenManager } from './screens/ScreenManager';
 import { anglesFromDirection, LIMITS, type ScreenLayout, type VirtualScreen } from './screens/VirtualScreen';
 import { SurroundPanel } from './ui/SurroundPanel';
 import { KeyGuide } from './ui/KeyGuide';
+import { TrainingPanel } from './ui/TrainingPanel';
 import { ControlCenter, type ControlAction } from './ui/ControlCenter';
 import { Cursor3D } from './ui/Cursor3D';
 import { HandOutline } from './ui/HandOutline';
@@ -116,7 +117,7 @@ async function boot() {
         mine.setBrightness(dim);
         mine.onToast = (msg) => overlay.toast(msg);
         wireMine(mine);
-        if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · T: training drills · M: the truck · B: panorama');
+        if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · T: training menu · M: the truck · B: panorama');
       })
       .catch((err) => {
         console.error(err);
@@ -159,6 +160,8 @@ async function boot() {
   scene.add(screens.workspace);
   // Dozer Cab key guide, left of the windscreen (H folds it).
   const keyGuide = new KeyGuide(screens.workspace);
+  // ... the training menu (T) and the guided tour's card, straight ahead.
+  const trainingPanel = new TrainingPanel(screens.workspace);
   // ... and the 360° view right of it (made with the mine: it shares the dash display's shader; ⇧H folds it).
   let surroundPanel: SurroundPanel | null = null;
 
@@ -644,6 +647,7 @@ async function boot() {
     }
     if (withMine) mine!.update(camera, dt);
     keyGuide.update(withMine ? mine!.guideState() : null);
+    trainingPanel.update(withMine ? mine!.trainingView() : null);
     if (withMine && !surroundPanel) surroundPanel = new SurroundPanel(screens.workspace, mine!.surround.display);
     // The floating 360° panel is the dozer's cameras: put away while in the truck.
     surroundPanel?.update(withMine && mine!.machine === 'dozer');

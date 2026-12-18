@@ -33,7 +33,10 @@ import { Kit } from './materials';
 import { Props } from './props';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
-import { DRILL_COUNT, Training } from './training';
+import { DRILL_COUNT, DRILL_INFO, Training } from './training';
+import { TrainingMenu, type MenuItem } from './menu';
+import { Tour, type TourCtx } from './tour';
+import type { TrainingPanelState } from '../../ui/TrainingPanel';
 import { MineSound } from './sound';
 import { silentParams, type Send } from './synth';
 import { Terrain, VIEW_SCALE } from './terrain';
@@ -180,6 +183,10 @@ export class MineScene {
   private lastTip = 0;
   private parkedHintAt = -10;
   private replayHintAt = -10;
+  /** The training menu (T) and the guided tour (the first time in the mine). */
+  readonly menu = new TrainingMenu();
+  readonly tour = new Tour();
+  private tourChecked = false;
   /** Last "selector in N" hint (the accelerator pressed in N). */
   private gasHintAt = -10;
   /** When each machine was last left (its moving parts and screens settle, then stop being drawn). */
@@ -642,6 +649,7 @@ export class MineScene {
   setShown(on: boolean): void {
     this.input.enabled = on;
     if (!on) {
+      this.menu.close();
       if (this.input.driving) this.input.stop();
       this.sound.update(this.sp, false, this.t);
     }
@@ -649,6 +657,10 @@ export class MineScene {
 
   private onEvent(e: DriveEvent): void {
     const v = this.vehicle;
+    if (e === 'menuUp' || e === 'menuDown' || e === 'menuPick' || e === 'menuClose') {
+      this.menuEvent(e);
+      return;
+    }
     if (this.replay && !REPLAY_KEYS.has(e) && !(e === 'neutral' && this.machine === 'dozer')) {
       // The recording drives the machines: a key that would move them waits until ⇧G stops it.
       if (e === 'stop') return;
@@ -660,6 +672,7 @@ export class MineScene {
       return;
     }
     if (e === 'machine') {
+      this.menu.close();
       this.switchMachine();
       return;
     }
@@ -726,18 +739,9 @@ export class MineScene {
         this.onToast(f === 'auto' ? '360 display camera: auto (front, rear when reversing)' : `360 display camera: ${f}`);
         break;
       }
-      case 'drill': {
-        if (this.terrain.site) {
-          this.onToast(`The drill yards are in the built-in pit: ${BACK_TO_PIT}`);
-          break;
-        }
-        const i = this.training.current + 1;
-        if (i >= DRILL_COUNT) {
-          this.training.stop();
-          this.onToast('Training off · T: the drills again');
-        } else this.startDrill(i);
+      case 'drill':
+        this.openMenu();
         break;
-      }
       case 'redrill':
         if (this.terrain.site) break;
         this.startDrill(Math.max(0, this.training.current));
@@ -838,7 +842,6 @@ export class MineScene {
       case 'camera':
         this.onToast('The 360° cameras and see-through are the dozer\'s · M: back to the dozer');
         return true;
-      case 'drill':
       case 'redrill':
         this.startHaul();
         return true;
@@ -862,6 +865,111 @@ export class MineScene {
     k.payload = 0;
     k.dir = 0;
     this.onToast('Truck back at its start');
+  }
+
+  // ---- the training menu (T) and the guided tour ----
+
+  /** T (gamepad B): the training menu, on what comes next. Only at a standstill. */
+  private openMenu(): void {
+    if (Math.abs(this.machine === 'truck' ? this.truck.v : this.vehicle.speed) > 0.5) {
+      this.onToast('Stop first: T opens the training menu');
+      return;
+    }
+    const items = this.menuItems();
+    const at = (id: string) => Math.max(0, items.findIndex((x) => x.id === id));
+    const cur = this.training.current;
+    const sel = this.terrain.site ? at('free') : this.machine === 'truck' ? at('haul') : cur + 1 < DRILL_COUNT ? at(`drill:${cur + 1}`) : at('free');
+    this.menu.show(items, sel);
+  }
+
+  private menuItems(): MenuItem[] {
+    const site = this.terrain.site ? `In the built-in pit: ${BACK_TO_PIT}` : undefined;
+    const cur = this.training.current;
+    const haul = this.haul.active;
+    const a = this.assessment.active;
+    return [
+      { id: 'free', label: 'Free driving', sub: 'No drill: drive and doze anywhere in the pit', value: cur < 0 && !haul ? 'Now' : '' },
+      ...DRILL_INFO.map((d, i) => ({
+        id: `drill:${i}`,
+        label: `Dozer drill ${i + 1} · ${d.name}`,
+        sub: d.how.charAt(0).toUpperCase() + d.how.slice(1),
+        value: cur === i ? 'Now' : '',
+        disabled: site,
+      })),
+      { id: 'haul', label: 'Haul drill · articulated truck', sub: 'Spot at the loader, check the payload, tip in the bay: three loads', value: haul ? 'Now' : '', disabled: site },
+      { id: 'assess', label: a ? 'End the assessed run' : 'Assessed run', sub: 'Scored from the pre-start checks on, and saved for the instructor (G)', value: a ? 'On' : '' },
+      { id: 'tour', label: this.tour.active ? 'End the guided tour' : 'Guided tour', sub: 'A few minutes: take the controls, drive, the blade, gears, this menu, the truck', value: this.tour.active ? 'On' : '' },
+    ];
+  }
+
+  private menuEvent(e: DriveEvent): void {
+    const m = this.menu;
+    if (!m.open) return;
+    if (e === 'menuUp') m.move(-1);
+    else if (e === 'menuDown') m.move(1);
+    else if (e === 'menuClose') m.close();
+    else {
+      const it = m.current;
+      if (!it) return;
+      if (it.disabled) {
+        this.onToast(it.disabled);
+        return;
+      }
+      m.close();
+      this.pickMenu(it.id);
+    }
+  }
+
+  private pickMenu(id: string): void {
+    if (id === 'free') {
+      if (this.haul.active) this.haul.stop();
+      if (this.training.current >= 0) this.training.stop();
+      this.onToast('Free driving · T: the training menu');
+    } else if (id.startsWith('drill:')) this.startDrill(+id.slice(6));
+    else if (id === 'haul') this.startHaul();
+    else if (id === 'assess') this.toggleAssessment();
+    else if (id === 'tour') {
+      if (this.tour.active) {
+        this.tour.stop();
+        this.onToast('Guided tour ended · the training menu (T) starts it again');
+      } else this.tour.start(this.tourCtx());
+    }
+  }
+
+  private tourCtx(): TourCtx {
+    const truck = this.machine === 'truck';
+    const k = this.truck;
+    const v = this.vehicle;
+    return {
+      t: this.t,
+      driving: this.input.driving,
+      running: (truck ? k.engine : v.engine) === 'running',
+      machine: this.machine,
+      x: truck ? k.x : v.x,
+      z: truck ? k.z : v.z,
+      lift: v.lift,
+      gear: truck ? String(k.dir) : String(v.gear),
+      menuOpen: this.menu.open,
+      training: this.training.current >= 0 || this.haul.active,
+    };
+  }
+
+  /** The guided tour, once a frame: it starts the first time the mine is shown, then follows what you do. */
+  private tourStep(): void {
+    if (!this.tourChecked) {
+      this.tourChecked = true;
+      if (Tour.firstTime && !this.terrain.site) this.tour.start(this.tourCtx());
+    }
+    if (!this.replay) this.tour.update(this.tourCtx());
+  }
+
+  /** What the training menu and the tour's card show (main.ts draws them, ahead of the view). */
+  trainingView(): TrainingPanelState {
+    const pad = this.input.source === 'pad' || (this.input.padConnected && this.input.source !== 'keys');
+    return {
+      menu: this.menu.open ? { items: this.menu.items, sel: this.menu.sel, pad, machine: this.machine } : null,
+      tour: this.tour.active ? { text: this.tour.text(pad), n: this.tour.step + 1, of: this.tour.count, pad } : null,
+    };
   }
 
   /** The haul drill (in the truck): to the loader, loaded, to the dump bay; three loads. */
@@ -924,7 +1032,7 @@ export class MineScene {
     if (this.assessment.active) this.assessment.note(this.obs, next === 'truck' ? 'Climbed into the articulated truck' : 'Climbed into the dozer');
     this.onToast(
       next === 'truck'
-        ? 'In the articulated truck ADT-12 · Enter: start · E: forward · W gas, S brake · ↑↓ body · T: haul drill · M: back to the dozer'
+        ? 'In the articulated truck ADT-12 · Enter: start · E: forward · W gas, S brake · ↑↓ body · T: training menu (the haul drill) · M: back to the dozer'
         : 'In the dozer DZ-07 · Enter: start · M: the truck',
     );
     return true;
@@ -976,10 +1084,12 @@ export class MineScene {
     const t = this.t;
     const v = this.vehicle;
     const k = this.truck;
+    this.input.menuOpen = this.menu.open;
     const c = this.input.poll(dt);
     // Gone over: nothing answers the controls until it is recovered (Backspace).
     if (this.tipped) c.throttle = c.steer = c.lift = c.tilt = 0;
     for (const e of this.input.take()) this.onEvent(e);
+    this.tourStep();
     this.view.adjust(this.input.look, dt, t);
     const truck = this.machine === 'truck';
     const engaged = (this.input.driving || !!this.input.override) && !this.tipped && !this.replay;
@@ -1599,7 +1709,7 @@ export class MineScene {
       if (hc.alert && !alert) alert = hc.alert;
     } else if (truck) {
       lines.push({ text: `Payload ${k.payload.toFixed(1)} t of ${ADT.rated} t · body ${Math.round((k.tip * 180) / Math.PI)}° · ${k.gearLabel}` });
-      lines.push({ text: 'T: the haul drill (load at the loader, dump in the bay) · M: back to the dozer', colour: '#9fb8c4' });
+      lines.push({ text: 'T: training menu, the haul drill (load at the loader, dump in the bay) · M: back to the dozer', colour: '#9fb8c4' });
     } else if (this.training.current >= 0) {
       const tr = this.training;
       title = `DRILL ${tr.current + 1} · ${tr.name.toUpperCase()} · ${Math.round(tr.score * 100)}% ON GRADE`;
@@ -1674,6 +1784,7 @@ export class MineScene {
     const k = this.truck;
     if (!this.replay) this.livePose = { x: v.x, z: v.z, yaw: v.yaw, lift: v.lift, machine: this.machine, truck: { x: k.x, z: k.z, yawF: k.yawF, yawR: k.yawR, tip: k.tip } };
     this.input.stop();
+    this.menu.close();
     this.replay = new Replay(rec);
     this.replay.playing = true;
     this.replayEvents.length = 0;
@@ -1762,6 +1873,7 @@ export class MineScene {
   }
 
   private useSite(site: SiteSurface | null): void {
+    this.menu.close();
     if (this.replay) this.toggleReplay();
     if (this.training.current >= 0) this.training.stop();
     if (this.haul.active) this.haul.stop();

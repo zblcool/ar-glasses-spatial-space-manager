@@ -1,5 +1,5 @@
 // The mine keeps its keys parked or driving, and VOW keeps Tab and Esc (parked): no key means two things.
-import { frames, openMine, press } from './lib.mjs';
+import { frames, openMine, press, train } from './lib.mjs';
 
 const st = (page) =>
   page.evaluate(() => {
@@ -62,8 +62,8 @@ export async function keys(browser, url, r) {
   await press(page, 'Escape');
   s = await st(page);
   r.check(!s.drv && !s.cc, 'Esc driving: park (not the control center)', J(s));
-  await press(page, 't', 4);
+  await train(page);
   s = await st(page);
-  r.check(s.haul, 'T parked in the truck: the haul drill', J(s));
+  r.check(s.haul, 'T, T parked in the truck: the menu, the haul drill', J(s));
   await page.close();
 }

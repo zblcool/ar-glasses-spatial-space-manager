@@ -319,6 +319,8 @@ const DRILLS: Drill[] = [
   },
 ];
 export const DRILL_COUNT = DRILLS.length;
+/** The drills' names and what each asks, for the training menu. */
+export const DRILL_INFO = DRILLS.map((d) => ({ name: d.name, how: d.how }));
 
 /** Cut / fill map resolution (m) and how far it floats over the soil. */
 const MAP_CELL = 0.25;

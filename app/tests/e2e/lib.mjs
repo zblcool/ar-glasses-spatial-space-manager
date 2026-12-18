@@ -45,21 +45,24 @@ export class Report {
  * A new page with the mine on screen (the Dozer Cab), past the setup card, with a fake gamepad
  * (window.__pad, plugged in by window.__padOn = true) and the toasts collected (window.__toasts).
  */
-export async function openMine(browser, url, report, { width = 640, height = 360 } = {}) {
+export async function openMine(browser, url, report, { width = 640, height = 360, tour = false } = {}) {
   const page = await browser.newPage({ viewport: { width, height } });
   page.on('pageerror', (e) => report.check(false, `no page error (${e.message.slice(0, 200)})`));
   page.on('console', (m) => {
     if (m.type() === 'error') console.log('  console error:', m.text().slice(0, 300));
   });
-  await page.addInitScript(() => {
+  await page.addInitScript((tour) => {
     localStorage.setItem('vow.prefs', JSON.stringify({ skybox: 'dozer', smoothing: 0, autoEnter: true }));
     localStorage.removeItem('vow.mine.view');
+    // The guided tour runs the first time only: done already, unless this test is about it.
+    if (tour) localStorage.removeItem('vow.mine.tour');
+    else localStorage.setItem('vow.mine.tour', 'done');
     // A gamepad the test presses (standard mapping).
     const pad = { id: 'test pad', index: 0, connected: true, mapping: 'standard', timestamp: 0, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })) };
     window.__pad = pad;
     window.__padOn = false;
     navigator.getGamepads = () => (window.__padOn ? [pad] : []);
-  });
+  }, tour);
   await page.goto(url);
   await page.waitForFunction(() => window.__vow && window.__vow.mine, null, { timeout: 240000 });
   await frames(page, 5);
@@ -123,17 +126,26 @@ export async function press(page, key, n = 3) {
   await frames(page, n);
 }
 
-/** Press a key and wait (at most ms) until fn() holds in the page. */
-export async function pressUntil(page, key, fn, ms = 30000) {
+/**
+ * Wait (at most ms) until fn(arg) holds in the page. fn must be a function: the app's content
+ * security policy forbids eval, so a string condition would fail at once (and be swallowed here).
+ */
+export async function until(page, fn, ms = 30000, arg = null) {
+  if (typeof fn !== 'function') throw new Error('until(): pass a function, not a string (the CSP forbids eval)');
+  await page.waitForFunction(fn, arg, { timeout: ms, polling: 100 }).catch(() => {});
+}
+
+/** Press a key and wait (at most ms) until fn(arg) holds in the page. */
+export async function pressUntil(page, key, fn, ms = 30000, arg = null) {
   await page.keyboard.press(key);
-  await page.waitForFunction(fn, null, { timeout: ms, polling: 100 }).catch(() => {});
+  await until(page, fn, ms, arg);
   await frames(page, 1);
 }
 
-/** Hold a key until fn() holds in the page (at most ms). */
-export async function holdUntil(page, key, fn, ms = 30000) {
+/** Hold a key until fn(arg) holds in the page (at most ms). */
+export async function holdUntil(page, key, fn, ms = 30000, arg = null) {
   await page.keyboard.down(key);
-  await page.waitForFunction(fn, null, { timeout: ms, polling: 100 }).catch(() => {});
+  await until(page, fn, ms, arg);
   await page.keyboard.up(key);
   await frames(page, 2);
 }
@@ -160,7 +172,36 @@ export async function padPress(page, i, n = 3) {
   await frames(page, n);
 }
 
-// Conditions for waitForFunction (they run in the page).
+/**
+ * T, then T again: the training menu opens on what comes next (the next dozer drill, or the
+ * haul drill in the truck) and T picks it. Waits until the menu has closed again.
+ */
+export async function train(page) {
+  await pressUntil(page, 't', menuOpen, 20000);
+  await pressUntil(page, 't', menuShut, 20000);
+  await frames(page, 2);
+}
+
+/** The same with the gamepad: B, B. */
+export async function padTrain(page) {
+  await padPress(page, 1);
+  await until(page, menuOpen, 20000);
+  await padPress(page, 1);
+  await until(page, menuShut, 20000);
+  await frames(page, 2);
+}
+
+// Conditions for until() / waitForFunction (they run in the page).
+export const menuOpen = () => window.__vow.mine.menu.open;
+export const menuShut = () => !window.__vow.mine.menu.open;
+export const haulOn = () => window.__vow.mine.haul.active;
+export const haulOff = () => !window.__vow.mine.haul.active;
+export const inTruck = () => window.__vow.mine.machine === 'truck';
+export const inDozer = () => window.__vow.mine.machine === 'dozer';
+/** The tour at step n or further, or ended (arg: n). */
+export const tourAt = (n) => window.__vow.mine.tour.step >= n || !window.__vow.mine.tour.active;
+export const tourOff = () => !window.__vow.mine.tour.active;
+export const bladeDown = () => window.__vow.mine.vehicle.lift < 0.03;
 export const moving = () => Math.abs(window.__vow.mine.state().speed ?? 0) > 0.6;
 export const still = () => Math.abs(window.__vow.mine.state().speed ?? 0) < 0.05;
 export const running = () => window.__vow.mine.state().engine === 'running';

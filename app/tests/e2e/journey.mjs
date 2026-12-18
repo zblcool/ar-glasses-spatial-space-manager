@@ -1,11 +1,34 @@
 // Journeys through the mine with real keys and a fake gamepad, looking for dead ends:
 // places where a trainee is stuck, or a key does nothing without saying why.
-import { frames, holdFrames, holdUntil, moving, openMine, padPress, press, pressUntil, running, state, still, toasts } from './lib.mjs';
+import {
+  bladeDown,
+  frames,
+  haulOff,
+  haulOn,
+  holdFrames,
+  holdUntil,
+  inDozer,
+  inTruck,
+  menuOpen,
+  menuShut,
+  moving,
+  openMine,
+  padPress,
+  padTrain,
+  press,
+  pressUntil,
+  running,
+  state,
+  still,
+  toasts,
+  tourAt,
+  tourOff,
+  train,
+  until,
+} from './lib.mjs';
 
 // Page conditions, as expressions.
-const machineIs = (m) => `window.__vow.mine.machine === '${m}'`;
-const haulOn = 'window.__vow.mine.haul.active';
-const drillIs = (i) => `window.__vow.mine.training.current === ${i}`;
+const machineIs = (m) => (m === 'truck' ? inTruck : inDozer);
 const J = (s) => JSON.stringify(s);
 
 /** Take the controls and drive off (engine started, selector F for the truck), until moving. */
@@ -22,7 +45,7 @@ export const SECTIONS = {
     await pressUntil(page, 'm', machineIs('truck'));
     let s = await state(page);
     r.check(s.m === 'truck', 'M climbs into the truck', J(s));
-    await pressUntil(page, 't', haulOn);
+    await train(page);
     s = await state(page);
     r.check(s.haul === 'toLoader' && Math.abs(s.kx - 14) < 1, 'T parked starts the haul drill at its start', J(s));
     await driveOff(page, true);
@@ -37,7 +60,7 @@ export const SECTIONS = {
     s = await state(page);
     r.check(s.m === 'dozer' && !s.haul, 'stopped, M back to the dozer (the haul stops)', J(s));
     await pressUntil(page, 'm', machineIs('truck'));
-    await pressUntil(page, 't', haulOn);
+    await train(page);
     s = await state(page);
     r.check(s.m === 'truck' && s.haul === 'toLoader', 'M, T again: the haul starts again', J(s));
     await press(page, 'Shift+T', 4);
@@ -53,19 +76,19 @@ export const SECTIONS = {
   },
 
   async mix(page, r) {
-    await pressUntil(page, 't', drillIs(0));
+    await train(page);
     let s = await state(page);
     r.check(s.drill === 0 && s.m === 'dozer', 'dozer T parked starts drill 1', J(s));
     await pressUntil(page, 'm', machineIs('truck'));
     s = await state(page);
     r.check(s.m === 'truck', 'M from a drill to the truck', J(s));
-    await pressUntil(page, 't', haulOn);
+    await train(page);
     s = await state(page);
     r.check(s.haul === 'toLoader' && s.drill === -1, 'T in the truck: haul on, dozer drill off', J(s));
     await pressUntil(page, 'm', machineIs('dozer'));
     s = await state(page);
     r.check(s.m === 'dozer' && !s.haul, 'M back to the dozer (the haul stops)', J(s));
-    await pressUntil(page, 't', drillIs(0));
+    await train(page);
     s = await state(page);
     r.check(s.drill === 0, 'T in the dozer again: drill 1', J(s));
     const start = await state(page);
@@ -82,19 +105,18 @@ export const SECTIONS = {
     await page.evaluate(() => (window.__padOn = true));
     await frames(page, 3);
     await padPress(page, 3); // Y
-    await page.waitForFunction(machineIs('truck'), null, { timeout: 30000 }).catch(() => {});
+    await until(page, inTruck);
     let s = await state(page);
     r.check(s.m === 'truck', 'pad Y parked: into the truck', J(s));
-    await padPress(page, 1); // B
-    await page.waitForFunction(haulOn, null, { timeout: 30000 }).catch(() => {});
+    await padTrain(page); // B, B
     s = await state(page);
-    r.check(s.haul === 'toLoader', 'pad B parked in the truck starts the haul', J(s));
+    r.check(s.haul === 'toLoader', 'pad B, B parked in the truck: the menu, the haul drill', J(s));
     await padPress(page, 9); // Start
     s = await state(page);
     r.check(s.drv, 'pad Start takes the controls', J(s));
-    await padPress(page, 1, 4);
+    await padTrain(page);
     s = await state(page);
-    r.check(s.haul === 'toLoader', 'pad B driving: the haul (again)', J(s));
+    r.check(s.haul === 'toLoader', 'pad B, B driving (standing): the haul (again)', J(s));
     await padPress(page, 9);
     s = await state(page);
     r.check(!s.drv, 'pad Start parks', J(s));
@@ -102,13 +124,12 @@ export const SECTIONS = {
     s = await state(page);
     r.check(Math.abs(s.kx - 14) < 1 && s.haul === 'toLoader', 'pad Back parked: back to the drill start, haul on', J(s));
     await padPress(page, 3); // Y
-    await page.waitForFunction(machineIs('dozer'), null, { timeout: 30000 }).catch(() => {});
+    await until(page, inDozer);
     s = await state(page);
     r.check(s.m === 'dozer', 'pad Y parked: back to the dozer', J(s));
-    await padPress(page, 1);
-    await page.waitForFunction(drillIs(0), null, { timeout: 30000 }).catch(() => {});
+    await padTrain(page);
     s = await state(page);
-    r.check(s.drill === 0, 'pad B parked in the dozer: drill 1', J(s));
+    r.check(s.drill === 0, 'pad B, B parked in the dozer: drill 1', J(s));
   },
 
   async assess(page, r) {
@@ -116,7 +137,7 @@ export const SECTIONS = {
     await press(page, 'g', 4);
     let s = await state(page);
     r.check(s.assess, 'G starts an assessed run in the truck', J(s));
-    await pressUntil(page, 't', haulOn);
+    await train(page);
     s = await state(page);
     r.check(s.assess && s.haul === 'toLoader', 'T during the run starts the haul (the run goes on)', J(s));
     await driveOff(page, true);
@@ -157,7 +178,7 @@ export const SECTIONS = {
     await press(page, 'm', 4);
     let s = await state(page);
     r.check(s.m === 'truck', 'M refused while rolled over', J(s));
-    await pressUntil(page, 't', haulOn);
+    await train(page);
     s = await state(page);
     r.check(s.haul === 'toLoader' && !s.tipped, 'T while rolled over: recovered, the haul starts', J(s));
     await page.evaluate(() => {
@@ -181,21 +202,132 @@ export const SECTIONS = {
     await press(page, 'm', 4);
     let s = await state(page);
     r.check(s.m === 'dozer' && s.site, 'M on a site: refused (the truck is in the pit)', J(s));
-    await press(page, 't', 4);
+    await pressUntil(page, 't', menuOpen);
+    const sel = await page.evaluate(() => window.__vow.mine.menu.current?.id);
+    r.check(sel === 'free', 'T on a site: the menu opens on free driving', sel);
+    await press(page, 'ArrowDown', 3); // drill 1: in the built-in pit only
+    await press(page, 'Enter', 3);
+    const open = await page.evaluate(() => window.__vow.mine.menu.open);
     const t = await toasts(page);
-    r.check(t.some((x) => /⇧P/.test(x)), 'M and T on a site say how to get back (⇧P)', J(t));
+    r.check(open && t.some((x) => /⇧P/.test(x)), 'a drill on a site: not started, says how to get back (⇧P)', J(t));
+    await pressUntil(page, 'Escape', menuShut);
     await pressUntil(page, 'Shift+P', () => !window.__vow.mine.terrain.site);
     s = await state(page);
     r.check(!s.site, '⇧P on a site: back to the built-in pit', J(s));
     await pressUntil(page, 'm', machineIs('truck'));
-    await pressUntil(page, 't', haulOn);
+    await train(page);
     s = await state(page);
     r.check(s.m === 'truck' && s.haul === 'toLoader', 'back in the pit: M, T start the haul', J(s));
   },
 
+  async menu(page, r) {
+    const menu = () => page.evaluate(() => ({ open: window.__vow.mine.menu.open, sel: window.__vow.mine.menu.current?.id, panel: !!window.__vow.mine.trainingView().menu }));
+    await pressUntil(page, 't', menuOpen);
+    let m = await menu();
+    r.check(m.open && m.panel && m.sel === 'drill:0', 'T in the dozer: the menu opens on drill 1', J(m));
+    const before = await state(page);
+    await press(page, 'ArrowDown');
+    await press(page, 's');
+    m = await menu();
+    let s = await state(page);
+    r.check(m.sel === 'drill:2' && !s.drv && s.dx === before.dx, '↓ and S choose (they do not drive)', J(m) + J(s));
+    await press(page, 'w');
+    m = await menu();
+    r.check(m.sel === 'drill:1', 'W chooses up', J(m));
+    await press(page, 'Escape');
+    m = await menu();
+    const cc = await page.evaluate(() => window.__vow.controlCenter.open);
+    s = await state(page);
+    r.check(!m.open && !cc && s.drill === -1, 'Esc closes the menu, nothing else', J(m) + J(s));
+    // Choose the haul drill from the dozer: it climbs across to the truck.
+    await pressUntil(page, 't', menuOpen);
+    await page.evaluate(() => {
+      const m = window.__vow.mine.menu;
+      m.sel = m.items.findIndex((i) => i.id === 'haul') - 1;
+    });
+    await press(page, 'ArrowDown');
+    await pressUntil(page, 'Enter', haulOn);
+    s = await state(page);
+    r.check(s.m === 'truck' && s.haul === 'toLoader' && !s.drv, 'haul drill from the dozer: into the truck, at the drill start (Enter picks, does not drive)', J(s));
+    await pressUntil(page, 't', menuOpen);
+    m = await menu();
+    r.check(m.sel === 'haul', 'T in the truck: the menu opens on the haul drill', J(m));
+    // Free driving ends the drill.
+    await page.evaluate(() => (window.__vow.mine.menu.sel = 1));
+    await press(page, 'ArrowUp');
+    await pressUntil(page, 'Enter', haulOff);
+    s = await state(page);
+    r.check(!s.haul && s.drill === -1, 'free driving: the drill ends', J(s));
+    // The gamepad: B opens, d-pad down chooses, Back closes.
+    await page.evaluate(() => (window.__padOn = true));
+    await padPress(page, 1);
+    await until(page, menuOpen, 20000);
+    const sel0 = (await menu()).sel;
+    await padPress(page, 13);
+    const sel1 = (await menu()).sel;
+    await padPress(page, 8);
+    m = await menu();
+    s = await state(page);
+    r.check(sel0 === 'haul' && sel1 === 'assess' && !m.open && s.kx === 14, 'pad: B opens, d-pad chooses, Back closes (not ⌫)', `${sel0} ${sel1} ${J(m)} ${J(s)}`);
+    // Not while moving.
+    await page.evaluate(() => (window.__padOn = false));
+    await press(page, 'Enter');
+    await page.waitForFunction(running, null, { timeout: 60000 }).catch(() => {});
+    await press(page, 'e');
+    await page.keyboard.down('w');
+    await page.waitForFunction(moving, null, { timeout: 60000, polling: 100 }).catch(() => {});
+    await toasts(page);
+    await press(page, 't');
+    await page.keyboard.up('w');
+    m = await menu();
+    const t = await toasts(page);
+    r.check(!m.open && t.some((x) => /Stop first/.test(x)), 'T while moving: stop first', J(m) + J(t));
+  },
+
+  async tour(page, r) {
+    const tour = () => page.evaluate(() => ({ on: window.__vow.mine.tour.active, step: window.__vow.mine.tour.step, card: window.__vow.mine.trainingView().tour?.text ?? '' }));
+    const at = (n, ms = 120000) => until(page, tourAt, ms, n);
+    let g = await tour();
+    r.check(g.on && g.step === 0 && /Welcome/.test(g.card), 'first time in the mine: the tour starts, its card shows', J(g));
+    await at(1);
+    await press(page, 'Enter');
+    await at(2);
+    g = await tour();
+    r.check(g.step === 2 && /hold W/.test(g.card), 'Enter: the controls taken, on to driving', J(g));
+    await holdUntil(page, 'w', tourAt, 120000, 3);
+    await holdUntil(page, 'ArrowDown', bladeDown, 60000);
+    await holdUntil(page, 'ArrowUp', tourAt, 60000, 4);
+    g = await tour();
+    r.check(g.step === 4 && /Gears/.test(g.card), 'drove 6 m, blade down and up: on to the gears', J(g));
+    await press(page, 'e');
+    await at(5, 20000);
+    await press(page, 'Escape');
+    await at(6, 20000);
+    await page.waitForFunction(still, null, { timeout: 30000 }).catch(() => {});
+    await press(page, 't');
+    await at(7, 20000);
+    await press(page, 'Escape');
+    await at(8, 20000);
+    g = await tour();
+    r.check(g.step === 8 && /M climbs/.test(g.card), 'gear, park, the menu opened and closed: on to the truck', J(g));
+    await pressUntil(page, 'm', tourAt, 30000, 9);
+    g = await tour();
+    r.check(g.step === 9 && /That's the tour/.test(g.card), 'M: into the truck, the last card', J(g));
+    // End it from the menu: remembered.
+    await pressUntil(page, 't', menuOpen);
+    await page.evaluate(() => {
+      const m = window.__vow.mine.menu;
+      m.sel = m.items.findIndex((i) => i.id === 'tour');
+    });
+    await pressUntil(page, 'Enter', tourOff);
+    const stored = await page.evaluate(() => localStorage.getItem('vow.mine.tour'));
+    g = await tour();
+    r.check(!g.on && stored === 'done', 'the menu ends the tour, remembered', J(g) + stored);
+  },
+
   async haulreset(page, r) {
     await pressUntil(page, 'm', machineIs('truck'));
-    await pressUntil(page, 't', haulOn);
+    await train(page);
     // As if load 1 were done.
     await page.evaluate(() => {
       const h = window.__vow.mine.haul;
@@ -227,7 +359,7 @@ export async function journey(browser, url, report, only = []) {
   for (const [name, fn] of Object.entries(SECTIONS)) {
     if (only.length && !only.includes(name)) continue;
     report.section(name);
-    const page = await openMine(browser, url, report);
+    const page = await openMine(browser, url, report, { tour: name === 'tour' });
     try {
       await fn(page, report);
     } catch (e) {

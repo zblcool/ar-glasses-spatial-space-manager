@@ -186,9 +186,9 @@ The Windows package is a self-contained folder: `Viture Open Walker.exe` (Electr
 ```bash
 cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
-npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 11 min, 69 checks)
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 16 min, 85 checks)
 npm run test:e2e -- keys          # one part: keys · journey · haul
-npm run test:e2e -- pad site      # or journey sections: truck · mix · pad · assess · tipped · site · haulreset
+npm run test:e2e -- pad site      # or journey sections: truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
 ```
 
@@ -280,7 +280,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **Tab** · **⇧R** (in the Dozer Cab) | control center · recenter (C, Space and R are the machine's there, parked or driving) |
 | **U** (in the Dozer Cab) | next view: cab → chase → sand table · **Z / ⇧Z** zoom out / in · **I / K** seat or height · **J / L** round |
 | **Y** / **⇧Y** (in the Dozer Cab) | see through the machine (the 360° view's memory of the ground under it) / next camera on the 360° display |
-| **T** / **⇧T** (in the Dozer Cab) | next training drill (stockpile → pad → trench → ground types → off) / start the drill over |
+| **T** / **⇧T** (in the Dozer Cab) | the training menu (drills, the haul drill, an assessed run, the guided tour) / start the drill over |
 | **R** · **Space** · **F** · **C** (in the Dozer Cab, parked or driving) | ripper · horn · work lights · seat belt |
 | **O** · **X** / **⇧X** (in the Dozer Cab) | AR guidance on / off · set / clear a reference grade |
 | **G** / **⇧G** (in the Dozer Cab) | start / end an assessed run (scored, saved) / replay the last run |
@@ -326,6 +326,10 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 
 **B**, or the **Scene** tile, puts you in the operator's seat of a crawler dozer on a working bench of an open-pit mine on a clear morning. Turn your head to look round the cab and out over the pit. The desktop screens are put away while you're in the mine (their captures stop, which saves the work of drawing them); they come back with **B**. The control center still opens as usual. Press **Enter** (or move a gamepad stick) to take the controls and drive it anywhere in the pit. Press **U** to watch from behind the dozer, or to see the mine as a sand table in front of you.
 
+**Training menu (T, gamepad B).** A glass card straight ahead lists everything to train on: **Free driving**, the four dozer drills (each with what it asks), the **haul drill** in the articulated truck, an **assessed run** and the **guided tour**. **↑ ↓** (or **W S**, the d-pad, the left stick) choose. **Enter**, **T**, **E** or **Space** (pad **A** or **B**) start the one chosen. **Esc** or **⌫** (pad **Back**) close the menu. It opens on what comes next: the next dozer drill, or the haul drill in the truck. So **T T** starts it, and **B B** on a gamepad. Choosing a dozer drill from the truck, or the haul drill from the dozer, takes you across to that machine. It opens only at a standstill. While it is open the machine stands still and the keys that choose don't drive. On an imported site the drills are dimmed (they are in the built-in pit); choosing one says so.
+
+**Guided tour.** The first time you're in the mine, a card above the windscreen walks you through it in ten short steps. Look round, take the controls, drive 6 m, lower and raise the blade, change gear, park, open the training menu, choose in it, and climb into the truck. Each step moves on by itself when you've done it, and names the gamepad's buttons if you use one. **End the guided tour** in the training menu stops it, and it isn't shown again (`vow.mine.tour` in local storage); **Guided tour** in the menu runs it again.
+
 - **The cab:** corner posts, glass with a film of dust (and a clean arc where the wiper reaches), mirrors, a suspension seat, joysticks on the armrest consoles, pedals, a dash cluster, and a live monitor on the right post (engine RPM, gear, fuel / coolant / hydraulic oil / DEF, blade pitch and tilt). Also a hard hat, logbook, extinguisher and flask. The engine is off until you first take the controls.
 - **The attitude display** on the left post, like a fighter's: an attitude ball with a pitch ladder and the horizon tilting with the roll; a roll pointer that turns amber and then red as you near the roll limit; the heading on a tape at the bottom. Beside the ball are pitch and roll against their limits, elevation, speed and **BLADE** (how far the cutting edge is above the firm ground, **CONTACT**, or how deep it's cutting). It flashes **TOO STEEP**, **SLOPE**, **EDGE**, **IMPACT**, **BLADE STALL**, **HEAVY BLADE** / **OVERLOAD** (the heap on the blade is slowing or stopping the push; it tells you to shift to 1st, or in 1st to lift) and **NOSE LIFT**.
 - **Outside:** the engine hood with the exhaust stack and precleaner; the semi-U blade with spoil against it (a curved moldboard with its wings angled forward, a bolted three-piece cutting edge with end bits, box beams and ribs on the back, push arms on trunnions, the tilt cylinder and brace); the tracks and the ripper. Beyond, the pit: 15 m benches with safety berms, rock strata, two haul ramps, a waste dump, a processing plant and power line on the far rim, and mountains in the haze.
@@ -353,7 +357,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **F** | | work lights |
 | **C** | | seat belt |
 | **X** / **⇧X** | | set a reference grade at the blade / clear it (see *AR guidance*) |
-| **T** / **⇧T** | **B** | next training drill / start this one over (see *Training yard* below) |
+| **T** / **⇧T** | **B** | the training menu / start this drill over (see *Training menu* below) |
 | **Y** / **⇧Y** | **A** | see through the machine / next camera on the 360° display (these work parked too) |
 | **O** | | AR guidance on / off (works parked too) |
 | **G** / **⇧G** | | start / end an assessed run · replay the last run (work parked too) |
@@ -391,7 +395,7 @@ The gamepad's buttons work parked as well as driving, like the keys: **B** start
 - **Seeing through the machine (Y, gamepad A).** No camera can see the ground under the machine, so the system remembers what the cameras saw: the stitched ground is kept in a map that stays put in the mine (40 × 40 m round the dozer). As you drive over ground the front camera saw a moment ago, that picture is what shows under the tracks. Press **Y** and the machine turns to glass (its edges drawn in amber, fainter close to you so the cab doesn't get in the way) and the remembered ground is drawn under it, with a faint metre grid and a cyan edge to show it's the cameras' picture, not the ground itself. The screens in the cab stay solid. Ground no camera has seen yet (right after a jump, under where the machine started) is shown dark with stripes. On the display, the machine becomes an outline over that ground. It works in every view: from the cab, look down between your feet; from the chase view, see the tracks' footprint. The cameras film only the mine, never the machine itself, so the blade doesn't hide the ground in front of it either.
 - **How it's made** (`scene/mine/surround.ts`): each camera renders the mine (without the machine) from its mount into a small 384 × 288 HDR picture, one camera a frame in turn (15 Hz each at 60 fps). A shader then projects every texel of the ground map into the cameras that saw it, using the ground's real heights, and writes the result into the map, keeping the old picture where no camera sees (under the machine, and beyond 13 m). The map moves with the dozer in whole texels (7.8 cm), so it doesn't blur. The display, the see-through ground and the training's marks are on their own render layer, which the cameras don't see.
 
-**Training yard.** Two yards are laid out on the dozer's bench, one either side of the start (about 60 m off along the bench, between the safety berm and the bench road), for practice. **T** (gamepad **B**) starts the next drill and puts the dozer at its start, blade carried; **⇧T** lays the drill out again from scratch; after the last drill **T** turns the training off (the soil stays as you left it).
+**Training yard.** Two yards are laid out on the dozer's bench, one either side of the start (about 60 m off along the bench, between the safety berm and the bench road), for practice. Start a drill from the training menu (**T**, twice for the next one): the dozer goes to its start, blade carried. **⇧T** lays the drill out again from scratch; **Free driving** in the menu turns the training off (the soil stays as you left it).
 
 1. **Stockpile:** an irregular, lumpy heap, skewed and turned, a load dumped on one end, a hollow on top and a tongue spilling down one side. Shape it into a neat trapezoid: a flat top 9 × 4 m at 1.2 m, straight 1:2 side slopes, and a clean floor round it (±15 cm).
 2. **Pad:** three dumped loads and three hollows on a 14 × 10 m pad. Spread the loads, fill the hollows and leave it level (±8 cm); push the spare soil off the end.
@@ -441,13 +445,13 @@ The mine has a second machine to drive: a generic 40 t articulated dump truck (*
 | **A** / **D** | left stick left / right | steer (the hitch folds) |
 | **↑** / **↓** | right stick | raise / lower the body (hold) |
 | **Space** | **L3** | horn (to the loader: "overloaded, come back") |
-| **T** / **⇧T** | **B** | start the haul drill / start it over (all three loads) |
+| **T** / **⇧T** | **B** | the training menu (it opens on the haul drill: **T** again starts it) / start the haul drill over (all three loads) |
 | **⌫** | **Back** | back to the start, empty, body down. During the haul drill: back to the drill's start to do **this load again** (the loads already dumped keep their scores) |
 | **M** | **Y** | back to the dozer (at a standstill) |
 
 The views (**U**, chase, sand table), the AR guidance, assessed runs, replay and the instructor console work in the truck as in the dozer. The 360° cameras and see-through belong to the dozer. The key guide shows the truck's keys and a payload bar.
 
-**The haul drill (T in the truck).** This drill is laid out on the pit floor of the built-in pit (`scene/mine/haul.ts`). A **wheel loader** (generic 25 t class, about a 6 m³ bucket, `loader.ts`) works a muck pile of shot rock. It runs the V-pattern loading cycle by itself: it digs, backs out turning, drives in to the truck's side raising the arms, tips the bucket over the body, and backs away. It is a high-lift loader (the arm pivot at 2.4 m, 3.5 m arms): it lifts the bucket clear of the rim *before* it closes in, dumps from above the body and keeps the bucket up and curled back until it has backed off, so nothing passes through the body's sides (checked vertex by vertex against the body's walls, floor and chassis in every phase). You haul three loads:
+**The haul drill (T, T in the truck).** This drill is laid out on the pit floor of the built-in pit (`scene/mine/haul.ts`). A **wheel loader** (generic 25 t class, about a 6 m³ bucket, `loader.ts`) works a muck pile of shot rock. It runs the V-pattern loading cycle by itself: it digs, backs out turning, drives in to the truck's side raising the arms, tips the bucket over the body, and backs away. It is a high-lift loader (the arm pivot at 2.4 m, 3.5 m arms): it lifts the bucket clear of the rim *before* it closes in, dumps from above the body and keeps the bucket up and curled back until it has backed off, so nothing passes through the body's sides (checked vertex by vertex against the body's walls, floor and chassis in every phase). You haul three loads:
 
 1. **To the loader.** Follow the cyan chevrons on the ground (their tips point the way to go). The limit is 30 km/h, and 10 km/h within 25 m of the loading and dump zones.
 2. **Spot.** Stop with the front wheels on the green bar beside the loader. You have 2.5 m along and 1.5 m across, the truck must be straight, and the selector in **N** (**N**, or **Q** from F). The loader only comes in to a truck that is spotted, still and in neutral. (If you press the accelerator with the selector in N and nothing happens, the card says so: **E** for forward, **Q** for reverse.)

@@ -130,7 +130,7 @@ const COLUMNS: Section[][] = [
       title: 'TRAINING',
       color: '#c9a0ff',
       rows: [
-        { keys: ['T'], codes: ['KeyT'], label: 'Next drill', pad: 'B', value: (s) => s.drill || 'Free' },
+        { keys: ['T'], codes: ['KeyT'], label: 'Training menu', pad: 'B', value: (s) => s.drill || 'Free' },
         { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '' },
         { keys: ['G'], codes: ['KeyG'], label: 'Assessed run', pad: '', value: (s) => (s.assessing ? 'On' : '') },
         { keys: ['⇧G'], codes: [''], label: 'Replay last run', pad: '', value: (s) => (s.replaying ? 'Playing' : '') },
@@ -138,7 +138,7 @@ const COLUMNS: Section[][] = [
         { keys: ['⇧P'], codes: [''], label: 'Import a site survey', pad: '' },
       ],
       truck: [
-        { keys: ['T'], codes: ['KeyT'], label: 'Haul drill', pad: 'B', value: (s) => s.drill || 'Free' },
+        { keys: ['T'], codes: ['KeyT'], label: 'Training menu', pad: 'B', value: (s) => s.drill || 'Free' },
         { keys: ['⇧T'], codes: [''], label: 'Restart drill', pad: '' },
         { keys: ['G'], codes: ['KeyG'], label: 'Assessed run', pad: '', value: (s) => (s.assessing ? 'On' : '') },
         { keys: ['⇧G'], codes: [''], label: 'Replay last run', pad: '', value: (s) => (s.replaying ? 'Playing' : '') },

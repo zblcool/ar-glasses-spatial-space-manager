@@ -25,7 +25,12 @@ export type DriveEvent =
   | 'site'
   | 'machine'
   | 'neutral'
-  | 'parked';
+  | 'parked'
+  // The training menu (T), while it is open.
+  | 'menuUp'
+  | 'menuDown'
+  | 'menuPick'
+  | 'menuClose';
 
 /** Camera commands, each -1..1: zoom out (+) / in (-), up (+) / down (-), round right (+) / left (-). */
 export interface LookControls {
@@ -100,6 +105,15 @@ export class DriveInput {
   private padButtons: boolean[] = [];
   /** Commands injected by a test (dev), in place of keys and pads. */
   override: Partial<Controls> | null = null;
+  /**
+   * The training menu is open (set by the mine): ↑↓ / W S and the d-pad or left stick choose,
+   * Enter / E / T / Space and pad A / B pick, Esc / ⌫ and pad Back close; the machine stands still.
+   */
+  menuOpen = false;
+  /** A gamepad answered the last poll. */
+  padConnected = false;
+  /** The left stick was pushed up / down past the menu's notch at the last poll. */
+  private stickNav = 0;
 
   constructor() {
     window.addEventListener('keydown', this.onDown, true);
@@ -155,6 +169,24 @@ export class DriveInput {
     const c = e.code;
     // ⇧R recenters the view (the workspace's R); plain R is the ripper.
     if (c === 'KeyR' && e.shiftKey) return;
+    if (this.menuOpen) {
+      const ev: DriveEvent | null =
+        c === 'ArrowUp' || c === 'KeyW'
+          ? 'menuUp'
+          : c === 'ArrowDown' || c === 'KeyS'
+            ? 'menuDown'
+            : c === 'Enter' || c === 'NumpadEnter' || c === 'KeyE' || c === 'Space' || (c === 'KeyT' && !e.shiftKey)
+              ? 'menuPick'
+              : c === 'Escape' || c === 'Backspace'
+                ? 'menuClose'
+                : null;
+      if (ev) {
+        if (!e.repeat || ev === 'menuUp' || ev === 'menuDown') this.events.push(ev);
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+    }
     if (LOOK_KEYS.has(c)) {
       if (c === 'KeyU') {
         if (!e.repeat) this.events.push('view');
@@ -262,27 +294,41 @@ export class DriveInput {
     let up = (lk.has('KeyI') ? 1 : 0) - (lk.has('KeyK') ? 1 : 0);
     let side = (lk.has('KeyL') ? 1 : 0) - (lk.has('KeyJ') ? 1 : 0);
     const pad = this.enabled ? this.gamepad() : null;
+    this.padConnected = !!pad;
+    const menu = this.menuOpen;
     if (pad) {
       const [lx, ly, rx, ry] = [dz(pad.axes[0] ?? 0), dz(pad.axes[1] ?? 0), dz(pad.axes[2] ?? 0), dz(pad.axes[3] ?? 0)];
       const moved = lx !== 0 || ly !== 0 || rx !== 0 || ry !== 0;
-      if (moved && this.source !== 'pad') this.start('pad');
+      if (moved && this.source !== 'pad' && !menu) this.start('pad');
       const pressed = (i: number) => !!pad.buttons[i]?.pressed && !this.padButtons[i];
-      // The buttons do the same parked or driving, as the keys do (only the sticks need the controls).
+      if (menu) {
+        // The menu: d-pad or left stick up / down choose, A or B picks, Back closes.
+        const nav = ly < -0.6 ? -1 : ly > 0.6 ? 1 : Math.abs(ly) < 0.3 ? 0 : this.stickNav;
+        if (pressed(12) || (nav === -1 && this.stickNav !== -1)) this.events.push('menuUp');
+        if (pressed(13) || (nav === 1 && this.stickNav !== 1)) this.events.push('menuDown');
+        this.stickNav = nav;
+        if (pressed(0) || pressed(1)) this.events.push('menuPick');
+        if (pressed(8)) this.events.push('menuClose');
+      } else {
+        this.stickNav = 0;
+        if (pressed(8)) this.events.push('reset');
+        // B: the training menu (T).
+        if (pressed(1)) this.events.push('drill');
+        // A: see through the machine (the 360 view).
+        if (pressed(0)) this.events.push('seeThrough');
+      }
+      // The other buttons do the same parked or driving, as the keys do (only the sticks need the controls).
       if (pressed(4)) this.events.push('gearDown');
       if (pressed(5)) this.events.push('gearUp');
-      if (pressed(8)) this.events.push('reset');
-      if (pressed(1)) this.events.push('drill');
       // Y: climb across to the other machine (M), so a pad alone can reach the truck and its drill.
       if (pressed(3)) this.events.push('machine');
       // Sticks pressed in: L3 the horn, R3 the ripper.
       if (pressed(10)) this.events.push('horn');
       if (pressed(11)) this.events.push('ripper');
-      // A: see through the machine (the 360 view).
-      if (pressed(0)) this.events.push('seeThrough');
       // Camera: X next view, d-pad up / down / round, triggers zoom out (left) / in (right).
       if (pressed(2)) this.events.push('view');
       const b = (i: number) => (pad.buttons[i]?.pressed ? 1 : 0);
-      up += b(12) - b(13);
+      if (!menu) up += b(12) - b(13);
       side += b(15) - b(14);
       zoom += (pad.buttons[6]?.value ?? 0) - (pad.buttons[7]?.value ?? 0);
       if (pressed(9)) {
@@ -310,7 +356,7 @@ export class DriveInput {
     this.look.zoom = Math.max(-1, Math.min(1, zoom));
     this.look.up = Math.max(-1, Math.min(1, up));
     this.look.side = Math.max(-1, Math.min(1, side));
-    if (!this.driving && !this.override) throttle = steer = lift = tilt = 0;
+    if ((!this.driving && !this.override) || menu) throttle = steer = lift = tilt = 0;
     // Keys are on/off: ease them in so the machine doesn't lurch. Sticks pass straight through.
     const ease = (cur: number, to: number, rate: number) => (fromKeys ? cur + Math.max(-rate * dt, Math.min(rate * dt, to - cur)) : to);
     c.throttle = ease(c.throttle, throttle, 2.2);
