@@ -11,12 +11,14 @@
     "build": "node scripts/build.mjs",
     "start": "electron .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:e2e": "node tests/e2e/run.mjs",
     "postinstall": "install-electron && node scripts/mediapipe-assets.mjs",
     "package": "node scripts/package.mjs"
   },
   "devDependencies": {
     "@types/three": "0.186.0",
     "electron": "44.7.0",
+    "playwright": "1.63.0",
     "typescript": "7.0.2",
     "vite": "8.3.4"
   },

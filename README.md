@@ -42,6 +42,7 @@ Click any screen to put the real mouse on that display and use its apps directly
 │   ├── assets/             drop panorama.jpg here; models/ = 3D model library; public/mediapipe/ = hand-tracking runtime (generated);
 │   │                       public/sites/ = sample site surveys (make-sample-sites.mjs)
 │   ├── scripts/            dev / build / package scripts (no extra deps)
+│   ├── tests/e2e/          end-to-end tests in headless Chromium (npm run test:e2e)
 │   └── release/            packaged .app / Windows folder + .zip (generated, git-ignored)
 └── include/, aarch64/      Viture SDK 2.4.1 (see "SDK location")
 ```
@@ -179,6 +180,25 @@ npm run package      # app\release\Viture Open Walker-win32-x64\ (+ .zip)
 The Windows package is a self-contained folder: `Viture Open Walker.exe` (Electron, renamed), `resources\app\` (the built code and assets) and `resources\helper\` (the helper and the SDK DLLs; check the SDK's licence before sharing it). It isn't signed, so SmartScreen asks once (More info → Run anyway). It still has Electron's icon.
 
 **Status.** The Windows pose helper and the package are built and checked here by cross-compiling (MinGW, against a stand-in SDK) and by running the packaged app code; they have **not yet been run on a real Windows PC with the glasses**. The VITURE SDK for Windows has to come from VITURE.
+
+### End-to-end tests
+
+```bash
+cd app
+npx playwright install chromium   # once (Playwright itself is a dev dependency)
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 11 min, 69 checks)
+npm run test:e2e -- keys          # one part: keys · journey · haul
+npm run test:e2e -- pad site      # or journey sections: truck · mix · pad · assess · tipped · site · haulreset
+VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
+```
+
+The tests drive the renderer in headless Chromium against the Vite dev server (the dev-only `window.__vow` hooks), not Electron or the glasses. WebGL runs in software (SwiftShader) so they behave the same on any machine; `VOW_TEST_GPU=1` uses the GPU. They wait on rendered frames and on the mine's state, not on clock time, because software WebGL runs the sim several times slower than real time. `--url=http://localhost:5173/` uses a dev server that is already running.
+
+- **keys:** every machine key parked and driving, in the dozer and the truck. VOW keeps Tab and Esc (parked), and no key means two things.
+- **journey:** the ways a trainee could get stuck. Switching machines while moving, from a drill, rolled over or on an imported site. Starting the drills from the keyboard and the gamepad (every pad button parked and driving). An assessed run and its replay (keys that would move a machine are held back). ⌫ in a drill and mid-haul. ⇧P back from a site.
+- **haul:** the haul drill end to end with an autopilot (through `mine.drive` and `mine.simulate`, so it is the same every time). It drives three loads: spot, load, check the payload, horn and skim on the overload, haul, tip in the bay. Each load must be in the band and score over 80 %.
+
+The exit code is the number of failures (0 = all passed).
 
 ### All displays, main display, and mouse control
 
