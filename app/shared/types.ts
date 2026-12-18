@@ -243,6 +243,8 @@ export interface VowApi {
   showRuns(): void;
   /** Training management: save a trainee's training record (printable HTML + CSV) under <userData>/training/; the HTML's path, or null. */
   saveTraining(base: string, html: string, csv: string): Promise<string | null>;
+  /** Scenario editor: save a scenario (JSON) under <userData>/scenarios/; its path, or null. */
+  saveScenario(file: string, json: string): Promise<string | null>;
   /** Pick a site survey (GeoTIFF DEM, point cloud, LandXML); null if cancelled. */
   openSite(): Promise<SiteFile | null>;
   /** One of the sample surveys shipped with the app, by file name; null if there is no such sample. */

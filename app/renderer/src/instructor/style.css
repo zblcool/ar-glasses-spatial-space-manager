@@ -646,3 +646,85 @@ input.narrow {
 .tsetgrid label.wide {
   grid-column: 1 / -1;
 }
+
+/* Scenario editor. */
+#scard textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  font: inherit;
+  font-size: 12px;
+  margin: 4px 0;
+}
+#scard #slib,
+#scard #sname {
+  flex: 1;
+  min-width: 0;
+}
+.sconds label {
+  font-size: 12px;
+  color: var(--dim);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sevents {
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  max-height: 180px;
+  overflow: auto;
+}
+.sevents li {
+  display: grid;
+  grid-template-columns: 44px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--line);
+}
+.sevents li.empty {
+  display: block;
+  color: var(--dim);
+  border: 0;
+}
+.sevents b {
+  font-variant-numeric: tabular-nums;
+  color: var(--blue);
+}
+.sadd #sat {
+  width: 64px;
+}
+.sadd #sact {
+  flex: 1;
+  min-width: 0;
+}
+.sadd #stext {
+  flex-basis: 100%;
+}
+.smsg {
+  font-size: 12px;
+  color: var(--dim);
+  min-height: 1em;
+}
+.snow {
+  border: 1px solid var(--blue);
+  border-radius: 8px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.snow .shead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.snow .shead span {
+  color: var(--dim);
+}
+.snow ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: var(--dim);
+}

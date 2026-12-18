@@ -12,6 +12,8 @@ import type { Mark, Note, RunEvent, RunRecord } from '../scene/mine/assessment';
 import type { ConsoleMessage, InstructorCommand, MineSnapshot } from '../scene/mine/MineScene';
 import { COURSE_IDS, STAGES, STAGE_LABEL, duration, exportRecord, progress, trend, type BookData, type Course, type CourseDef, type Settings, type Trainee } from '../scene/mine/trainees';
 import { SAMPLE_SITES } from '../scene/mine/site/samples';
+import { FAULTS, SAMPLES, WEATHERS, blank, clock as mmss, describe, fileName, parse as parseScenario, type Scenario, type ScenarioAction } from '../scene/mine/scenario';
+import { VEHICLE_SCRIPTS } from '../scene/mine/lightvehicle';
 import { inElectron, vow } from '../vow';
 import './style.css';
 
@@ -128,13 +130,25 @@ document.querySelector('#app')!.innerHTML = `
         <button data-worker="right">Right side</button>
         <button data-worker="front">In front</button>
         <button data-worker="path">Across the path</button>
-        <button id="clear" class="quiet">Clear people</button>
       </div>
-      <div class="label">Faults and conditions</div>
+      <div class="label">A light vehicle drives in</div>
       <div class="row wrap">
-        <button id="hyd" class="toggle">Hydraulic failure</button>
+        <button data-vehicle="cross">Across the path</button>
+        <button data-vehicle="oncoming">Head-on</button>
+        <button data-vehicle="behind">Into the blind spot behind</button>
+        <button id="clear" class="quiet">Clear people and vehicles</button>
+      </div>
+      <div class="label">Faults</div>
+      <div class="row wrap">
+        <button id="hyd" class="toggle">Hydraulic leak</button>
         <button id="heat" class="toggle">Engine overheat</button>
+        <button id="brk" class="toggle">Brake fade</button>
+      </div>
+      <div class="label">Conditions</div>
+      <div class="row wrap">
         <button id="fog" class="toggle">Fog</button>
+        <button id="rain" class="toggle">Rain (slippery)</button>
+        <button id="dust" class="toggle">Dust</button>
         <button id="night" class="toggle">Night</button>
         <button id="detect" class="toggle">Proximity detection</button>
       </div>
@@ -143,6 +157,39 @@ document.querySelector('#app')!.innerHTML = `
         <input id="msg" placeholder="e.g. Stop. Walk around the machine." maxlength="90" />
         <button id="sendmsg">Send</button>
       </div>
+    </div>
+    <div class="card" id="scard">
+      <h2>Scenario <span id="ssub" class="sub">set up a session, save it, run it again</span></h2>
+      <div id="snow" class="snow" hidden></div>
+      <div class="row">
+        <select id="slib" title="Ready-made and saved scenarios"></select>
+        <button id="sopen" class="quiet" title="Load a scenario file (.json)">Open file…</button>
+        <input id="sfile" type="file" accept=".json,application/json" hidden />
+      </div>
+      <div class="row"><input id="sname" placeholder="Scenario name" maxlength="80" /></div>
+      <textarea id="snotes" rows="2" maxlength="2000" placeholder="For the instructor: what it trains, what to watch"></textarea>
+      <div class="row wrap sconds">
+        <label>Machine <select id="smach"><option value="">as it is</option><option value="dozer">Dozer</option><option value="truck">Truck</option></select></label>
+        <label>Weather <select id="sweather"></select></label>
+        <label><input id="snight" type="checkbox" /> Night</label>
+        <label><input id="sdetect" type="checkbox" checked /> Proximity detection</label>
+      </div>
+      <div class="label">Events <small>· seconds after the scenario starts</small></div>
+      <ol id="sevents" class="sevents"></ol>
+      <div class="row wrap sadd">
+        <input id="sat" type="number" min="0" max="3600" step="5" value="30" title="Seconds after the start" />
+        <select id="sact"></select>
+        <input id="stext" placeholder="Message to the cab" maxlength="200" hidden />
+        <button id="sadd">Add</button>
+      </div>
+      <div class="row wrap">
+        <button id="srun">Run</button>
+        <button id="sstop" class="quiet">Stop</button>
+        <button id="ssave">Save</button>
+        <button id="snew" class="quiet">New</button>
+        <button id="sdel" class="quiet" hidden>Delete from the list</button>
+      </div>
+      <div id="smsg" class="smsg"></div>
     </div>
     <div class="card">
       <h2>Rules <span class="sub">what an assessed run marks · click to switch off</span></h2>
@@ -404,6 +451,22 @@ function draw(): void {
     ctx.font = '11px system-ui, sans-serif';
     ctx.fillText(w.state === 'down' ? `${w.name} · STRUCK` : w.name, X(w.x) + 8, Y(w.z) - 6);
   }
+  // Light vehicles: a white box the pickup's size (at least a few pixels), its beacon amber.
+  for (const lv of snap.vehicles) {
+    ctx.save();
+    ctx.translate(X(lv.x), Y(lv.z));
+    ctx.rotate(-lv.yaw);
+    const k = Math.max(s, 1.6);
+    ctx.fillStyle = '#eef0f0';
+    ctx.strokeStyle = '#ffae22';
+    ctx.lineWidth = 2;
+    ctx.fillRect(-1 * k, -2.7 * k, 2 * k, 5.4 * k);
+    ctx.strokeRect(-1 * k, -2.7 * k, 2 * k, 5.4 * k);
+    ctx.restore();
+    ctx.fillStyle = '#fff';
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.fillText(lv.state === 'yield' ? `${lv.name} · giving way` : lv.name, X(lv.x) + 10, Y(lv.z) - 8);
+  }
   // Signal.
   const age = (performance.now() - lastAt) / 1000;
   const link = $('#link');
@@ -470,8 +533,12 @@ function panels(): void {
   // Toggles.
   $('#hyd').classList.toggle('on', s.faults.hydraulic);
   $('#heat').classList.toggle('on', s.faults.overheat);
+  $('#brk').classList.toggle('on', s.faults.brakes);
   $('#fog').classList.toggle('on', s.weather.fog);
+  $('#rain').classList.toggle('on', s.weather.rain);
+  $('#dust').classList.toggle('on', s.weather.dust);
   $('#night').classList.toggle('on', s.weather.night);
+  scenarioLive(s);
   $('#detect').classList.toggle('on', s.detection);
   // Machine.
   const truck = s.machine === 'truck';
@@ -811,10 +878,14 @@ $('#open').onclick = async () => {
 };
 document.querySelector<HTMLButtonElement>('#runs')?.addEventListener('click', () => vow.showRuns());
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-worker]')) b.onclick = () => send({ type: 'worker', script: b.dataset.worker as 'rear' });
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-vehicle]')) b.onclick = () => send({ type: 'vehicle', script: b.dataset.vehicle as 'cross' });
 $('#clear').onclick = () => send({ type: 'clearWorkers' });
 $('#hyd').onclick = () => send({ type: 'fault', what: 'hydraulic', on: !snap?.faults.hydraulic });
 $('#heat').onclick = () => send({ type: 'fault', what: 'overheat', on: !snap?.faults.overheat });
+$('#brk').onclick = () => send({ type: 'fault', what: 'brakes', on: !snap?.faults.brakes });
 $('#fog').onclick = () => send({ type: 'weather', fog: !snap?.weather.fog });
+$('#rain').onclick = () => send({ type: 'weather', rain: !snap?.weather.rain });
+$('#dust').onclick = () => send({ type: 'weather', dust: !snap?.weather.dust });
 $('#night').onclick = () => send({ type: 'weather', night: !snap?.weather.night });
 $('#detect').onclick = () => send({ type: 'detection', on: !snap?.detection });
 const sendMsg = () => {
@@ -840,3 +911,195 @@ $('#sitefile').onclick = async () => {
   if (f) send({ type: 'site', name: f.name, data: f.data });
 };
 $('#pit').onclick = () => send({ type: 'pit' });
+
+// ---- scenarios ---------------------------------------------------------------
+// The editor holds a draft; the list holds the samples and the ones saved here (this console's
+// local storage), and Save also writes the file (<userData>/scenarios/ in the app, a download in
+// a browser). Run sends the draft to the cab, which checks it and plays it on its own clock.
+
+const LIB_KEY = 'vow.scenarios';
+let draft: Scenario = blank();
+let libSel = '';
+
+function library(): Scenario[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LIB_KEY) ?? '[]');
+    return Array.isArray(raw) ? raw.map((x) => parseScenario(x).scenario).filter((x): x is Scenario => !!x) : [];
+  } catch {
+    return [];
+  }
+}
+
+function storeLibrary(list: Scenario[]): void {
+  localStorage.setItem(LIB_KEY, JSON.stringify(list));
+}
+
+const ACTIONS: Array<[string, string]> = [
+  ['person:rear', 'Person: into the rear blind spot'],
+  ['person:left', 'Person: beside the left side'],
+  ['person:right', 'Person: beside the right side'],
+  ['person:front', 'Person: across the path ahead'],
+  ['person:path', 'Person: walking at the machine'],
+  ...Object.entries(VEHICLE_SCRIPTS).map(([k, v]): [string, string] => [`vehicle:${k}`, `Light vehicle: ${v.toLowerCase()}`]),
+  ['clear', 'Clear the people and vehicles'],
+  ...Object.entries(FAULTS).flatMap(([k, v]): Array<[string, string]> => [[`fault:${k}:1`, `${v} on`], [`fault:${k}:0`, `${v} fixed`]]),
+  ...WEATHERS.map((w): [string, string] => [`weather:${w}`, w === 'clear' ? 'Weather clears' : `Weather: ${w}`]),
+  ['night:1', 'Night falls'],
+  ['night:0', 'Daylight'],
+  ['message', 'Message to the cab…'],
+];
+
+function action(v: string, text: string): ScenarioAction | null {
+  const [k, a, b] = v.split(':');
+  switch (k) {
+    case 'person':
+      return { do: 'person', script: a as 'rear' };
+    case 'vehicle':
+      return { do: 'vehicle', script: a as 'cross' };
+    case 'clear':
+      return { do: 'clear' };
+    case 'fault':
+      return { do: 'fault', what: a as 'hydraulic', on: b === '1' };
+    case 'weather':
+      return { do: 'weather', weather: a as 'clear' };
+    case 'night':
+      return { do: 'night', on: a === '1' };
+    case 'message':
+      return text.trim() ? { do: 'message', text: text.trim() } : null;
+  }
+  return null;
+}
+
+/** The editor from the draft. */
+function renderDraft(): void {
+  ($('#sname') as HTMLInputElement).value = draft.name;
+  ($('#snotes') as HTMLTextAreaElement).value = draft.notes;
+  ($('#smach') as HTMLSelectElement).value = draft.machine ?? '';
+  ($('#sweather') as HTMLSelectElement).value = draft.weather;
+  ($('#snight') as HTMLInputElement).checked = draft.night;
+  ($('#sdetect') as HTMLInputElement).checked = draft.detection;
+  $('#sevents').innerHTML = draft.events.length
+    ? draft.events.map((e, i) => `<li><b>${mmss(e.at)}</b><span>${esc(describe(e.act))}</span><button class="small quiet" data-sx="${i}" title="Take it out">×</button></li>`).join('')
+    : '<li class="empty">No events: the conditions only. Add some below.</li>';
+}
+
+function renderLibrary(): void {
+  const saved = library();
+  const opt = (k: string, sc: Scenario) => `<option value="${esc(k)}">${esc(sc.name)} · ${sc.events.length} events</option>`;
+  $('#slib').innerHTML =
+    '<option value="">— Start from… —</option>' +
+    `<optgroup label="Ready-made">${SAMPLES.map((sc, i) => opt(`sample:${i}`, sc)).join('')}</optgroup>` +
+    (saved.length ? `<optgroup label="Saved here">${saved.map((sc, i) => opt(`saved:${i}`, sc)).join('')}</optgroup>` : '');
+  ($('#slib') as HTMLSelectElement).value = libSel;
+  $('#sdel').hidden = !libSel.startsWith('saved:');
+}
+
+const smsg = (t: string) => ($('#smsg').textContent = t);
+
+/** The scenario running in the cab (from the snapshot). */
+function scenarioLive(s: MineSnapshot): void {
+  const box = $('#snow');
+  const sc = s.scenario;
+  box.hidden = !sc;
+  $('#ssub').textContent = sc ? `running: ${sc.name}` : 'set up a session, save it, run it again';
+  if (!sc) return;
+  const next = sc.next !== null && sc.nextAt !== null ? `next at ${mmss(sc.nextAt)}: ${sc.next}` : 'all events done';
+  const html = `<div class="shead"><b>▶ ${esc(sc.name)}</b><span>${mmss(sc.t)} · ${sc.fired} / ${sc.of} events · ${esc(next)}</span></div>${sc.log.length ? `<ul>${sc.log
+    .slice()
+    .reverse()
+    .map((l) => `<li>${esc(l)}</li>`)
+    .join('')}</ul>` : ''}`;
+  if (box.dataset.html !== html) {
+    box.innerHTML = html;
+    box.dataset.html = html;
+  }
+}
+
+($('#sweather') as HTMLSelectElement).innerHTML = WEATHERS.map((w) => `<option value="${w}">${w[0].toUpperCase()}${w.slice(1)}</option>`).join('');
+($('#sact') as HTMLSelectElement).innerHTML = ACTIONS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('');
+$('#sact').addEventListener('change', () => ($('#stext').hidden = ($('#sact') as HTMLSelectElement).value !== 'message'));
+$('#sname').addEventListener('input', () => (draft.name = ($('#sname') as HTMLInputElement).value));
+$('#snotes').addEventListener('input', () => (draft.notes = ($('#snotes') as HTMLTextAreaElement).value));
+$('#smach').addEventListener('change', () => (draft.machine = (($('#smach') as HTMLSelectElement).value || null) as Scenario['machine']));
+$('#sweather').addEventListener('change', () => (draft.weather = ($('#sweather') as HTMLSelectElement).value as Scenario['weather']));
+$('#snight').addEventListener('change', () => (draft.night = ($('#snight') as HTMLInputElement).checked));
+$('#sdetect').addEventListener('change', () => (draft.detection = ($('#sdetect') as HTMLInputElement).checked));
+$('#sadd').onclick = () => {
+  const at = Number(($('#sat') as HTMLInputElement).value);
+  const a = action(($('#sact') as HTMLSelectElement).value, ($('#stext') as HTMLInputElement).value);
+  if (!Number.isFinite(at) || at < 0 || at > 3600) return smsg('The time is seconds after the start: 0 to 3600');
+  if (!a) return smsg('Write the message first');
+  draft.events.push({ at: Math.round(at * 10) / 10, act: a });
+  draft.events.sort((x, y) => x.at - y.at);
+  ($('#sat') as HTMLInputElement).value = String(Math.round(at + 30));
+  ($('#stext') as HTMLInputElement).value = '';
+  smsg('');
+  renderDraft();
+};
+$('#sevents').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-sx]');
+  if (!b) return;
+  draft.events.splice(Number(b.dataset.sx), 1);
+  renderDraft();
+});
+$('#slib').addEventListener('change', () => {
+  libSel = ($('#slib') as HTMLSelectElement).value;
+  const [k, i] = libSel.split(':');
+  const src = k === 'sample' ? SAMPLES[Number(i)] : k === 'saved' ? library()[Number(i)] : null;
+  if (src) {
+    draft = structuredClone(src);
+    renderDraft();
+    smsg(draft.notes ? '' : `Loaded: ${draft.name}`);
+  }
+  $('#sdel').hidden = !libSel.startsWith('saved:');
+});
+$('#sopen').onclick = () => ($('#sfile') as HTMLInputElement).click();
+$('#sfile').addEventListener('change', async () => {
+  const input = $('#sfile') as HTMLInputElement;
+  const f = input.files?.[0];
+  input.value = '';
+  if (!f) return;
+  const { scenario, problems } = parseScenario(await f.text());
+  if (!scenario) return smsg(`Not a scenario: ${problems[0]}`);
+  draft = scenario;
+  libSel = '';
+  renderLibrary();
+  renderDraft();
+  smsg(`Opened ${f.name}${problems.length ? ` · left out: ${problems.join('; ')}` : ''} · Save keeps it in the list`);
+});
+$('#srun').onclick = () => {
+  if (!draft.name.trim()) draft.name = 'Untitled scenario';
+  send({ type: 'scenario', scenario: draft });
+  smsg(`Sent to the cab: ${draft.name}`);
+};
+$('#sstop').onclick = () => send({ type: 'scenario', stop: true });
+$('#ssave').onclick = async () => {
+  const { scenario } = parseScenario(JSON.parse(JSON.stringify(draft)));
+  if (!scenario) return;
+  const list = library().filter((x) => x.name !== scenario.name);
+  list.push(scenario);
+  list.sort((a, b) => a.name.localeCompare(b.name));
+  storeLibrary(list);
+  libSel = `saved:${list.findIndex((x) => x.name === scenario.name)}`;
+  renderLibrary();
+  const where = await vow.saveScenario(fileName(scenario), JSON.stringify(scenario, null, 2)).catch(() => null);
+  smsg(`Saved in the list${where ? ` and to ${where}` : ''}`);
+};
+$('#snew').onclick = () => {
+  draft = blank();
+  libSel = '';
+  renderLibrary();
+  renderDraft();
+  smsg('');
+};
+$('#sdel').onclick = () => {
+  if (!libSel.startsWith('saved:')) return;
+  const list = library();
+  const [gone] = list.splice(Number(libSel.slice(6)), 1);
+  storeLibrary(list);
+  libSel = '';
+  renderLibrary();
+  smsg(gone ? `Taken out of the list: ${gone.name} (its file stays)` : '');
+};
+renderLibrary();
+renderDraft();

@@ -94,6 +94,10 @@ const browserFallback: VowApi = {
     download(`${base}.csv`, csv, 'text/csv');
     return `${base}.html (downloaded)`;
   },
+  saveScenario: async (file, json) => {
+    download(file, json, 'application/json');
+    return `${file} (downloaded)`;
+  },
   openSite: async () => {
     const f = await pickFile('.tif,.tiff,.xyz,.csv,.txt,.pts,.ply,.xml,.landxml');
     return f ? { name: f.name, data: await f.arrayBuffer() } : null;

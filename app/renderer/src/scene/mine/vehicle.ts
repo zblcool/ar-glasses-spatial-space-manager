@@ -186,6 +186,10 @@ export class Vehicle {
   /** Faults an instructor can set: the blade's hydraulics gone (it sinks and will not rise), the engine running hot (power cut). */
   hydraulicFault = false;
   overheat = false;
+  /** The brakes fading (a fault): the machine takes much longer to stop. */
+  brakeFade = false;
+  /** How wet the ground is (0..1, rain): less grip to push with, slower up a grade, longer to stop. */
+  wet = 0;
   /** How far the edge may go below the firm ground this step: a blade bites in only when driven forward. */
   private bite = 0.02;
   /** Last commands, for the joysticks. */
@@ -239,7 +243,7 @@ export class Vehicle {
   }
 
   private get pushK(): number {
-    return pushFactor(this.under, this.loadDensity) * (this.overheat ? 0.6 : 1);
+    return pushFactor(this.under, this.loadDensity) * (this.overheat ? 0.6 : 1) * (1 - 0.3 * this.wet);
   }
 
   /** 0..1: how far the heap on the blade has slowed the push (1 = stalled, belts slipping). */
@@ -309,14 +313,15 @@ export class Vehicle {
     if (c.throttle > 0) vmax *= 1 - 0.45 * loadK;
     vmax *= 1 - this.under.drag;
     if (this.overheat) vmax *= 0.6;
+    vmax *= 1 - 0.12 * this.wet;
     // The shank in the ground: forward it tears through (slowly in rock); backwards it would snap, so it holds.
     const inGround = this.ripper > 0.25;
     if (inGround) vmax *= c.throttle >= 0 ? 1 - 0.65 * this.ripLoad - 0.15 * this.ripper : 0.08;
     const climb = Math.max(0, Math.sin(this.pitch) * (c.throttle >= 0 ? 1 : -1));
-    vmax *= 1 - Math.min(0.55, climb * 1.6);
+    vmax *= 1 - Math.min(0.55, climb * 1.6 * (1 + 0.6 * this.wet));
     const vt = c.throttle * vmax;
     const speeding = Math.abs(vt) > Math.abs(this.v) && vt * this.v >= 0;
-    const acc = speeding ? ACCEL : DECEL;
+    const acc = speeding ? ACCEL : DECEL * (this.brakeFade ? 0.4 : 1) * (1 - 0.25 * this.wet);
     this.v += Math.max(-acc * dt, Math.min(acc * dt, vt - this.v));
     const sgn = this.v < -0.1 ? -1 : 1;
     const wt = -c.steer * TURN * sgn * (1 - 0.3 * loadK);

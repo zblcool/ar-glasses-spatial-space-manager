@@ -18,6 +18,7 @@ function runName(operator: string, started: string): string {
  * - `run:save` writes an assessed run (JSON for replay, CSV for a spreadsheet) to <userData>/runs/;
  * - `run:open` reads one back (open dialog) for replay; `run:folder` shows the folder;
  * - `training:save` writes a trainee's training record (HTML to print and sign, CSV) to <userData>/training/;
+ * - `scenario:save` writes a scenario from the console's editor (JSON) to <userData>/scenarios/;
  * - `site:open` reads a survey file the user picks (the renderer can't name a path),
  *   `site:sample` one of the samples shipped with the app;
  * - `instructor:*` opens the instructor's console (a second window, for the laptop's
@@ -67,6 +68,20 @@ export function registerMineIpc(opts: {
     await writeFile(`${file}.csv`, csv);
     void shell.openPath(`${file}.html`);
     return `${file}.html`;
+  });
+  ipcMain.handle('scenario:save', async (_e, file: string, json: string): Promise<string | null> => {
+    if (typeof file !== 'string' || typeof json !== 'string' || json.length > 1_000_000) return null;
+    try {
+      JSON.parse(json);
+    } catch {
+      return null;
+    }
+    const dir = path.join(path.dirname(runsDir), 'scenarios');
+    await mkdir(dir, { recursive: true });
+    const name = file.replace(/\.json$/i, '').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 120) || 'scenario';
+    const out = path.join(dir, `${name}.json`);
+    await writeFile(out, json);
+    return out;
   });
   ipcMain.on('run:folder', () => {
     void mkdir(runsDir, { recursive: true }).then(() => shell.openPath(runsDir));

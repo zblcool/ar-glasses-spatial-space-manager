@@ -48,6 +48,9 @@ import { SOILS } from './soil';
 import { Assessment, Replay, RULES, type Mark, type Note, type Observed, type RunEvent, type RunRecord } from './assessment';
 import { RAMP_GRADE, ZONES, speedLimit, type Limit } from './zones';
 import { QUIZ_PASS, Quiz } from './quiz';
+import { LightVehicles, type VehicleScript } from './lightvehicle';
+import { Rain } from './rain';
+import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type ScenarioAction } from './scenario';
 import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler } from './hauler';
 import { BAND, HaulDrill } from './haul';
@@ -115,8 +118,12 @@ export type InstructorCommand =
   | { type: 'assess'; on: boolean; operator?: string }
   | { type: 'worker'; script: WorkerScript }
   | { type: 'clearWorkers' }
-  | { type: 'fault'; what: 'hydraulic' | 'overheat'; on: boolean }
-  | { type: 'weather'; fog?: boolean; night?: boolean }
+  | { type: 'fault'; what: Fault; on: boolean }
+  | { type: 'weather'; fog?: boolean; night?: boolean; rain?: boolean; dust?: boolean }
+  /** A light vehicle (a pickup) sent in on a script round the machine. */
+  | { type: 'vehicle'; script: VehicleScript }
+  /** Run a scenario (scenario.ts: checked here), or stop the one running. */
+  | { type: 'scenario'; scenario?: unknown; stop?: boolean }
   | { type: 'detection'; on: boolean }
   | { type: 'drill'; i: number }
   | { type: 'reset' }
@@ -182,10 +189,13 @@ export interface MineSnapshot {
   view: string;
   belt: boolean;
   lights: boolean;
-  weather: { fog: boolean; night: boolean };
-  faults: { hydraulic: boolean; overheat: boolean };
+  weather: { fog: boolean; night: boolean; rain: boolean; dust: boolean };
+  faults: { hydraulic: boolean; overheat: boolean; brakes: boolean };
   detection: boolean;
   workers: Array<{ x: number; z: number; state: string; level: number; name: string }>;
+  vehicles: Array<{ x: number; z: number; yaw: number; state: string; name: string }>;
+  /** The scenario running: its clock, the events fired and the next, the last few fired. */
+  scenario: { name: string; notes: string; t: number; fired: number; of: number; next: string | null; nextAt: number | null; log: string[] } | null;
   machines: Array<{ x: number; z: number; name: string }>;
   edges: number[];
   edge: number;
@@ -332,7 +342,15 @@ export class MineScene {
   lastRecord: RunRecord | null = null;
   belt = false;
   lights = false;
-  readonly weather = { fog: false, night: false };
+  readonly weather = { fog: false, night: false, rain: false, dust: false };
+  /** The site's pickups, sent in by the instructor or a scenario. */
+  readonly lightVehicles = new LightVehicles();
+  private readonly rain = new Rain();
+  /** How wet the ground is (0..1): rain soaks it in under a minute, it dries over a few. */
+  wet = 0;
+  /** The scenario running (null: none), and what it has done (for the console). */
+  scenario: ScenarioRun | null = null;
+  private scenarioLog: string[] = [];
   private readonly workerEvents: WorkerEvent[] = [];
   private readonly replayEvents: RunEvent[] = [];
   private readonly spots: SpotLight[] = [];
@@ -470,7 +488,7 @@ export class MineScene {
     this.scene.add(this.training.group);
     this.guidance = new Guidance(h);
     this.edges = new EdgeScan(h);
-    this.scene.add(this.guidance.group, this.workers.group);
+    this.scene.add(this.guidance.group, this.workers.group, this.lightVehicles.group, this.rain.lines);
     this.assessment.onEvent = (e) => this.runEvent(e);
     // Work lights: two floods on the front of the hood (over the blade, the hood behind them stays dark)
     // and one on the back, over the ripper.
@@ -1393,6 +1411,7 @@ export class MineScene {
       } else k.boxes(this.obstacles);
     }
     this.workers.obstacles(this.obstacles);
+    this.lightVehicles.obstacles(this.obstacles);
 
     if (this.replay) {
       // Replay: the machine where it was; nothing is driven, the soil stays as it is now.
@@ -1436,6 +1455,11 @@ export class MineScene {
       if (this.haul.active) for (const [kk, vv] of Object.entries(this.haul.summary())) this.assessment.extra[kk] = vv;
     }
     this.people(t, dt);
+    this.lightVehicles.update(dt, this.pose(), (x, z) => this.ground.height(x, z));
+    // Rain soaks the ground (less grip, longer to stop); dry weather dries it slowly.
+    this.wet = this.weather.rain ? Math.min(1, this.wet + dt / 40) : Math.max(0, this.wet - dt / 180);
+    v.wet = k.wet = this.wet;
+    if (this.scenario && !this.replay) for (const e of this.scenario.tick(dt)) this.scenarioDo(e.act, e.at);
     this.tipping(dt);
     if (pit && !truckNow) this.props.update(dt, this.tmp.set(v.x, v.y, v.z), v.yaw, v.y, b);
 
@@ -1525,9 +1549,10 @@ export class MineScene {
     this.publish(t, dt);
     this.sky.position.copy(this.camPos);
     // On the sand table the mine floats in the room: no sky round it.
-    this.sky.visible = this.view.mode !== 'table' && !this.weather.fog && !this.weather.night;
+    this.sky.visible = this.view.mode !== 'table' && !this.murky && !this.weather.night;
     this.sky.material.uniforms.time.value = t;
     this.dust.update(dt, this.camPos);
+    this.rain.update(dt, this.camPos, this.weather.rain && this.view.mode !== 'table');
     this.followSun();
     head.updateMatrixWorld();
     this.hear(head, dt);
@@ -1608,6 +1633,7 @@ export class MineScene {
     f.length = 0;
     if (k.hydraulicFault) f.push('HYD FAULT');
     if (k.overheat) f.push('OVERHEAT');
+    if (k.brakeFade) f.push('BRAKE FADE');
     if (k.tip > BODY_UP && k.speed > 0.3) f.push('BODY UP');
     this.adt.update(t, dt, s, k.front, k.rear);
   }
@@ -1653,6 +1679,7 @@ export class MineScene {
     const m = this.machine === 'truck' ? this.truck : this.vehicle;
     if (m.hydraulicFault) f.push('HYD FAULT');
     if (m.overheat) f.push('OVERHEAT');
+    if (m.brakeFade) f.push('BRAKE FADE');
     return f;
   }
 
@@ -1834,7 +1861,7 @@ export class MineScene {
     o.belt = this.belt;
     o.horn = this.hornHeld;
     o.lights = this.lights;
-    o.dark = this.weather.fog || this.weather.night;
+    o.dark = this.murky || this.weather.night;
     o.edge = this.edges.nearest;
     let person = Infinity;
     for (const w of this.workers.list) if (w.state !== 'down') person = Math.min(person, Math.hypot(w.x - a.x, w.z - a.z));
@@ -1923,6 +1950,7 @@ export class MineScene {
     const hz = this.hazardList;
     hz.length = 0;
     for (const h of this.workers.hazards(this.pose())) hz.push(h);
+    if (this.workers.detection) for (const h of this.lightVehicles.hazards(this.pose())) hz.push(h);
     // Machines close by: the trucks, the excavator, the loader, the other machine (once each).
     const seen = this.seenNames;
     seen.clear();
@@ -1998,7 +2026,7 @@ export class MineScene {
     }
     if (a.active && a.phase === 'prestart') {
       title = 'PRE-START CHECKS';
-      for (const k of a.checks) if (!k.optional || this.weather.fog || this.weather.night) lines.push({ text: k.label, done: k.done });
+      for (const k of a.checks) if (!k.optional || this.murky || this.weather.night) lines.push({ text: k.label, done: k.done });
     } else if (truck && this.haul.active) {
       const hc = this.haul.card(k);
       title = hc.title;
@@ -2058,7 +2086,8 @@ export class MineScene {
       const tr = this.trainees.current;
       if (tr) a.operator = tr.name;
       this.runCourse = this.course;
-      a.start(this.t, this.obs, this.weather.fog || this.weather.night);
+      a.start(this.t, this.obs, this.murky || this.weather.night);
+      if (this.scenario) a.note(this.obs, `Scenario: ${this.scenario.scenario.name} (${mmss(this.scenario.time)} in)`);
       this.onToast('Assessed run: do the pre-start checks (card ahead), then work safely · G: end');
     }
   }
@@ -2255,7 +2284,7 @@ export class MineScene {
     const truck = this.machine === 'truck';
     const m = truck ? this.truck.front : this.vehicle.matrix;
     const on = this.lights && (truck ? this.truck.engine : this.vehicle.engine) !== 'off';
-    const dark = this.weather.night ? 1 : this.weather.fog ? 0.5 : 0.25;
+    const dark = this.weather.night ? 1 : this.weather.fog || this.weather.dust ? 0.5 : this.weather.rain ? 0.4 : 0.25;
     for (const l of this.spots) {
       l.visible = on;
       if (!on) continue;
@@ -2295,6 +2324,7 @@ export class MineScene {
     if (this.haul.active) this.haul.stop();
     if (site && this.machine === 'truck') this.switchMachine('dozer', true);
     this.workers.clear();
+    this.lightVehicles.clear();
     this.input.stop();
     this.terrain.setSite(site);
     this.ground.reset();
@@ -2330,19 +2360,97 @@ export class MineScene {
     if (this.assessment.active) this.assessment.note(this.obs, `Site: ${this.siteName}`);
   }
 
-  /** Fog and night: what the operator can see, and the light there is. */
-  setWeather(w: { fog?: boolean; night?: boolean }): void {
+  /** Fog, rain or dust in the air (the sky hidden, the view shortened). */
+  private get murky(): boolean {
+    const w = this.weather;
+    return w.fog || w.rain || w.dust;
+  }
+
+  /** Fog, rain, dust and night: what the operator can see, and the light there is. */
+  setWeather(w: { fog?: boolean; night?: boolean; rain?: boolean; dust?: boolean }): void {
     if (w.fog !== undefined) this.weather.fog = w.fog;
     if (w.night !== undefined) this.weather.night = w.night;
-    const { fog, night } = this.weather;
+    if (w.rain !== undefined) this.weather.rain = w.rain;
+    if (w.dust !== undefined) this.weather.dust = w.dust;
+    const { fog, night, rain, dust } = this.weather;
+    const murk = this.murky;
     const f = this.scene.fog as FogExp2;
-    f.density = fog ? 0.016 : night ? 0.0012 : 0.00042;
-    f.color.set(fog && night ? '#101317' : fog ? '#bdbbb6' : night ? '#06080c' : '#bfb6a8');
-    this.sky.visible = !fog && !night;
-    this.scene.background = fog || night ? f.color.clone() : null;
-    this.sun.intensity = night ? 0.06 : fog ? 1.3 : 4.3;
-    this.sun.color.set(night ? '#9fb4ff' : '#ffe4c2');
-    this.scene.environmentIntensity = night ? 0.025 : fog ? 0.75 : 0.5;
+    f.density = fog ? 0.016 : dust ? 0.0095 : rain ? 0.004 : night ? 0.0012 : 0.00042;
+    f.color.set(night && murk ? (dust ? '#16120d' : '#101317') : fog ? '#bdbbb6' : dust ? '#b59b78' : rain ? '#8f949a' : night ? '#06080c' : '#bfb6a8');
+    this.sky.visible = !murk && !night;
+    this.scene.background = murk || night ? f.color.clone() : null;
+    this.sun.intensity = night ? 0.06 : fog ? 1.3 : rain ? 1.6 : dust ? 2.6 : 4.3;
+    this.sun.color.set(night ? '#9fb4ff' : dust ? '#ffd2a0' : '#ffe4c2');
+    this.scene.environmentIntensity = night ? 0.025 : fog ? 0.75 : rain ? 0.6 : dust ? 0.65 : 0.5;
+  }
+
+  /** The conditions in a few words ('' for clear daylight). */
+  private conditions(): string {
+    const w = this.weather;
+    return [w.night ? 'night' : '', w.fog ? 'fog' : '', w.rain ? 'rain' : '', w.dust ? 'dust' : ''].filter(Boolean).join(' and ');
+  }
+
+  /** Run a scenario: its conditions now, its events on its own clock. */
+  private startScenario(input: unknown): void {
+    const { scenario: sc, problems } = parseScenario(input);
+    if (!sc) {
+      this.onToast(`Scenario not started: ${problems[0] ?? 'unreadable'}`);
+      return;
+    }
+    if (this.replay) {
+      this.onToast('A replay is playing: ⇧G stops it, then start the scenario');
+      return;
+    }
+    if (sc.machine && sc.machine !== this.machine) this.command({ type: 'machine', to: sc.machine });
+    this.workers.clear();
+    this.lightVehicles.clear();
+    for (const m of [this.vehicle, this.truck]) m.hydraulicFault = m.overheat = m.brakeFade = false;
+    this.workers.detection = sc.detection;
+    this.setWeather({ fog: sc.weather === 'fog', rain: sc.weather === 'rain', dust: sc.weather === 'dust', night: sc.night });
+    // Raining from the start: the ground is wet already.
+    this.wet = sc.weather === 'rain' ? 1 : 0;
+    this.scenario = new ScenarioRun(sc);
+    this.scenarioLog = [];
+    const c = this.conditions();
+    this.onToast(`Scenario: ${sc.name}${c ? ` · ${c}` : ''}`);
+    if (this.assessment.active) this.assessment.note(this.obs, `Scenario started: ${sc.name}`);
+  }
+
+  private stopScenario(): void {
+    if (!this.scenario) return;
+    const name = this.scenario.scenario.name;
+    this.scenario = null;
+    this.onToast(`Scenario ended: ${name} (the conditions stay as they are)`);
+    if (this.assessment.active) this.assessment.note(this.obs, `Scenario ended: ${name}`);
+  }
+
+  /** One of the scenario's events, now. */
+  private scenarioDo(a: ScenarioAction, at: number): void {
+    switch (a.do) {
+      case 'person':
+        this.command({ type: 'worker', script: a.script });
+        break;
+      case 'vehicle':
+        this.command({ type: 'vehicle', script: a.script });
+        break;
+      case 'clear':
+        this.command({ type: 'clearWorkers' });
+        break;
+      case 'fault':
+        this.command({ type: 'fault', what: a.what, on: a.on });
+        break;
+      case 'weather':
+        this.command({ type: 'weather', fog: a.weather === 'fog', rain: a.weather === 'rain', dust: a.weather === 'dust' });
+        break;
+      case 'night':
+        this.command({ type: 'weather', night: a.on });
+        break;
+      case 'message':
+        this.command({ type: 'message', text: a.text });
+        break;
+    }
+    this.scenarioLog.push(`${mmss(at)} ${describe(a)}`);
+    if (this.scenarioLog.length > 12) this.scenarioLog.shift();
   }
 
   /** The instructor's console (or a test) acting on the run. */
@@ -2389,9 +2497,19 @@ export class MineScene {
       }
       case 'clearWorkers':
         this.workers.clear();
+        this.lightVehicles.clear();
+        break;
+      case 'vehicle':
+        this.lightVehicles.spawn(c.script, this.pose(), (x, z) => this.ground.height(x, z));
+        if (this.assessment.active) this.assessment.note(o, `Light vehicle sent in: ${c.script}`);
+        break;
+      case 'scenario':
+        if (c.stop) this.stopScenario();
+        else this.startScenario(c.scenario);
         break;
       case 'fault':
         if (c.what === 'hydraulic') v.hydraulicFault = c.on;
+        else if (c.what === 'brakes') v.brakeFade = c.on;
         else v.overheat = c.on;
         if (c.on) {
           this.onToast(
@@ -2399,18 +2517,25 @@ export class MineScene {
               ? this.machine === 'truck'
                 ? '⚠ Hydraulic pressure lost: the body will not lift · stop, lower it, park'
                 : '⚠ Hydraulic pressure lost: the blade will not lift · stop, lower it, park'
-              : '⚠ Engine overheating: power cut · stop, let it idle, park',
+              : c.what === 'brakes'
+                ? this.machine === 'truck'
+                  ? '⚠ Brakes fading: they barely bite · retarder on (R), slow down, stop somewhere level, park'
+                  : '⚠ Brakes fading: the machine runs on · slow down early, stop somewhere level, park'
+                : '⚠ Engine overheating: power cut · stop, let it idle, park',
           );
           if (this.assessment.active) {
             this.assessment.note(o, `Fault: ${c.what}`);
             this.assessment.fault(o);
           }
-        } else this.onToast(c.what === 'hydraulic' ? 'Hydraulics restored' : 'Engine temperature back to normal');
+        } else this.onToast(c.what === 'hydraulic' ? 'Hydraulics restored' : c.what === 'brakes' ? 'Brakes back to normal' : 'Engine temperature back to normal');
         break;
       case 'weather':
         this.setWeather(c);
-        this.onToast(this.weather.fog || this.weather.night ? `${[this.weather.night ? 'Night' : '', this.weather.fog ? 'fog' : ''].filter(Boolean).join(' and ')}: lights on (F), slow down` : 'Clear daylight');
-        if (this.assessment.active) this.assessment.note(o, `Conditions: ${[this.weather.night ? 'night' : '', this.weather.fog ? 'fog' : ''].filter(Boolean).join(' and ') || 'clear'}`);
+        {
+          const w = this.conditions();
+          this.onToast(w ? `${w[0].toUpperCase()}${w.slice(1)}: lights on (F), slow down${this.weather.rain ? ' · the ground is slippery' : ''}` : 'Clear daylight');
+          if (this.assessment.active) this.assessment.note(o, `Conditions: ${w || 'clear'}`);
+        }
         break;
       case 'detection':
         this.workers.detection = c.on;
@@ -2550,9 +2675,22 @@ export class MineScene {
       belt: this.belt,
       lights: this.lights,
       weather: { ...this.weather },
-      faults: { hydraulic: o.faults.hydraulic, overheat: o.faults.overheat },
+      faults: { hydraulic: o.faults.hydraulic, overheat: o.faults.overheat, brakes: (truck ? k : v).brakeFade },
       detection: this.workers.detection,
       workers: this.workers.list.map((w) => ({ x: w.x, z: w.z, state: w.state, level: w.level, name: w.name })),
+      vehicles: this.lightVehicles.list.map((l) => ({ x: l.x, z: l.z, yaw: l.yaw, state: l.state, name: l.name })),
+      scenario: this.scenario
+        ? {
+            name: this.scenario.scenario.name,
+            notes: this.scenario.scenario.notes,
+            t: this.scenario.time,
+            fired: this.scenario.fired,
+            of: this.scenario.scenario.events.length,
+            next: this.scenario.next ? describe(this.scenario.next.act) : null,
+            nextAt: this.scenario.next?.at ?? null,
+            log: this.scenarioLog.slice(-6),
+          }
+        : null,
       machines: this.machineList(),
       edges,
       edge: this.edges.nearest,

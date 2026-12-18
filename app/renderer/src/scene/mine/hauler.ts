@@ -133,6 +133,10 @@ export class Hauler {
   overheat = false;
   /** Hydraulic failure: the body cannot be raised (it can still be let down). */
   hydraulicFault = false;
+  /** The service brakes fading (a fault): a third of their bite. */
+  brakeFade = false;
+  /** How wet the road is (0..1, rain): less grip to pull and to brake with. */
+  wet = 0;
   readonly controls: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0, brake: 0 };
   /** Each unit's pose (its frame to the mine). */
   readonly front = new Matrix4();
@@ -290,7 +294,7 @@ export class Hauler {
     let force = 0;
     if (running && this.dir !== 0 && gas > 0.02) {
       force = Math.min(PULL * gas, (POWER * gas) / Math.max(this.speed, 1));
-      force = Math.min(force, 0.62 * under.traction * m * G) * (this.overheat ? 0.55 : 1);
+      force = Math.min(force, 0.62 * under.traction * (1 - 0.4 * this.wet) * m * G) * (this.overheat ? 0.55 : 1);
       if (this.v * this.dir >= vmax) force = 0;
       force *= this.dir;
     }
@@ -299,7 +303,8 @@ export class Hauler {
     const coasting = running && this.dir !== 0 && gas < 0.02;
     const downhill = Math.sin(this.pitch) * Math.sign(this.v) < -0.02;
     this.retarding = coasting && this.retarder && this.speed > 0.5;
-    let resist = roll * G + pedal * BRAKE + (coasting ? ENGINE_BRAKE : 0) + (this.retarding ? (downhill ? RETARD_DOWNHILL : RETARD) : 0);
+    const brakeK = (this.brakeFade ? 0.35 : 1) * (1 - 0.3 * this.wet);
+    let resist = roll * G + pedal * BRAKE * brakeK + (coasting ? ENGINE_BRAKE : 0) + (this.retarding ? (downhill ? RETARD_DOWNHILL : RETARD) : 0);
     // Body up: the gearbox holds it to a crawl.
     if (this.speed > vmax + 0.2) resist += 2;
     const parked = !this.engaged || !running;
