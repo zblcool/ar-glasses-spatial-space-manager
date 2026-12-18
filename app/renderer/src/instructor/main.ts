@@ -8,7 +8,7 @@
  * It talks to the cab through window.vow (Electron's main process relays it;
  * in a plain browser, a BroadcastChannel to the cab's tab).
  */
-import type { RunEvent, RunRecord } from '../scene/mine/assessment';
+import type { Mark, Note, RunEvent, RunRecord } from '../scene/mine/assessment';
 import type { ConsoleMessage, InstructorCommand, MineSnapshot } from '../scene/mine/MineScene';
 import { SAMPLE_SITES } from '../scene/mine/site/samples';
 import { inElectron, vow } from '../vow';
@@ -57,7 +57,32 @@ document.querySelector('#app')!.innerHTML = `
         <button id="open">Replay a file…</button>
         ${inElectron ? '<button id="runs">Runs folder</button>' : ''}
       </div>
+      <div class="label">Instructor's notes <span id="notewhen"></span></div>
+      <div class="row">
+        <input id="note" placeholder="A note at this moment, e.g. Good look back before reversing" maxlength="200" />
+        <button id="addnote" title="Pinned to the run's clock: it shows on the replay's timeline and in the saved record">Add note</button>
+      </div>
+      <ul id="notes" class="notes"></ul>
       <ol id="events" class="events"></ol>
+    </div>
+    <div id="aar" class="card" hidden>
+      <h2>After-action review <span id="aarsub" class="sub"></span></h2>
+      <div id="tl" class="timeline" title="Click or drag to go to that moment · a mark: 3 s before it">
+        <div class="tlbar"><div id="tlfill" class="tlfill"></div></div>
+        <div id="tlmarks"></div>
+        <div id="tlhead" class="tlhead"></div>
+      </div>
+      <div class="row tlctl">
+        <button id="tlprev" title="The previous deduction or note (↑ in the cab)">⏮ Mark</button>
+        <button id="tlback" title="Back 5 s (← in the cab)">−5 s</button>
+        <button id="tlplay" class="primary">Pause</button>
+        <button id="tlfwd" title="On 5 s (→ in the cab)">+5 s</button>
+        <button id="tlnext" title="The next deduction or note (↓ in the cab)">Mark ⏭</button>
+        <select id="tlrate" title="Playback speed (R in the cab)">
+          <option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
+        </select>
+      </div>
+      <div id="tlnow" class="tlnow"></div>
     </div>
     <div class="card">
       <h2>Inject</h2>
@@ -395,6 +420,7 @@ function panels(): void {
   }
   $('#replay').textContent = s.replay ? `Stop replay (${clock(s.replay.t)} / ${clock(s.replay.duration)})` : 'Replay last run';
   ($('#replay') as HTMLButtonElement).disabled = !s.hasRecord && !s.replay;
+  review(s);
   // Toggles.
   $('#hyd').classList.toggle('on', s.faults.hydraulic);
   $('#heat').classList.toggle('on', s.faults.overheat);
@@ -449,6 +475,114 @@ function panels(): void {
     $('#drill').innerHTML = s.drills.map((n, i) => `<option value="${i}">${i + 1}. ${esc(n)}</option>`).join('') + '<option value="-1">Free driving (no drill)</option>';
   }
 }
+
+// ---- after-action review -------------------------------------------------------
+
+let marksShown = '';
+let notesShown = '';
+/** While the instructor drags the playhead: where it is (the cab catches up). */
+let dragT: number | null = null;
+const KIND_LABEL: Record<Mark['kind'], string> = { minor: 'minor', moderate: 'moderate', major: 'major', critical: 'critical', note: 'note' };
+
+/** The review card (a timeline with every mark) while a replay runs, and the notes. */
+function review(s: MineSnapshot): void {
+  const r = s.replay;
+  const card = $('#aar');
+  card.hidden = !r;
+  if (r) {
+    const dur = Math.max(0.01, r.duration);
+    const t = dragT ?? r.t;
+    const pct = (v: number) => `${Math.max(0, Math.min(100, (v / dur) * 100)).toFixed(2)}%`;
+    $('#aarsub').textContent = `${r.operator || 'Operator'} · ${r.score} ${r.passed ? 'PASS' : 'FAIL'} · ${r.marks.length} mark${r.marks.length === 1 ? '' : 's'}`;
+    $('#tlhead').style.left = pct(t);
+    $('#tlfill').style.width = pct(t);
+    const key = `${dur}|${r.marks.map((m) => `${m.t.toFixed(2)}${m.kind}`).join(',')}`;
+    if (key !== marksShown) {
+      marksShown = key;
+      $('#tlmarks').innerHTML = r.marks
+        .map((m, i) => `<button class="tlmark ${m.kind}" data-mark="${i}" style="left:${pct(m.t)}" title="${clock(m.t)} · ${KIND_LABEL[m.kind]} · ${esc(m.text)}"></button>`)
+        .join('');
+    }
+    $('#tlplay').textContent = r.playing ? '❚❚ Pause' : '▶ Play';
+    const rate = $('#tlrate') as HTMLSelectElement;
+    if (document.activeElement !== rate) rate.value = String(r.rate);
+    const next = r.marks.find((m) => m.t > t + 0.05);
+    $('#tlnow').innerHTML = `<b>${clock(t)}</b> / ${clock(r.duration)} · ${r.rate}×${r.playing ? '' : ' · paused'}${next ? ` · next ${clock(next.t)} ${esc(next.text)}` : ''}`;
+  }
+  // The notes: the replay's, else the run's (live or just over).
+  const notes: Note[] = r?.notes ?? s.assessment?.notes ?? [];
+  const live = !!r || !!s.assessment?.active;
+  ($('#addnote') as HTMLButtonElement).disabled = !live;
+  ($('#note') as HTMLInputElement).disabled = !live;
+  $('#notewhen').textContent = r ? `· pinned at ${clock(r.t)} on the replay` : s.assessment?.active ? `· pinned at ${clock(s.assessment.elapsed)} on the run` : '· start a run or a replay to add one';
+  const nk = `${live ? 1 : 0}|${notes.map((n) => `${n.t.toFixed(2)} ${n.text}`).join('|')}`;
+  if (nk !== notesShown) {
+    notesShown = nk;
+    $('#notes').innerHTML = notes
+      .map((n, i) => `<li><time>${clock(n.t)}</time>${esc(n.text)}${live ? `<button class="quiet x" data-unnote="${i}" title="Take this note out">×</button>` : ''}</li>`)
+      .join('');
+  }
+}
+
+/** Seek to a fraction of the timeline (dragging is throttled; the last one always goes). */
+let seekAt = 0;
+let seekTimer = 0;
+function seekTo(x: number, final: boolean): void {
+  const r = snap?.replay;
+  if (!r) return;
+  const box = $('#tl').getBoundingClientRect();
+  const t = Math.max(0, Math.min(1, (x - box.left) / Math.max(1, box.width))) * r.duration;
+  dragT = t;
+  $('#tlhead').style.left = `${((t / Math.max(0.01, r.duration)) * 100).toFixed(2)}%`;
+  window.clearTimeout(seekTimer);
+  const now = performance.now();
+  if (final || now - seekAt > 90) {
+    seekAt = now;
+    send({ type: 'replayCtl', seek: t });
+  } else seekTimer = window.setTimeout(() => send({ type: 'replayCtl', seek: t }), 90);
+}
+const tl = $('#tl');
+tl.addEventListener('pointerdown', (e) => {
+  const m = (e.target as HTMLElement).closest<HTMLElement>('[data-mark]');
+  const mark = m && snap?.replay?.marks[Number(m.dataset.mark)];
+  if (mark) {
+    // A mark: just before it, so the lead-up shows.
+    send({ type: 'replayCtl', seek: Math.max(0, mark.t - 3) });
+    return;
+  }
+  tl.setPointerCapture(e.pointerId);
+  seekTo(e.clientX, false);
+});
+tl.addEventListener('pointermove', (e) => {
+  if (tl.hasPointerCapture(e.pointerId)) seekTo(e.clientX, false);
+});
+const endDrag = (e: PointerEvent) => {
+  if (!tl.hasPointerCapture(e.pointerId)) return;
+  seekTo(e.clientX, true);
+  tl.releasePointerCapture(e.pointerId);
+  // Let the cab's next snapshot carry the new time before the head follows it again.
+  window.setTimeout(() => (dragT = null), 250);
+};
+tl.addEventListener('pointerup', endDrag);
+tl.addEventListener('pointercancel', endDrag);
+$('#tlprev').onclick = () => send({ type: 'replayCtl', jump: -1 });
+$('#tlnext').onclick = () => send({ type: 'replayCtl', jump: 1 });
+$('#tlback').onclick = () => send({ type: 'replayCtl', step: -5 });
+$('#tlfwd').onclick = () => send({ type: 'replayCtl', step: 5 });
+$('#tlplay').onclick = () => send({ type: 'replayCtl', play: !snap?.replay?.playing });
+$('#tlrate').onchange = () => send({ type: 'replayCtl', rate: Number(($('#tlrate') as HTMLSelectElement).value) });
+const addNote = () => {
+  const t = ($('#note') as HTMLInputElement).value.trim();
+  if (!t) return;
+  send({ type: 'note', text: t });
+  ($('#note') as HTMLInputElement).value = '';
+};
+$('#addnote').onclick = addNote;
+$('#note').addEventListener('keydown', (e) => e.key === 'Enter' && addNote());
+$('#notes').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-unnote]');
+  if (b) send({ type: 'unnote', i: Number(b.dataset.unnote) });
+});
 
 // ---- commands ------------------------------------------------------------------
 

@@ -16,6 +16,7 @@ import { anglesFromDirection, LIMITS, type ScreenLayout, type VirtualScreen } fr
 import { SurroundPanel } from './ui/SurroundPanel';
 import { KeyGuide } from './ui/KeyGuide';
 import { TrainingPanel } from './ui/TrainingPanel';
+import { ReplayPanel } from './ui/ReplayPanel';
 import { ControlCenter, type ControlAction } from './ui/ControlCenter';
 import { Cursor3D } from './ui/Cursor3D';
 import { HandOutline } from './ui/HandOutline';
@@ -162,6 +163,7 @@ async function boot() {
   const keyGuide = new KeyGuide(screens.workspace);
   // ... the training menu (T) and the guided tour's card, straight ahead.
   const trainingPanel = new TrainingPanel(screens.workspace);
+  const replayPanel = new ReplayPanel(screens.workspace);
   // ... and the 360° view right of it (made with the mine: it shares the dash display's shader; ⇧H folds it).
   let surroundPanel: SurroundPanel | null = null;
 
@@ -648,6 +650,7 @@ async function boot() {
     if (withMine) mine!.update(camera, dt);
     keyGuide.update(withMine ? mine!.guideState() : null);
     trainingPanel.update(withMine ? mine!.trainingView() : null);
+    replayPanel.update(withMine ? mine!.replayView() : null);
     if (withMine && !surroundPanel) surroundPanel = new SurroundPanel(screens.workspace, mine!.surround.display);
     // The floating 360° panel is the dozer's cameras: put away while in the truck.
     surroundPanel?.update(withMine && mine!.machine === 'dozer');
@@ -689,7 +692,7 @@ async function boot() {
 
   (window as unknown as { __vowReady?: boolean }).__vowReady = true;
   // Dev-only handle for scripted UI tests (project screens to pixels, etc.).
-  if (import.meta.env.DEV) Object.assign(window, { __vow: { screens, camera, controlCenter, interaction, hands, passthrough, gallery, mock, get mine() { return mine; } } });
+  if (import.meta.env.DEV) Object.assign(window, { __vow: { screens, camera, controlCenter, interaction, hands, passthrough, gallery, mock, replayPanel, get mine() { return mine; } } });
 }
 
 function setAnisotropy(tex: Texture, n: number) {

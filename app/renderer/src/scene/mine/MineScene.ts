@@ -45,7 +45,7 @@ import { Traffic, type Dozer as RoadBox, type MachineSound } from './traffic';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
 import { SOILS } from './soil';
-import { Assessment, Replay, RULES, type Observed, type RunEvent, type RunRecord } from './assessment';
+import { Assessment, Replay, RULES, type Mark, type Note, type Observed, type RunEvent, type RunRecord } from './assessment';
 import { RAMP_GRADE, ZONES, speedLimit, type Limit } from './zones';
 import { ADT, BODY_UP, Hauler } from './hauler';
 import { BAND, HaulDrill } from './haul';
@@ -75,7 +75,10 @@ const RULES_KEY = 'vow.mine.rulesOff';
 const ZONE_NAMES = new Set(ZONES.map((z) => z.name));
 /** How to get back from an imported site to the built-in pit (the truck and the drills live there). */
 /** What a key may do while a replay plays: look, listen, stop it; the rest would move the machines under it. */
-const REPLAY_KEYS: ReadonlySet<DriveEvent> = new Set<DriveEvent>(['view', 'camera', 'seeThrough', 'guidance', 'sound', 'lights', 'replay', 'instructor', 'site']);
+const REPLAY_KEYS: ReadonlySet<DriveEvent> = new Set<DriveEvent>([
+  'view', 'camera', 'seeThrough', 'guidance', 'sound', 'lights', 'replay', 'instructor', 'site',
+  'replayPlay', 'replayBack', 'replayFwd', 'replayPrev', 'replayNext', 'replayRate',
+]);
 const BACK_TO_PIT = '⇧P takes you back (or the instructor console)';
 
 /**
@@ -113,7 +116,28 @@ export type InstructorCommand =
   | { type: 'site'; name: string; data: ArrayBuffer }
   | { type: 'pit' }
   | { type: 'machine'; to: 'dozer' | 'truck' }
-  | { type: 'rule'; id: string; on: boolean };
+  | { type: 'rule'; id: string; on: boolean }
+  /** The replay (after-action review): play / pause, go to a time, step (s), jump to the next / previous mark, the speed. */
+  | { type: 'replayCtl'; play?: boolean; seek?: number; step?: number; jump?: 1 | -1; rate?: number }
+  /** An instructor's note at this moment: of the replay, or of the run in progress; and taking one out. */
+  | { type: 'note'; text: string }
+  | { type: 'unnote'; i: number };
+
+/** The replay as the timeline panel in the glasses shows it. */
+export interface ReplayView {
+  t: number;
+  duration: number;
+  rate: number;
+  playing: boolean;
+  operator: string;
+  score: number;
+  passed: boolean;
+  marks: Mark[];
+  /** The latest event or note passed. */
+  last: string;
+  free: boolean;
+  pad: boolean;
+}
 
 /** From the cab to the instructor's console. */
 export type ConsoleMessage =
@@ -138,8 +162,8 @@ export interface MineSnapshot {
   edge: number;
   drill: { name: string; score: number } | null;
   drills: string[];
-  assessment: { active: boolean; phase: string; score: number; passed: boolean; elapsed: number; checks: Array<{ label: string; done: boolean; optional?: boolean }>; events: RunEvent[] } | null;
-  replay: { t: number; duration: number } | null;
+  assessment: { active: boolean; phase: string; score: number; passed: boolean; elapsed: number; checks: Array<{ label: string; done: boolean; optional?: boolean }>; events: RunEvent[]; notes: Note[] } | null;
+  replay: { t: number; duration: number; rate: number; playing: boolean; operator: string; score: number; passed: boolean; marks: Mark[]; notes: Note[] } | null;
   hasRecord: boolean;
   /** The machine driven ('dozer' fills the dozer block with the truck's numbers when in the truck). */
   machine: 'dozer' | 'truck';
@@ -692,6 +716,10 @@ export class MineScene {
       }
       return;
     }
+    if (e.startsWith('replay') && e !== 'replay') {
+      this.replayKey(e);
+      return;
+    }
     if (e === 'machine') {
       this.menu.close();
       this.switchMachine();
@@ -1118,7 +1146,10 @@ export class MineScene {
     const k = this.truck;
     this.input.menuOpen = this.menu.open;
     this.input.twoPedals = this.machine === 'truck';
+    this.input.replaying = !!this.replay;
+    this.input.flying = !!this.replay && this.view.mode === 'free';
     const c = this.input.poll(dt);
+    Object.assign(this.view.fly, this.input.fly);
     // Gone over: nothing answers the controls until it is recovered (Backspace).
     if (this.tipped) c.throttle = c.steer = c.lift = c.tilt = 0;
     for (const e of this.input.take()) this.onEvent(e);
@@ -1745,7 +1776,7 @@ export class MineScene {
       const rec = r.record;
       lines.push({ text: `${rec.operator} · score ${rec.score} · ${rec.passed ? 'PASS' : 'FAIL'}`, colour: rec.passed ? '#41f08a' : '#ff6a5a' });
       for (const e of this.replayEvents.slice(-4)) lines.push({ text: `${clock(e.t)} ${e.text}`, colour: e.severity === 'info' ? '#9fb8c4' : e.severity === 'critical' || e.severity === 'major' ? '#ff6a5a' : '#ffb21a' });
-      lines.push({ text: 'The cone: where the operator looked · ⇧G: stop', colour: '#9fb8c4' });
+      lines.push({ text: `${r.playing ? 'Space pause' : 'PAUSED · Space play'} · ↑ ↓ marks · U free camera · ⇧G stop`, colour: '#9fb8c4' });
       return { title, lines, alert: undefined };
     }
     if (a.active && a.phase === 'prestart') {
@@ -1820,6 +1851,7 @@ export class MineScene {
       k.place(lp.truck.x, lp.truck.z, lp.truck.yawF, this.world, lp.truck.yawR);
       k.tip = lp.truck.tip;
       this.setMachine(lp.machine);
+      this.view.endFree();
       this.onToast('Replay stopped: back to the machine as you left it');
       return;
     }
@@ -1837,8 +1869,11 @@ export class MineScene {
     this.replay = new Replay(rec);
     this.replay.playing = true;
     this.replayEvents.length = 0;
+    this.replayShown = 0;
+    this.marksCache = null;
+    this.view.freeOk = true;
     if (this.view.mode === 'cab') this.view.set({ mode: 'chase' });
-    this.onToast(`Replaying ${rec.operator}'s run (${clock(rec.duration)}) at 2× · the cone shows where they looked · ⇧G: stop`);
+    this.onToast(`Replaying ${rec.operator}'s run (${clock(rec.duration)}) at 2× · Space pause · ← → 5 s · ↑ ↓ marks · R speed · U free camera · ⇧G stop`);
   }
   private livePose = { x: 0, z: 0, yaw: 0, lift: 0, machine: 'dozer' as 'dozer' | 'truck', truck: { x: 0, z: 0, yawF: 0, yawR: 0, tip: 0 } };
 
@@ -1849,6 +1884,113 @@ export class MineScene {
     else this.truckLeft = this.t;
     this.machine = m;
   }
+
+  /** A replay key (or the pad's): play / pause, 5 s back / on, the previous / next mark, the speed. */
+  private replayKey(e: DriveEvent): void {
+    switch (e) {
+      case 'replayPlay':
+        this.replayCtl({ play: !this.replay?.playing });
+        break;
+      case 'replayBack':
+        this.replayCtl({ step: -5 });
+        break;
+      case 'replayFwd':
+        this.replayCtl({ step: 5 });
+        break;
+      case 'replayPrev':
+        this.replayCtl({ jump: -1 });
+        break;
+      case 'replayNext':
+        this.replayCtl({ jump: 1 });
+        break;
+      case 'replayRate':
+        this.replayCtl({ rate: 0 });
+        break;
+    }
+  }
+
+  /** Drive the replay (the keys, the pad or the console). rate 0: the next speed. */
+  replayCtl(c: { play?: boolean; seek?: number; step?: number; jump?: 1 | -1; rate?: number }): void {
+    const r = this.replay;
+    if (!r) return;
+    if (c.seek !== undefined && Number.isFinite(c.seek)) this.seekReplay(c.seek);
+    if (c.step) {
+      this.seekReplay(r.t + c.step);
+      this.onToast(`${c.step < 0 ? '⏪' : '⏩'} ${clock(r.t)} / ${clock(r.duration)}`);
+    }
+    if (c.jump) {
+      const m = r.jump(c.jump);
+      if (m) {
+        this.syncReplay();
+        this.onToast(`${c.jump > 0 ? 'Next' : 'Previous'}: ${clock(m.t)} ${m.kind === 'note' ? '✎ ' : `${m.kind} · `}${m.text}`);
+      } else this.onToast(c.jump > 0 ? 'No more marks after this (↑: the previous one)' : 'No marks before this (↓: the next one)');
+    }
+    if (c.rate !== undefined) {
+      const v = c.rate > 0 ? (r.rate = Math.max(0.25, Math.min(8, c.rate))) : r.nextRate();
+      this.onToast(`Replay at ${v}×`);
+    }
+    if (c.play !== undefined) {
+      if (c.play && r.t >= r.duration - 0.05) this.seekReplay(0);
+      r.playing = c.play;
+      this.onToast(c.play ? `Playing at ${r.rate}× · Space: pause` : `Paused at ${clock(r.t)} · Space: play · ← → 5 s · ↑ ↓ marks`);
+    }
+  }
+
+  private seekReplay(t: number): void {
+    this.replay!.seek(t);
+    this.syncReplay();
+  }
+
+  /** After a jump: the card's events as of the new time, the machines where they were. */
+  private syncReplay(): void {
+    const r = this.replay!;
+    const list = this.replayEvents;
+    list.length = 0;
+    for (const e of r.record.events) if (e.t <= r.t) list.push(e);
+    for (const n of r.notes) if (n.t <= r.t) list.push({ t: n.t, rule: 'note', severity: 'info', text: `✎ ${n.text}`, x: n.x, z: n.z });
+    list.sort((a, b) => a.t - b.t);
+    this.replayShown = list.length;
+    this.playBack(0);
+  }
+
+  /** The instructor's note: on the replay at its moment, else on the run in progress. */
+  private annotate(text: string): void {
+    const clean = text.trim().slice(0, 200);
+    if (!clean) return;
+    if (this.replay) {
+      const n = this.replay.annotate(clean);
+      this.marksCache = null;
+      this.onToast(`Instructor's note at ${clock(n.t)}: ${clean}`);
+    } else if (this.assessment.active) this.assessment.annotate(this.obs, clean);
+  }
+
+  /** The replay for the timeline panel (null: none playing). */
+  replayView(): ReplayView | null {
+    const r = this.replay;
+    if (!r) return null;
+    const rec = r.record;
+    return {
+      t: r.t,
+      duration: r.duration,
+      rate: r.rate,
+      playing: r.playing,
+      operator: rec.operator,
+      score: rec.score,
+      passed: rec.passed,
+      marks: this.replayMarks(),
+      last: this.replayEvents.length ? this.replayEvents[this.replayEvents.length - 1].text : '',
+      free: this.view.mode === 'free',
+      pad: this.input.padConnected,
+    };
+  }
+
+  /** The replay's marks, kept until a note is added or taken out. */
+  private replayMarks(): Mark[] {
+    const r = this.replay!;
+    if (!this.marksCache || this.marksCache.n !== r.notes.length) this.marksCache = { n: r.notes.length, marks: r.marks() };
+    return this.marksCache.marks;
+  }
+  private marksCache: { n: number; marks: Mark[] } | null = null;
 
   private playBack(dt: number): void {
     const r = this.replay!;
@@ -1986,6 +2128,21 @@ export class MineScene {
       case 'rule':
         this.setRule(c.id, c.on);
         break;
+      case 'replayCtl':
+        this.replayCtl(c);
+        break;
+      case 'note':
+        this.annotate(String(c.text ?? ''));
+        break;
+      case 'unnote': {
+        const list = this.replay ? this.replay.notes : this.assessment.active ? this.assessment.notes : null;
+        if (list && c.i >= 0 && c.i < list.length) {
+          list.splice(c.i, 1);
+          this.marksCache = null;
+          if (this.replay) this.seekReplay(this.replay.t);
+        }
+        break;
+      }
       case 'assess':
         if (c.operator) this.assessment.operator = c.operator;
         if (c.on !== this.assessment.active) this.toggleAssessment();
@@ -2048,6 +2205,11 @@ export class MineScene {
         if (this.assessment.active) {
           const r = this.assessment.record();
           this.onRecord(r, Assessment.csv(r));
+        } else if (this.replay) {
+          // The record being reviewed, with the notes added to it.
+          const r = this.replay.record;
+          this.onRecord(r, Assessment.csv(r));
+          this.onToast('Record saved with the instructor\'s notes');
         } else if (this.lastRecord) this.onRecord(this.lastRecord, Assessment.csv(this.lastRecord));
         break;
       case 'map':
@@ -2157,8 +2319,10 @@ export class MineScene {
       edge: this.edges.nearest,
       drill: o.drill,
       drills: [...this.training.names(), 'Haul cycle (truck)'],
-      assessment: a.active || a.phase === 'done' ? { active: a.active, phase: a.phase, score: Math.round(a.score), passed: a.passed, elapsed: a.elapsed, checks: a.checks.map((k) => ({ label: k.label, done: k.done, optional: k.optional })), events: a.events.slice(-40) } : null,
-      replay: this.replay ? { t: this.replay.t, duration: this.replay.duration } : null,
+      assessment: a.active || a.phase === 'done' ? { active: a.active, phase: a.phase, score: Math.round(a.score), passed: a.passed, elapsed: a.elapsed, checks: a.checks.map((k) => ({ label: k.label, done: k.done, optional: k.optional })), events: a.events.slice(-40), notes: a.notes.slice() } : null,
+      replay: this.replay
+        ? { t: this.replay.t, duration: this.replay.duration, rate: this.replay.rate, playing: this.replay.playing, operator: this.replay.record.operator, score: this.replay.record.score, passed: this.replay.record.passed, marks: this.replayMarks(), notes: this.replay.notes.slice() }
+        : null,
       hasRecord: !!this.lastRecord,
       machine: this.machine,
       truck: { payload: k.payload, rated: ADT.rated, body: k.tip, dir: k.gearLabel, limit: o.limit, zone: o.zone, retarder: k.retarder },

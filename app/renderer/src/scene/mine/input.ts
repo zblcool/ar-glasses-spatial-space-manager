@@ -30,7 +30,14 @@ export type DriveEvent =
   | 'menuUp'
   | 'menuDown'
   | 'menuPick'
-  | 'menuClose';
+  | 'menuClose'
+  // A replay (the after-action review), while it plays.
+  | 'replayPlay'
+  | 'replayBack'
+  | 'replayFwd'
+  | 'replayPrev'
+  | 'replayNext'
+  | 'replayRate';
 
 /** Camera commands, each -1..1: zoom out (+) / in (-), up (+) / down (-), round right (+) / left (-). */
 export interface LookControls {
@@ -76,6 +83,17 @@ const DRIVE_KEYS = new Set([
   'Escape',
 ]);
 const DEAD = 0.15;
+/** The free camera's keys, in a replay: W A S D fly, Q / E down / up. */
+const FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
+/** The replay's keys: play / pause, 5 s back / on, the previous / next mark, the speed. */
+const REPLAY_EVENT: Record<string, DriveEvent> = {
+  Space: 'replayPlay',
+  ArrowLeft: 'replayBack',
+  ArrowRight: 'replayFwd',
+  ArrowUp: 'replayPrev',
+  ArrowDown: 'replayNext',
+  KeyR: 'replayRate',
+};
 
 /** Stick deadzone, rescaled so the stick still reaches 1. */
 function dz(v: number): number {
@@ -118,6 +136,14 @@ export class DriveInput {
   menuOpen = false;
   /** A gamepad answered the last poll. */
   padConnected = false;
+  /**
+   * A replay plays (set by the mine): Space play / pause, ← → 5 s, ↑ ↓ the previous / next mark,
+   * R the speed (pad: A, d-pad ← →, LB / RB, R3). `flying`: the free camera is on, W A S D and
+   * Q / E (or the sticks) fly it; `fly` holds those commands, each -1..1.
+   */
+  replaying = false;
+  flying = false;
+  readonly fly = { fwd: 0, side: 0, rise: 0, turn: 0 };
   /** The left stick was pushed up / down past the menu's notch at the last poll. */
   private stickNav = 0;
 
@@ -188,6 +214,16 @@ export class DriveInput {
                 : null;
       if (ev) {
         if (!e.repeat || ev === 'menuUp' || ev === 'menuDown') this.events.push(ev);
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+    }
+    if (this.replaying && !e.shiftKey) {
+      const ev = REPLAY_EVENT[c];
+      if (ev || (this.flying && FLY_KEYS.has(c))) {
+        if (ev && (!e.repeat || ev === 'replayBack' || ev === 'replayFwd')) this.events.push(ev);
+        if (!ev) this.keys.add(c);
         e.preventDefault();
         e.stopImmediatePropagation();
         return;
@@ -311,7 +347,7 @@ export class DriveInput {
     if (pad) {
       const [lx, ly, rx, ry] = [dz(pad.axes[0] ?? 0), dz(pad.axes[1] ?? 0), dz(pad.axes[2] ?? 0), dz(pad.axes[3] ?? 0)];
       const moved = lx !== 0 || ly !== 0 || rx !== 0 || ry !== 0;
-      if (moved && this.source !== 'pad' && !menu) this.start('pad');
+      if (moved && this.source !== 'pad' && !menu && !this.replaying) this.start('pad');
       const pressed = (i: number) => !!pad.buttons[i]?.pressed && !this.padButtons[i];
       if (menu) {
         // The menu: d-pad or left stick up / down choose, A or B picks, Back closes.
@@ -321,6 +357,15 @@ export class DriveInput {
         this.stickNav = nav;
         if (pressed(0) || pressed(1)) this.events.push('menuPick');
         if (pressed(8)) this.events.push('menuClose');
+      } else if (this.replaying) {
+        // The replay: A play / pause, d-pad ← → 5 s, LB / RB the previous / next mark, R3 the speed.
+        this.stickNav = 0;
+        if (pressed(0)) this.events.push('replayPlay');
+        if (pressed(14)) this.events.push('replayBack');
+        if (pressed(15)) this.events.push('replayFwd');
+        if (pressed(4)) this.events.push('replayPrev');
+        if (pressed(5)) this.events.push('replayNext');
+        if (pressed(11)) this.events.push('replayRate');
       } else {
         this.stickNav = 0;
         if (pressed(8)) this.events.push('reset');
@@ -330,18 +375,20 @@ export class DriveInput {
         if (pressed(0)) this.events.push('seeThrough');
       }
       // The other buttons do the same parked or driving, as the keys do (only the sticks need the controls).
-      if (pressed(4)) this.events.push('gearDown');
-      if (pressed(5)) this.events.push('gearUp');
+      if (!this.replaying) {
+        if (pressed(4)) this.events.push('gearDown');
+        if (pressed(5)) this.events.push('gearUp');
+      }
       // Y: climb across to the other machine (M), so a pad alone can reach the truck and its drill.
       if (pressed(3)) this.events.push('machine');
       // Sticks pressed in: L3 the horn, R3 the ripper.
       if (pressed(10)) this.events.push('horn');
-      if (pressed(11)) this.events.push('ripper');
+      if (pressed(11) && !this.replaying) this.events.push('ripper');
       // Camera: X next view, d-pad up / down / round, triggers zoom out (left) / in (right).
       if (pressed(2)) this.events.push('view');
       const b = (i: number) => (pad.buttons[i]?.pressed ? 1 : 0);
       if (!menu) up += b(12) - b(13);
-      side += b(15) - b(14);
+      if (!this.replaying) side += b(15) - b(14);
       zoom += (pad.buttons[6]?.value ?? 0) - (pad.buttons[7]?.value ?? 0);
       if (pressed(9)) {
         if (this.driving) this.stop();
@@ -356,6 +403,22 @@ export class DriveInput {
         lift = ry;
         tilt = rx;
       }
+    }
+    // The free camera: the keys, and both sticks (left: fly, right: turn and climb).
+    const f = this.fly;
+    f.fwd = f.side = f.rise = f.turn = 0;
+    if (this.flying) {
+      const k = this.keys;
+      f.fwd = (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0);
+      f.side = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0);
+      f.rise = (k.has('KeyE') ? 1 : 0) - (k.has('KeyQ') ? 1 : 0);
+      if (pad) {
+        f.fwd -= dz(pad.axes[1] ?? 0);
+        f.side += dz(pad.axes[0] ?? 0);
+        f.turn += dz(pad.axes[2] ?? 0);
+        f.rise -= dz(pad.axes[3] ?? 0);
+      }
+      for (const key of ['fwd', 'side', 'rise', 'turn'] as const) f[key] = Math.max(-1, Math.min(1, f[key]));
     }
     if (this.override) {
       const o = this.override;

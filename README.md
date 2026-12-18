@@ -186,16 +186,16 @@ The Windows package is a self-contained folder: `Viture Open Walker.exe` (Electr
 ```bash
 cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
-npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 19 min, 108 checks)
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 22 min, 135 checks)
 npm run test:e2e -- keys          # one part: keys · journey · haul
-npm run test:e2e -- pad site      # or journey sections: truck · mix · pad · assess · tipped · site · menu · tour · haulreset
+npm run test:e2e -- pad site      # or journey sections: rules · aar · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
 ```
 
 The tests drive the renderer in headless Chromium against the Vite dev server (the dev-only `window.__vow` hooks), not Electron or the glasses. WebGL runs in software (SwiftShader) so they behave the same on any machine; `VOW_TEST_GPU=1` uses the GPU. They wait on rendered frames and on the mine's state, not on clock time, because software WebGL runs the sim several times slower than real time. `--url=http://localhost:5173/` uses a dev server that is already running.
 
 - **keys:** every machine key parked and driving, in the dozer and the truck. VOW keeps Tab and Esc (parked), and no key means two things.
-- **journey:** first **rules**: each rule of the assessed run fed made-up observations (`assessment.ts` and `zones.ts` straight from the dev server: horn signals, both pedals, coasting in N, the selector, the retarder, the speed zones, a group switched off), then the same through the keys in the truck's cab and the console's switches. Then the ways a trainee could get stuck. Switching machines while moving, from a drill, rolled over or on an imported site. Starting the drills from the keyboard and the gamepad (every pad button parked and driving). An assessed run and its replay (keys that would move a machine are held back). ⌫ in a drill and mid-haul. ⇧P back from a site.
+- **journey:** first **rules**: each rule of the assessed run fed made-up observations (`assessment.ts` and `zones.ts` straight from the dev server: horn signals, both pedals, coasting in N, the selector, the retarder, the speed zones, a group switched off), then the same through the keys in the truck's cab and the console's switches. Then **aar**, the after-action review: a made-up 60 s run with three deductions, its marks, jumps, speeds, notes and CSV, then in the cab Space, ← →, ↑ ↓ and R on the replay, the console's notes and controls, the free camera flying (W, E) while the machine stays put, saving with the notes, and ⇧G leaving it. Then the ways a trainee could get stuck. Switching machines while moving, from a drill, rolled over or on an imported site. Starting the drills from the keyboard and the gamepad (every pad button parked and driving). An assessed run and its replay (keys that would move a machine are held back). ⌫ in a drill and mid-haul. ⇧P back from a site.
 - **haul:** the haul drill end to end with an autopilot (through `mine.drive` and `mine.simulate`, so it is the same every time). It drives three loads: spot, load, check the payload, horn and skim on the overload, haul, tip in the bay. Each load must be in the band and score over 80 %.
 
 The exit code is the number of failures (0 = all passed).
@@ -525,12 +525,25 @@ The guidance is hidden on the sand table (it would be the size of a building the
 
 When the run ends, the record is saved: in the app as JSON and CSV in `~/Library/Application Support/viture-open-walker/runs/`, and in a plain browser as two downloads. The JSON holds the operator, the start time, the score, the checklist, every event (time, rule, severity, text, place), a summary, the conditions, and the track at 10 Hz (position, attitude, blade, ripper, speed, engine speed and the operator's head direction). The CSV is the event list with the score, for a spreadsheet.
 
-**Replay (⇧G).** Plays the last run back: the dozer drives as it did, a beam from the seat shows where the operator was looking, and the events come up on the card as they happened. While it plays, the views, 360°, guidance, lights and sound keys work; keys that would move a machine (drive, drills, ⌫, M, G) only say *a replay is playing*. **⇧G** again (or the console) stops it and puts the machine back where you left it. The console can also replay a saved record.
+**Replay and after-action review (⇧G).** Plays the last run back: the machine drives as it did, a beam from the seat shows where the operator was looking, and the events come up on the card as they happened. It starts at 2× in the chase view. A glass timeline below the windscreen shows who ran it, the score, the time and the speed, a bar with every deduction (a diamond coloured by severity: yellow minor, orange moderate, red major, crimson critical) and the instructor's notes (cyan flags), the playhead, and the last event. While it plays, these keys run the review:
+
+| Key | Gamepad | In a replay |
+|---|---|---|
+| **Space** | **A** | pause / play (at the end: from the start) |
+| **←** / **→** | d-pad left / right | back / on 5 s (hold to keep going) |
+| **↑** / **↓** | **LB** / **RB** | the previous / next mark: a deduction or a note. It lands 3 s before it, so you see it coming, and says what it is |
+| **R** | **R3** | speed: 0.5× · 1× · 2× · 4× |
+| **U** | **X** | the views, with a **free camera** after the sand table: **W A S D** fly, **Q** / **E** down / up, **J** / **L** turn, **I** / **K** climb, **Z** / **⇧Z** slower / faster (left stick flies, right stick turns and climbs). It stays above the ground and is only offered in a replay |
+
+The views, 360°, guidance, lights and sound keys work too; keys that would move a machine (drive, drills, ⌫, M, G) only say *a replay is playing*. **⇧G** again (or the console) stops it, leaves the free camera and puts the machine back where you left it. The console can also replay a saved record, and **Save record** during a replay saves it again with the notes added in the review.
+
+**Instructor's notes.** The instructor can pin a note to a moment from the console: during a run (at the run's clock and the machine's place) or during a replay (at the playhead). Notes are marks on the timeline, come up on the card as the replay passes them (✎), are kept in the JSON record (`notes`: time, text, place) and are rows in the CSV (severity `note`, rule `instructor`).
 
 **Instructor console (P).** **P** opens a second window on the laptop's own screen, for an instructor sitting beside the operator (in a plain browser it opens `instructor.html` in a new tab). It talks to the cab through the main process and shows, live:
 
 - **A top-down map** of the whole pit or site: hillshade with contours, plus a 1 m-contour close-up round the machine. On it are the machine being driven (the dozer, or the truck's two units) and where the operator is looking, its trail, the crest near it, other machines, people, and where each deduction happened. Drag to pan, scroll to zoom; **Follow**, **Whole site** and **Refresh map** (fetch the ground again, with the soil you've pushed) are above it.
-- **Assessed run:** the operator's name, start / end, the score and checklist as they go, the event list, **Save record**, **Replay last run**, **Replay a file…** and **Runs folder**.
+- **Assessed run:** the operator's name, start / end, the score and checklist as they go, the event list, **Save record**, **Replay last run**, **Replay a file…** and **Runs folder**. Below them, **Add note** pins the instructor's note to this moment of the run or the replay; the notes are listed with their time, and **×** takes one out.
+- **After-action review** (while a replay runs): a timeline to click or drag to any moment, with every deduction and note on it (hover for what it was; click one to land 3 s before it), **⏮ Mark** / **Mark ⏭**, **−5 s** / **+5 s**, **Play** / **Pause** and the speed, and the time with the next mark.
 - **Inject:** a worker into the rear blind spot, beside either track, in front, or across the path; **Clear**; the hydraulic and overheating faults; fog and night; the proximity system; a message to the cab's task card.
 - **Rules:** a switch for each group of rules (pre-start checks, belt, horn, horn signals, speed zones, both pedals, the selector, the retarder, the crest, slopes, collisions, people, lights, faults, the dozer's and the truck body's rules, the haul drill's own). A group switched off isn't marked. The switches are kept for the next run, a run in progress notes the change, and the record's summary lists what was off (`rules_off`). Striking a person and a rollover always count.
 - **Machine:** engine, driving, speed and the limit where it is, blade and blade load, ripper, the ground, the nearest crest, where the operator is looking, the drill. In the truck: payload against the rated load, body angle, the selector and the retarder. **Switch to the truck / dozer** puts the trainee in the other machine.

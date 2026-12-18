@@ -6,7 +6,7 @@ import { directionFromAngles } from '../screens/VirtualScreen';
 export interface GuideState {
   driving: boolean;
   source: 'keys' | 'pad' | null;
-  view: 'cab' | 'chase' | 'table';
+  view: 'cab' | 'chase' | 'table' | 'free';
   seeThrough: boolean;
   drill: string;
   gear: string;
@@ -96,7 +96,7 @@ const COLUMNS: Section[][] = [
       title: 'VIEW',
       color: '#6ec8ff',
       rows: [
-        { keys: ['U'], codes: ['KeyU'], label: 'Cab · chase · table', pad: 'X', value: (s) => ({ cab: 'Cab', chase: 'Chase', table: 'Table' })[s.view] },
+        { keys: ['U'], codes: ['KeyU'], label: 'Cab · chase · table', pad: 'X', value: (s) => ({ cab: 'Cab', chase: 'Chase', table: 'Table', free: 'Free' })[s.view] },
         { keys: ['Z', '⇧Z'], codes: ['KeyZ', ''], label: 'Zoom out / in', pad: 'LT RT' },
         { keys: ['I', 'K'], codes: ['KeyI', 'KeyK'], label: 'Seat / height', pad: 'D-pad ↕' },
         { keys: ['J', 'L'], codes: ['KeyJ', 'KeyL'], label: 'Orbit', pad: 'D-pad ↔' },

@@ -314,3 +314,120 @@ h2 button.small {
   opacity: 0.65;
   text-decoration: line-through;
 }
+
+/* After-action review: the timeline with its marks, and the instructor's notes. */
+.timeline {
+  position: relative;
+  height: 34px;
+  margin: 6px 4px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+.tlbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 15px;
+  height: 4px;
+  border-radius: 2px;
+  background: #2a343a;
+  overflow: hidden;
+}
+.tlfill {
+  height: 100%;
+  width: 0;
+  background: #3a7f99;
+}
+.tlhead {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  margin-left: -1px;
+  background: #fff;
+  border-radius: 1px;
+  pointer-events: none;
+}
+.tlmark {
+  position: absolute;
+  top: 12px;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  padding: 0;
+  border: 1px solid #0008;
+  border-radius: 2px;
+  transform: rotate(45deg);
+}
+.tlmark.minor {
+  background: #ffd23a;
+}
+.tlmark.moderate {
+  background: #ff9a3a;
+}
+.tlmark.major {
+  background: #ff5a4a;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  top: 11px;
+}
+.tlmark.critical {
+  background: #ff2a6a;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  top: 10px;
+}
+.tlmark.note {
+  background: #41f0ff;
+  top: 0;
+  width: 8px;
+  height: 11px;
+  margin-left: -4px;
+  border-radius: 1px 1px 4px 4px;
+  transform: none;
+}
+.tlmark:hover {
+  outline: 2px solid #fff;
+}
+.tlctl button {
+  flex: 1;
+  padding: 5px 4px;
+}
+.tlctl select {
+  flex: 0 0 64px;
+}
+.tlnow {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tlnow b {
+  color: var(--text);
+}
+.notes {
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+}
+.notes li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  color: #bff7ff;
+}
+.notes time {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.notes .x {
+  margin-left: auto;
+  padding: 0 7px;
+  border: none;
+  color: var(--dim);
+}

@@ -144,6 +144,14 @@ export interface Observed {
 /** One sample of the track (10 Hz): enough to put the machine and the operator's head back. */
 export type Sample = [t: number, x: number, y: number, z: number, yaw: number, pitch: number, roll: number, lift: number, tilt: number, ripper: number, speed: number, rpm: number, headYaw: number, headPitch: number, machine?: number];
 
+/** An instructor's note on a run, at a moment of it (s from the start) and where the machine was. */
+export interface Note {
+  t: number;
+  text: string;
+  x: number;
+  z: number;
+}
+
 export interface RunRecord {
   version: 1;
   app: 'Viture Open Walker · Dozer Cab';
@@ -157,6 +165,8 @@ export interface RunRecord {
   summary: Record<string, number | string>;
   conditions: string[];
   track: Sample[];
+  /** The instructor's notes (added live or in the after-action review), in time order. */
+  notes?: Note[];
 }
 
 const HZ = 10;
@@ -205,6 +215,8 @@ export class Assessment {
   private lastMachine = '';
   /** What the scene adds to the record's summary (the haul drill's loads, say). */
   readonly extra: Record<string, number | string> = {};
+  /** The instructor's notes on this run (the console's note box while it runs). */
+  readonly notes: Note[] = [];
   /** Rule groups (RULES ids) the instructor switched off: nothing in them is charged. */
   readonly off = new Set<string>();
   /** When the horn was pressed (s), the latest last. */
@@ -232,6 +244,7 @@ export class Assessment {
     this.gaugesT = 0;
     this.lastLeft = this.lastRight = this.lastBack = this.lastHorn = this.lastPanel = -1e9;
     this.blasts.length = 0;
+    this.notes.length = 0;
     this.overT = this.bothT = this.coastT = this.noRetT = this.brakeDownT = 0;
     this.stoppedSince = 0;
     this.moving = false;
@@ -287,6 +300,12 @@ export class Assessment {
   penalty(rule: string, sev: Severity, text: string, o: Observed, cooldown = 0): void {
     if (!this.active || this.phase !== 'operating') return;
     this.charge(rule, sev, text, o, cooldown);
+  }
+
+  /** An instructor's note at this moment of the run (kept in the record, shown in the review). */
+  annotate(o: Observed, text: string): void {
+    if (!this.active) return;
+    addNote(this.notes, { t: r2(this.now), text, x: r2(o.x), z: r2(o.z) });
   }
 
   note(o: Observed, what: string): void {
@@ -573,6 +592,7 @@ export class Assessment {
       },
       conditions: [...this.conditions],
       track: this.track.slice(),
+      notes: this.notes.slice(),
     };
   }
 
@@ -580,7 +600,11 @@ export class Assessment {
   static csv(r: RunRecord): string {
     const q = (s: string) => `"${s.replace(/"/g, '""')}"`;
     const rows = ['time_s,severity,rule,text,x,z'];
-    for (const e of r.events) rows.push([e.t, e.severity, e.rule, q(e.text), e.x, e.z].join(','));
+    // The events and the instructor's notes, in time order.
+    const all: Array<[number, string, string, string, number, number]> = r.events.map((e) => [e.t, e.severity, e.rule, e.text, e.x, e.z]);
+    for (const n of r.notes ?? []) all.push([n.t, 'note', 'instructor', n.text, n.x, n.z]);
+    all.sort((a, b) => a[0] - b[0]);
+    for (const [t, sev, rule, text, x, z] of all) rows.push([t, sev, rule, q(text), x, z].join(','));
     rows.push('');
     rows.push(`score,${r.score}`);
     rows.push(`passed,${r.passed ? 'yes' : 'no'}`);
@@ -603,21 +627,71 @@ export class Replay {
   playing = false;
   private i = 0;
   private ev = 0;
-  constructor(readonly record: RunRecord) {}
+  private nt = 0;
+  constructor(readonly record: RunRecord) {
+    record.notes ??= [];
+  }
+
+  /** The notes, in time order (the record's own list: a note added here is saved with it). */
+  get notes(): Note[] {
+    return this.record.notes!;
+  }
+
+  /** The deductions and the notes, in time order: what the timeline marks and ↑ ↓ jump between. */
+  marks(): Mark[] {
+    const out: Mark[] = [];
+    for (const e of this.record.events) if (e.severity !== 'info') out.push({ t: e.t, kind: e.severity, text: e.text });
+    for (const n of this.notes) out.push({ t: n.t, kind: 'note', text: n.text });
+    return out.sort((a, b) => a.t - b.t);
+  }
+
+  /** To the next (+1) or previous (-1) mark, LEAD s before it so it can be seen happen; false if there is none. */
+  jump(dir: 1 | -1): Mark | null {
+    const at = this.t + LEAD;
+    const ms = this.marks();
+    const m = dir > 0 ? ms.find((x) => x.t > at + 0.05) : [...ms].reverse().find((x) => x.t < at - 0.05);
+    if (!m) return null;
+    this.seek(m.t - LEAD);
+    return m;
+  }
+
+  /** Next playback speed. */
+  nextRate(): number {
+    this.rate = RATES[(RATES.indexOf(this.rate) + 1) % RATES.length];
+    return this.rate;
+  }
+
+  /** Add a note at this moment of the replay (where the machine is in it). */
+  annotate(text: string): Note {
+    const tr = this.record.track;
+    let k = 0;
+    while (k < tr.length - 1 && tr[k + 1][0] <= this.t) k++;
+    const s = tr[k];
+    const n: Note = { t: r2(this.t), text, x: s ? s[1] : 0, z: s ? s[3] : 0 };
+    addNote(this.notes, n);
+    // Passed already: it shows from the next time it is passed.
+    this.nt = this.notes.filter((x) => x.t <= this.t).length;
+    return n;
+  }
 
   get duration(): number {
     const tr = this.record.track;
     return tr.length ? tr[tr.length - 1][0] : 0;
   }
 
-  /** Advance; returns the pose now (interpolated) and the events passed. */
+  /** Advance (while playing); returns the pose now (interpolated) and the events and notes passed. */
   step(dt: number, events: RunEvent[]): Sample | null {
     const tr = this.record.track;
     if (!tr.length) return null;
-    this.t = Math.min(this.duration, this.t + dt * this.rate);
+    if (this.playing) this.t = Math.min(this.duration, this.t + dt * this.rate);
     while (this.i < tr.length - 2 && tr[this.i + 1][0] <= this.t) this.i++;
     const ev = this.record.events;
     while (this.ev < ev.length && ev[this.ev].t <= this.t) events.push(ev[this.ev++]);
+    const notes = this.notes;
+    while (this.nt < notes.length && notes[this.nt].t <= this.t) {
+      const n = notes[this.nt++];
+      events.push({ t: n.t, rule: 'note', severity: 'info', text: `✎ ${n.text}`, x: n.x, z: n.z });
+    }
     if (this.t >= this.duration) this.playing = false;
     const a = tr[this.i];
     const b = tr[Math.min(tr.length - 1, this.i + 1)];
@@ -644,5 +718,24 @@ export class Replay {
     while (this.i < tr.length - 2 && tr[this.i + 1][0] <= this.t) this.i++;
     const ev = this.record.events;
     while (this.ev < ev.length && ev[this.ev].t <= this.t) this.ev++;
+    this.nt = this.notes.filter((n) => n.t <= this.t).length;
   }
+}
+
+/** A point on the replay's timeline: a deduction (its severity) or an instructor's note. */
+export interface Mark {
+  t: number;
+  kind: Severity | 'note';
+  text: string;
+}
+
+/** Playback speeds (R in the replay), and how far before a mark a jump lands (s). */
+const RATES = [0.5, 1, 2, 4];
+const LEAD = 3;
+
+/** Insert a note in time order. */
+function addNote(list: Note[], n: Note): void {
+  let i = list.length;
+  while (i > 0 && list[i - 1].t > n.t) i--;
+  list.splice(i, 0, n);
 }

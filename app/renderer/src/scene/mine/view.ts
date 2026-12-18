@@ -24,10 +24,14 @@ import { Simplex } from './noise';
  *  - cab: the operator's seat (seat and field of view adjustable);
  *  - chase: life size, from behind and above the dozer; turn your head to look
  *    round, and in 6DoF walk round it (head movement is magnified);
- *  - table: the mine cut out as a sand table in front of you, to walk round.
+ *  - table: the mine cut out as a sand table in front of you, to walk round;
+ *  - free: in a replay only (the after-action review), a camera flown anywhere, life size.
  */
-export type ViewMode = 'cab' | 'chase' | 'table';
+export type ViewMode = 'cab' | 'chase' | 'table' | 'free';
 const MODES: ViewMode[] = ['cab', 'chase', 'table'];
+/** The free camera's speed (m/s): to start with, and its range (Z / ⇧Z). */
+const FREE_SPEED = 10;
+const FREE_SPEEDS = [2, 60] as const;
 
 export interface ViewPrefs {
   mode: ViewMode;
@@ -102,6 +106,14 @@ export class ViewRig {
   readonly shadowCentre = new Vector3();
   /** Tell the user (throttled while a control is held). */
   onToast: (msg: string) => void = () => {};
+  /** The free camera may be chosen (a replay plays), and what flies it this frame (each -1..1). */
+  freeOk = false;
+  readonly fly = { fwd: 0, side: 0, rise: 0, turn: 0 };
+  /** The free camera: where it is, which way it faces (0 = -Z), how fast it flies (m/s). */
+  readonly freePos = new Vector3();
+  freeYaw = 0;
+  private freeSpeed = FREE_SPEED;
+  private freeFresh = true;
 
   /** Chase: smoothed heading, orbit offset from straight behind, aim point, camera lift for the ground. */
   private chaseYaw = 0;
@@ -175,22 +187,32 @@ export class ViewRig {
 
   next(): void {
     const p = this.prefs;
-    p.mode = MODES[(MODES.indexOf(p.mode) + 1) % MODES.length];
-    this.chaseFresh = this.tableFresh = true;
-    save(p);
+    const modes: ViewMode[] = this.freeOk ? [...MODES, 'free'] : MODES;
+    p.mode = modes[(modes.indexOf(p.mode) + 1) % modes.length];
+    this.chaseFresh = this.tableFresh = this.freeFresh = true;
+    // The free camera is the replay's: the views kept for next time are the others.
+    if (p.mode !== 'free') save(p);
     this.onToast(
       p.mode === 'cab'
         ? 'Cab view · Z / ⇧Z field of view · I / K seat forward / back · U: next view'
         : p.mode === 'chase'
           ? 'Chase view · Z / ⇧Z distance · I / K height · J / L round · U: next view'
-          : 'Sand table · Z / ⇧Z scale · I / K table height · J / L turn · U: next view',
+          : p.mode === 'table'
+            ? 'Sand table · Z / ⇧Z scale · I / K table height · J / L turn · U: next view'
+            : 'Free camera · W A S D fly · Q / E down / up · J / L turn · Z / ⇧Z speed · U: next view',
     );
+  }
+
+  /** Leave the free camera (the replay is over): back to the chase view. */
+  endFree(): void {
+    this.freeOk = false;
+    if (this.prefs.mode === 'free') this.set({ mode: 'chase' });
   }
 
   set(p: Partial<ViewPrefs>): void {
     Object.assign(this.prefs, p);
-    this.chaseFresh = this.tableFresh = true;
-    clampPrefs(this.prefs);
+    this.chaseFresh = this.tableFresh = this.freeFresh = true;
+    clampPrefs(this.prefs, this.freeOk);
   }
 
   /** Held camera controls, once per frame. */
@@ -208,6 +230,10 @@ export class ViewRig {
     if (p.mode === 'cab') {
       p.fov *= Math.exp(c.zoom * 0.7 * dt);
       p.seat -= c.up * 0.8 * dt;
+    } else if (p.mode === 'free') {
+      this.freeSpeed = clamp(this.freeSpeed * Math.exp(c.zoom * 0.9 * dt), FREE_SPEEDS[0], FREE_SPEEDS[1]);
+      this.freePos.y += c.up * 6 * dt;
+      this.freeYaw = wrap(this.freeYaw - c.side * 1.3 * dt);
     } else if (p.mode === 'chase') {
       p.chaseDist *= Math.exp(c.zoom * 0.9 * dt);
       p.chaseEl += c.up * 30 * dt;
@@ -228,6 +254,7 @@ export class ViewRig {
       return `Cab: field of view ×${p.fov.toFixed(2)} · seat ${cm === 0 ? 'as built' : cm > 0 ? `${cm} cm back` : `${-cm} cm forward`}`;
     }
     if (p.mode === 'chase') return `Chase: ${p.chaseDist.toFixed(0)} m · ${p.chaseEl.toFixed(0)}° up · ${Math.round((this.chaseAz * 180) / Math.PI)}° round`;
+    if (p.mode === 'free') return `Free camera: ${this.freeSpeed.toFixed(0)} m/s`;
     return `Sand table: 1:${p.tableScale.toFixed(0)} · ${Math.round(2 * TABLE_HX * p.tableScale)} m across`;
   }
 
@@ -255,6 +282,8 @@ export class ViewRig {
       this.shadowCentre.set(s.x - Math.sin(s.yaw) * 1.5, s.y + 2, s.z - Math.cos(s.yaw) * 1.5);
     } else if (p.mode === 'chase') {
       this.chase(s, head, dt);
+    } else if (p.mode === 'free') {
+      this.free(s, dt);
     } else {
       this.table(s, dt);
     }
@@ -299,6 +328,32 @@ export class ViewRig {
     // Sharp shadows over what's in view round the dozer (in steps, so the box isn't resized every frame).
     this.shadowHalf = Math.max(16, Math.ceil((p.chaseDist * 0.9) / 8) * 8);
     this.shadowCentre.set(s.x, s.y + 2, s.z);
+  }
+
+  /** The free camera: from where the view was, flown with the keys or sticks, kept above the ground. */
+  private free(s: ViewSubject, dt: number): void {
+    const pos = this.freePos;
+    if (this.freeFresh) {
+      this.freeFresh = false;
+      pos.setFromMatrixPosition(this.cab);
+      const back = this.v.setFromMatrixColumn(this.cab, 2);
+      this.freeYaw = Math.atan2(back.x, back.z);
+    }
+    const f = this.fly;
+    this.freeYaw = wrap(this.freeYaw - f.turn * 1.4 * dt);
+    const sy = Math.sin(this.freeYaw);
+    const cy = Math.cos(this.freeYaw);
+    const sp = this.freeSpeed * dt;
+    // Forward is (-sin, -cos), right (cos, -sin).
+    pos.x += (-sy * f.fwd + cy * f.side) * sp;
+    pos.z += (-cy * f.fwd - sy * f.side) * sp;
+    pos.y += f.rise * 0.6 * sp;
+    pos.y = Math.max(pos.y, s.height(pos.x, pos.z) + 1.2);
+    this.cab.makeTranslation(pos.x, pos.y, pos.z).multiply(this.m.makeRotationY(this.freeYaw));
+    this.near = 0.1;
+    this.far = 12000;
+    this.shadowHalf = 40;
+    this.shadowCentre.set(pos.x - sy * 25, s.height(pos.x - sy * 25, pos.z - cy * 25) + 2, pos.z - cy * 25);
   }
 
   /**
@@ -448,8 +503,8 @@ export class ViewRig {
   }
 }
 
-function clampPrefs(p: ViewPrefs): void {
-  if (!MODES.includes(p.mode)) p.mode = 'cab';
+function clampPrefs(p: ViewPrefs, free = false): void {
+  if (!MODES.includes(p.mode) && !(free && p.mode === 'free')) p.mode = 'cab';
   for (const k of Object.keys(LIMITS) as (keyof typeof LIMITS)[]) {
     const v = p[k];
     p[k] = typeof v === 'number' && Number.isFinite(v) ? clamp(v, LIMITS[k][0], LIMITS[k][1]) : DEFAULTS[k];

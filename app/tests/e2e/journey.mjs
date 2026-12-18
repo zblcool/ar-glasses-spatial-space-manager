@@ -26,6 +26,7 @@ import {
   train,
   until,
 } from './lib.mjs';
+import { aar as aarSection } from './aar.mjs';
 import { rules as rulesSection } from './rules.mjs';
 
 // Page conditions, as expressions.
@@ -42,8 +43,9 @@ async function driveOff(page, truck) {
 }
 
 export const SECTIONS = {
-  // (The assessed run's rules: rules.mjs.)
+  // (The assessed run's rules: rules.mjs. The after-action review: aar.mjs.)
   rules: rulesSection,
+  aar: aarSection,
   async truck(page, r) {
     await pressUntil(page, 'm', machineIs('truck'));
     let s = await state(page);
