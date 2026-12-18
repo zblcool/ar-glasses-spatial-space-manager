@@ -405,6 +405,13 @@ export class Training {
     this.buildMarks(d, y);
     this.group.visible = true;
     this.nextMap = 0;
+    return this.startPose(i);
+  }
+
+  /** Where drill i puts the dozer (mine frame, yaw), without laying anything out: ⌫ during a drill. */
+  startPose(i = this.current): { x: number; z: number; yaw: number } {
+    const d = DRILLS[Math.max(0, i)];
+    const y = YARDS[d.yard];
     const [x, z] = this.world(y, d.start.a, d.start.b);
     // Along the bench (a), or across it (b: the bench axis turned a quarter left).
     const fx = (d.start.across ? -y.uz * Math.sign(y.ux) : y.ux) * d.start.face;

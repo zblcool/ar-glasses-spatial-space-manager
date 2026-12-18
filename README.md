@@ -325,8 +325,9 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **↑** / **↓** | right stick pull back / push forward | raise / lower the blade (−0.45 m into the ground to +1.3 m) |
 | **←** / **→** | right stick left / right | tilt the blade (one corner lower to cut a slope or a ditch) |
 | **Q** / **E** | **LB** / **RB** | gear down / up: 1st to 3rd, about 3.6 / 6.5 / 11.5 km/h forward, a bit more in reverse |
-| **⌫** | **Back** | start over: the dozer goes back to where it started (the soil you moved stays moved) |
-| **N** (or **⇧N**) | **Y** | sound on / off |
+| **⌫** | **Back** | start over: the dozer goes back to where it started, or to the drill's start during a drill (the soil you moved stays moved; **⇧T** lays the drill out again) |
+| **N** (or **⇧N**) | | sound on / off |
+| **M** | **Y** | climb across to the truck (at a standstill) |
 | **R** | **R3** | ripper down / up |
 | **Space** | **L3** | horn (people on foot walk clear) |
 | **F** | | work lights |
@@ -338,6 +339,8 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **G** / **⇧G** | | start / end an assessed run · replay the last run (work parked too) |
 | **P** / **⇧P** | | instructor console · import a site survey (work parked too) |
 | **Esc** or **Enter** | **Start** | park (the engine keeps idling). Parked, **Enter** drives again and **Esc** is VOW's again (deselect) |
+
+The gamepad's buttons work parked as well as driving, like the keys: **B** starts a drill, **Y** switches machine, **Back** goes back to the start, **LB** / **RB**, **L3** and **R3** too. Only the sticks need the controls taken (moving one takes them).
 
 **The mine keeps its keys while it is on screen, parked or driving,** so a key never means one thing parked and another driving: W A S D, Q E N T R F X C, Space, the arrow keys and ⌫ belong to the machine, and U Z I K J L Y O G P to the mine's views, 360°, guidance, assessment and console. Parked, the drive and steer keys (W A S D, the arrows) only show a hint (*Enter to drive*); the ripper, horn, lights, belt, drills and grade work parked too. VOW keeps **Tab** (the control center, in place of C / Space), **⇧R** (recenter, in place of R), **H**, **B**, **V**, **3**, **9** / **0**, and **Esc** while parked. Taking the panorama back with **B** parks the machine.
 
@@ -394,7 +397,7 @@ What the dozer can push is its grip on the ground under it against the weight of
 
 The fourth drill, **Ground types**, has six lanes side by side (sand, earth, wet clay, shot rock, road base, rock), each with a low bank to cut level and a windrow to push off the far end: you feel the push limit change from lane to lane, and in the rock lane you have to rip first.
 
-- **Sound.** Everything is synthesised as it plays (`synth.ts`, on the audio thread), and kept quiet. The diesel is built from its six cylinders' firings, so idle has a slightly uneven throb. Add the turbo spooling up under load, the hydraulic pump whining as the blade moves and squealing over relief when you hold the blade against a stop, the drive whine, each track's shoes clanking at the rate they pass (left and right apart), the blade scraping and crackling through soil, a knock when you hit something, and a faint backup alarm from the back. Further off are the nearest haul truck, the excavator, the wind and, in the cab, the fan. Sounds are placed where they come from and turn with your head. In the cab they're muffled by its walls; in the chase view and on the sand table they're open and fade with distance (on the table the mine is heard as from far above). **N** (gamepad **Y**) turns it off. It starts on the first key press or click (browsers hold audio back until then) and stops while the mine isn't showing.
+- **Sound.** Everything is synthesised as it plays (`synth.ts`, on the audio thread), and kept quiet. The diesel is built from its six cylinders' firings, so idle has a slightly uneven throb. Add the turbo spooling up under load, the hydraulic pump whining as the blade moves and squealing over relief when you hold the blade against a stop, the drive whine, each track's shoes clanking at the rate they pass (left and right apart), the blade scraping and crackling through soil, a knock when you hit something, and a faint backup alarm from the back. Further off are the nearest haul truck, the excavator, the wind and, in the cab, the fan. Sounds are placed where they come from and turn with your head. In the cab they're muffled by its walls; in the chase view and on the sand table they're open and fade with distance (on the table the mine is heard as from far above). **N** (**⇧N** in the truck) turns it off. It starts on the first key press or click (browsers hold audio back until then) and stops while the mine isn't showing.
 - **Everything is generated in code** (terrain, models, textures, sky, sound): no downloads and no licences. The mine is built the first time you open it (a few seconds; a toast says so) and kept until the app quits. Its code is in `renderer/src/scene/mine/` and loads only when you open it.
 - **How it's drawn.** The mine is a separate pass with its own clip planes (0.1 m to 12 km), ACES tone mapping, sun shadows and haze. Then the depth buffer is cleared and the workspace is drawn on top, so a cab pillar never hides a screen. Sun shadows are rendered once per frame, not once per eye. The view rig (`view.ts`) is a matrix in front of the head's: the cab, the chase camera, or the room-to-mine transform of the sand table (with a scale in it). On the table, four clip planes cut the mine to the table's edges, and the table's sides and board are drawn after, unclipped. Cinema dims the mine like the panorama, and see-through replaces it. The grid and the floating scenery are hidden while you're in the cab; their own settings are kept.
 - **How the ground works.** Within 48 m of the dozer the ground is a fine 0.5 m mesh (`ground.ts`) that the blade reshapes; it follows the dozer, and what you've pushed is copied into the coarse pit mesh as it moves on. The soil step runs at a steady 30 Hz, so it behaves the same at any frame rate. The driving (`vehicle.ts`) runs in steps of at most 1/60 s.
@@ -413,24 +416,26 @@ The mine has a second machine to drive: a generic 40 t articulated dump truck (*
 | **Enter** | **Start** | take the controls (cranks the engine the first time) · again: park (N, park brake) |
 | **E** / **Q** | **RB** / **LB** | selector F → N → R (changes direction only at a standstill; R sounds the reversing alarm) |
 | **N** | | selector straight to N (neutral): what the loader waits for |
-| **⇧N** | **Y** | sound on / off |
+| **⇧N** | | sound on / off |
 | **W** / **S** | left stick up / down | accelerator / service brake |
 | **A** / **D** | left stick left / right | steer (the hitch folds) |
 | **↑** / **↓** | right stick | raise / lower the body (hold) |
 | **Space** | **L3** | horn (to the loader: "overloaded, come back") |
-| **T** | **B** | start the haul drill (again) |
-| **⌫** | **Back** | back to the start (the drill's start if it is on), empty, body down |
-| **M** | | back to the dozer |
+| **T** / **⇧T** | **B** | start the haul drill / start it over (all three loads) |
+| **⌫** | **Back** | back to the start, empty, body down. During the haul drill: back to the drill's start to do **this load again** (the loads already dumped keep their scores) |
+| **M** | **Y** | back to the dozer (at a standstill) |
 
 The views (**U**, chase, sand table), the AR guidance, assessed runs, replay and the instructor console work in the truck as in the dozer. The 360° cameras and see-through belong to the dozer. The key guide shows the truck's keys and a payload bar.
 
 **The haul drill (T in the truck).** This drill is laid out on the pit floor of the built-in pit (`scene/mine/haul.ts`). A **wheel loader** (generic 25 t class, about a 6 m³ bucket, `loader.ts`) works a muck pile of shot rock. It runs the V-pattern loading cycle by itself: it digs, backs out turning, drives in to the truck's side raising the arms, tips the bucket over the body, and backs away. It is a high-lift loader (the arm pivot at 2.4 m, 3.5 m arms): it lifts the bucket clear of the rim *before* it closes in, dumps from above the body and keeps the bucket up and curled back until it has backed off, so nothing passes through the body's sides (checked vertex by vertex against the body's walls, floor and chassis in every phase). You haul three loads:
 
 1. **To the loader.** Follow the cyan chevrons on the ground (their tips point the way to go). The limit is 30 km/h, and 10 km/h within 25 m of the loading and dump zones.
-2. **Spot.** Stop with the front wheels on the green bar beside the loader. You have 2.5 m along and 1.5 m across, the truck must be straight, and the selector in **N** (**N**, or **Q** from F). The loader only comes in to a truck that is spotted, still and in neutral.
+2. **Spot.** Stop with the front wheels on the green bar beside the loader. You have 2.5 m along and 1.5 m across, the truck must be straight, and the selector in **N** (**N**, or **Q** from F). The loader only comes in to a truck that is spotted, still and in neutral. (If you press the accelerator with the selector in N and nothing happens, the card says so: **E** for forward, **Q** for reverse.)
 3. **Load.** The loader puts in four passes. Keep still: moving while it is at the truck is a major event. Watch the payload climb on the display. When it is done, it toots twice.
 4. **Check the payload.** Look at the payload display. The check is ticked once you have looked at it for most of a second. On the second load the loader overfills the truck (43–44 t). The display and the card say **OVERLOADED**: sound the horn (**Space**) and the loader comes back and skims the extra off with its bucket, back into the band.
 5. **Haul to the dump bay.** Follow the amber chevrons round to the numbered bay (one per load). Stop heading into the bay with the front wheels on its green bar, brake on. Raise the body (hold **↑**): the rock slides out behind the tail into the marked box and builds a real heap in the ground. Then lower the body fully (**↓**) before you move off.
+
+Starting the drill (**T** or **⇧T**) takes away the heaps tipped in the bays last time, so every load lands on bare, level floor.
 
 Each load is scored on five things: the spot (25 %), the payload in the band (25 %), the check (10 %), where it landed against the box (25 %) and the truck kept level while tipping (15 %). The task card shows the step, the payload against the band and the last load's result. At the end it shows the loads, the tonnes hauled and the average score. In an assessed run the drill's events are charged as well:
 
@@ -492,7 +497,7 @@ The guidance is hidden on the sand table (it would be the size of a building the
 
 When the run ends, the record is saved: in the app as JSON and CSV in `~/Library/Application Support/viture-open-walker/runs/`, and in a plain browser as two downloads. The JSON holds the operator, the start time, the score, the checklist, every event (time, rule, severity, text, place), a summary, the conditions, and the track at 10 Hz (position, attitude, blade, ripper, speed, engine speed and the operator's head direction). The CSV is the event list with the score, for a spreadsheet.
 
-**Replay (⇧G).** Plays the last run back: the dozer drives as it did, a beam from the seat shows where the operator was looking, and the events come up on the card as they happened. **⇧G** again (or the console) stops it and puts the machine back where you left it. The console can also replay a saved record.
+**Replay (⇧G).** Plays the last run back: the dozer drives as it did, a beam from the seat shows where the operator was looking, and the events come up on the card as they happened. While it plays, the views, 360°, guidance, lights and sound keys work; keys that would move a machine (drive, drills, ⌫, M, G) only say *a replay is playing*. **⇧G** again (or the console) stops it and puts the machine back where you left it. The console can also replay a saved record.
 
 **Instructor console (P).** **P** opens a second window on the laptop's own screen, for an instructor sitting beside the operator (in a plain browser it opens `instructor.html` in a new tab). It talks to the cab through the main process and shows, live:
 
@@ -508,7 +513,7 @@ When the run ends, the record is saved: in the app as JSON and CSV in `~/Library
 - **Point clouds:** text `.xyz` / `.csv` / `.txt` / `.pts`, with or without a header (x y z, optional r g b), and `.ply` (ASCII or binary, with colours). The points are gridded by inverse-distance weighting at a cell suited to their spacing.
 - **LandXML** (`.xml`): TIN surfaces, in metres or feet. The existing-ground surface becomes the ground. A design surface (named like *design*, *FG*, *finished*) becomes the target for the lightbars and the cut / fill halo, and the card shows how far the ground is from it.
 
-The survey is cropped to 400 × 400 m round its middle, on cells of 0.5 m or more (at most 900 × 900). Gaps are filled, and heights are made relative to the start: the flattest spot near the middle, or near the design. Beyond the survey the ground eases to its edge height within 70 m, and you can drive up to 40 m past it. On a site, the ground is earth with patches of sand and clay (a survey can't tell); steep faces are rock. The trucks, the props and the drills are left out. The task card shows the file, its format and coordinate system, and what was filled in. The console's **Built-in open pit** brings the mine back.
+The survey is cropped to 400 × 400 m round its middle, on cells of 0.5 m or more (at most 900 × 900). Gaps are filled, and heights are made relative to the start: the flattest spot near the middle, or near the design. Beyond the survey the ground eases to its edge height within 70 m, and you can drive up to 40 m past it. On a site, the ground is earth with patches of sand and clay (a survey can't tell); steep faces are rock. The trucks, the props and the drills are left out. The task card shows the file, its format and coordinate system, and what was filled in. **⇧P** again (or the console's **Built-in open pit**) brings the mine back. The articulated truck, the haul drill and the drill yards are in the built-in pit, so **M** and **T** on a site say so and point you to **⇧P**.
 
 **Sample sites.** There's no survey to hand? Four samples, generated by `node app/scripts/make-sample-sites.mjs` (deterministic, no dependencies), are in `app/assets/public/sites/` and on the console's buttons:
 

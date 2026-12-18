@@ -267,16 +267,16 @@ export class DriveInput {
       const moved = lx !== 0 || ly !== 0 || rx !== 0 || ry !== 0;
       if (moved && this.source !== 'pad') this.start('pad');
       const pressed = (i: number) => !!pad.buttons[i]?.pressed && !this.padButtons[i];
-      if (this.driving) {
-        if (pressed(4)) this.events.push('gearDown');
-        if (pressed(5)) this.events.push('gearUp');
-        if (pressed(8)) this.events.push('reset');
-        if (pressed(3)) this.events.push('sound');
-        if (pressed(1)) this.events.push('drill');
-        // Sticks pressed in: L3 the horn, R3 the ripper.
-        if (pressed(10)) this.events.push('horn');
-        if (pressed(11)) this.events.push('ripper');
-      }
+      // The buttons do the same parked or driving, as the keys do (only the sticks need the controls).
+      if (pressed(4)) this.events.push('gearDown');
+      if (pressed(5)) this.events.push('gearUp');
+      if (pressed(8)) this.events.push('reset');
+      if (pressed(1)) this.events.push('drill');
+      // Y: climb across to the other machine (M), so a pad alone can reach the truck and its drill.
+      if (pressed(3)) this.events.push('machine');
+      // Sticks pressed in: L3 the horn, R3 the ripper.
+      if (pressed(10)) this.events.push('horn');
+      if (pressed(11)) this.events.push('ripper');
       // A: see through the machine (the 360 view).
       if (pressed(0)) this.events.push('seeThrough');
       // Camera: X next view, d-pad up / down / round, triggers zoom out (left) / in (right).
@@ -289,7 +289,7 @@ export class DriveInput {
         if (this.driving) this.stop();
         else this.start('pad');
       }
-      this.padHorn = this.driving && !!pad.buttons[10]?.pressed;
+      this.padHorn = !!pad.buttons[10]?.pressed;
       this.padButtons = pad.buttons.map((b) => b.pressed);
       if (this.source === 'pad') {
         throttle = -ly;

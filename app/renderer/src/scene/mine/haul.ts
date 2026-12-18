@@ -111,6 +111,8 @@ export class HaulDrill {
   private hint = '';
   private hintColour = '#ffb21a';
   private cycleStart = 0;
+  /** The scene clock at the last update (a cycle's time runs from when it began, not from t = 0). */
+  private now = 0;
   private maxRoll = 0;
   private dumpChunk = 0;
   private landX = 0;
@@ -166,6 +168,7 @@ export class HaulDrill {
 
   /** Lay the drill out and put the truck at its start, empty, body down. */
   start(truck: Hauler, w: World): void {
+    this.clearBays();
     this.active = true;
     this.cycle = 0;
     this.results.length = 0;
@@ -177,8 +180,38 @@ export class HaulDrill {
     this.loader.place(this.loader.ready);
     this.loader.keepFull = true;
     this.loader.begin();
-    this.beginCycle(0);
+    this.beginCycle(this.now);
     this.onToast('Haul drill: drive to the loader (chevrons), stop with the front wheels on the green bar, N while it loads · E: forward · W gas · S brake');
+  }
+
+  /**
+   * A fresh start: the loads tipped in the bays last time are taken away (on site a dozer
+   * would push them over the edge), so the truck stands level and each load lands on bare floor.
+   */
+  private clearBays(): void {
+    const x0 = DUMP_X + DROP.dx - DROP.hx - 6;
+    const x1 = DUMP_X + 3;
+    const z0 = Math.min(...SLOTS) - DROP.hz - 4;
+    const z1 = Math.max(...SLOTS) + DROP.hz + 4;
+    if (this.ground.volume(x0, z0, x1, z1, true) < 0.5) return; // untouched: nothing to redo
+    this.ground.sculpt(x0, z0, x1, z1, (_x, _z, base) => ({ firm: base, loose: 0 }));
+    this.ground.flush();
+  }
+
+  /**
+   * ⌫: this load again, from the drill's start, empty (the loads already dumped stay as scored;
+   * ⇧T lays the whole drill out again). After the last load it only takes the truck back.
+   */
+  retry(truck: Hauler, w: World): void {
+    truck.place(START.x, START.z, W, w);
+    truck.payload = 0;
+    truck.tip = 0;
+    truck.dir = 0;
+    if (!this.active || this.phase === 'done') return;
+    this.loader.place(this.loader.ready);
+    this.loader.keepFull = true;
+    this.loader.begin();
+    this.beginCycle(this.now, true);
   }
 
   stop(): void {
@@ -190,7 +223,7 @@ export class HaulDrill {
     this.status = '';
   }
 
-  private beginCycle(t: number): void {
+  private beginCycle(t: number, fromStart = false): void {
     this.phase = 'toLoader';
     this.passes = 0;
     this.lastPass = 0;
@@ -204,7 +237,7 @@ export class HaulDrill {
     this.dumpedOutside = false;
     this.current = {};
     this.cycleStart = t;
-    this.route = this.cycle === 0 ? [[START.x, START.z], [SPOT.x, SPOT.z]] : this.returnRoute(SLOTS[this.cycle - 1]);
+    this.route = this.cycle === 0 || fromStart ? [[START.x, START.z], [SPOT.x, SPOT.z]] : this.returnRoute(SLOTS[this.cycle - 1]);
     this.routeColour = '#41f0ff';
     this.showSlot(-1);
   }
@@ -247,6 +280,7 @@ export class HaulDrill {
 
   update(f: HaulFrame): void {
     const { t, dt, truck: k } = f;
+    this.now = t;
     this.pour = 0;
     if (!this.active) {
       // Parked, it is still while nothing moves it.
@@ -287,7 +321,7 @@ export class HaulDrill {
                     ? `${(-e.along).toFixed(1)} m short of the bar: creep forward`
                     : `${Math.abs(e.across).toFixed(1)} m off the line: pull round and spot again`;
           } else if (!neutral) {
-            this.hint = 'Spotted · select N (Q) and keep the brake: the loader will not come in otherwise';
+            this.hint = 'Spotted · select N (N, or Q from F) and keep the brake: the loader will not come in otherwise';
             this.hintColour = '#ffb21a';
           } else {
             // Spotted: the loader comes in to this truck.

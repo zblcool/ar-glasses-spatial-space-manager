@@ -116,7 +116,7 @@ async function boot() {
         mine.setBrightness(dim);
         mine.onToast = (msg) => overlay.toast(msg);
         wireMine(mine);
-        if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · B: panorama');
+        if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · T: training drills · M: the truck · B: panorama');
       })
       .catch((err) => {
         console.error(err);

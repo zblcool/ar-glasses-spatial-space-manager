@@ -67,6 +67,10 @@ const TRUCK_TIP = (26 * Math.PI) / 180;
 const TRUCK_TIP_BODY = (14 * Math.PI) / 180;
 /** The truck's speed limit on the benches and the floor (km/h). */
 const TRUCK_LIMIT = 30;
+/** How to get back from an imported site to the built-in pit (the truck and the drills live there). */
+/** What a key may do while a replay plays: look, listen, stop it; the rest would move the machines under it. */
+const REPLAY_KEYS: ReadonlySet<DriveEvent> = new Set<DriveEvent>(['view', 'camera', 'seeThrough', 'guidance', 'sound', 'lights', 'replay', 'instructor', 'site']);
+const BACK_TO_PIT = '⇧P takes you back (or the instructor console)';
 
 /**
  * "Dozer Cab": you sit in the operator's seat of a crawler dozer on a working
@@ -175,6 +179,9 @@ export class MineScene {
   private readonly cardShift = new Matrix4().makeTranslation(ADT_EYE.x - EYE.x, ADT_EYE.y - EYE.y, ADT_EYE.z - EYE.z);
   private lastTip = 0;
   private parkedHintAt = -10;
+  private replayHintAt = -10;
+  /** Last "selector in N" hint (the accelerator pressed in N). */
+  private gasHintAt = -10;
   /** When each machine was last left (its moving parts and screens settle, then stop being drawn). */
   private dozerLeft = -1;
   private truckLeft = 0;
@@ -642,6 +649,16 @@ export class MineScene {
 
   private onEvent(e: DriveEvent): void {
     const v = this.vehicle;
+    if (this.replay && !REPLAY_KEYS.has(e) && !(e === 'neutral' && this.machine === 'dozer')) {
+      // The recording drives the machines: a key that would move them waits until ⇧G stops it.
+      if (e === 'stop') return;
+      if (e === 'start') this.input.stop();
+      if (this.t - this.replayHintAt > 3) {
+        this.replayHintAt = this.t;
+        this.onToast('A replay is playing · ⇧G stops it and gives you the machine back');
+      }
+      return;
+    }
     if (e === 'machine') {
       this.switchMachine();
       return;
@@ -667,14 +684,18 @@ export class MineScene {
         v.shiftGear(e === 'gearUp' ? 1 : -1);
         this.onToast(`Gear ${v.gear}`);
         break;
-      case 'reset':
+      case 'reset': {
         this.tipped = false;
         this.tipT = 0;
-        this.teleport(0, 0, this.terrain.site?.startYaw ?? 0);
-        v.lift = 0;
+        // During a drill: back to the drill's start (the soil stays as you left it; ⇧T lays it out again).
+        const drill = this.training.current >= 0 && !this.terrain.site;
+        const p = drill ? this.training.startPose() : { x: 0, z: 0, yaw: this.terrain.site?.startYaw ?? 0 };
+        this.teleport(p.x, p.z, p.yaw);
+        v.lift = drill ? CARRY_LIFT : 0;
         v.tilt = 0;
-        this.onToast('Dozer back at the start');
+        this.onToast(drill ? "Dozer back at the drill's start · ⇧T: lay the drill out again" : 'Dozer back at the start');
         break;
+      }
       case 'view':
         this.view.next();
         break;
@@ -707,7 +728,7 @@ export class MineScene {
       }
       case 'drill': {
         if (this.terrain.site) {
-          this.onToast('The drill yards are in the built-in pit: the instructor console brings it back');
+          this.onToast(`The drill yards are in the built-in pit: ${BACK_TO_PIT}`);
           break;
         }
         const i = this.training.current + 1;
@@ -758,7 +779,9 @@ export class MineScene {
         this.onInstructor();
         break;
       case 'site':
-        this.onSiteRequest();
+        // On an imported site ⇧P goes back to the built-in pit (no dead end without the console).
+        if (this.terrain.site) this.usePit();
+        else this.onSiteRequest();
         break;
       case 'ripper':
         v.ripperDown = !v.ripperDown;
@@ -829,12 +852,14 @@ export class MineScene {
     this.tipT = 0;
     const k = this.truck;
     if (this.haul.active) {
-      this.haul.start(k, this.world);
-    } else {
-      k.place(TRUCK_PARK.x, TRUCK_PARK.z, TRUCK_PARK.yaw, this.world);
-      k.tip = 0;
-      k.payload = 0;
+      // This load again (the ones dumped stay scored); ⇧T starts the whole drill over.
+      this.haul.retry(k, this.world);
+      this.onToast(this.haul.phase === 'done' ? "Truck back at the haul drill's start · T: the drill again" : `Truck back at the haul drill's start, empty · load ${this.haul.cycle + 1} again · ⇧T: the whole drill over`);
+      return;
     }
+    k.place(TRUCK_PARK.x, TRUCK_PARK.z, TRUCK_PARK.yaw, this.world);
+    k.tip = 0;
+    k.payload = 0;
     k.dir = 0;
     this.onToast('Truck back at its start');
   }
@@ -842,7 +867,7 @@ export class MineScene {
   /** The haul drill (in the truck): to the loader, loaded, to the dump bay; three loads. */
   private startHaul(): void {
     if (this.terrain.site) {
-      this.onToast('The haul drill is in the built-in pit: the instructor console brings it back');
+      this.onToast(`The haul drill is in the built-in pit: ${BACK_TO_PIT}`);
       return;
     }
     if (this.machine !== 'truck' && !this.switchMachine('truck', true)) return;
@@ -865,7 +890,7 @@ export class MineScene {
       return false;
     }
     if (next === 'truck' && this.terrain.site) {
-      this.onToast('The truck is in the built-in pit: the instructor console brings it back');
+      this.onToast(`The truck is in the built-in pit: ${BACK_TO_PIT}`);
       return false;
     }
     const moving = this.machine === 'truck' ? this.truck.speed : Math.abs(this.vehicle.speed);
@@ -982,6 +1007,13 @@ export class MineScene {
       // Replay: the machine where it was; nothing is driven, the soil stays as it is now.
       this.playBack(dt);
     } else if (truck) {
+      // The accelerator in N does nothing: say why (now and then), so the truck never seems stuck.
+      const loading = this.haul.active && this.haul.phase === 'loading';
+      if (k.engaged && k.engine === 'running' && k.dir === 0 && c.throttle > 0.5 && k.speed < 0.3 && !loading && t - this.gasHintAt > 5) {
+        this.gasHintAt = t;
+        const pad = this.input.source === 'pad';
+        this.onToast(`Selector in N: ${pad ? 'RB' : 'E'} for forward, ${pad ? 'LB' : 'Q'} for reverse, then the accelerator`);
+      }
       const n = Math.max(1, Math.ceil(dt * 60 - 1e-6));
       // What slid out of the body over the whole frame (each step reports its own).
       let spilled = 0;
@@ -1726,7 +1758,7 @@ export class MineScene {
   usePit(): void {
     if (!this.terrain.site) return;
     this.useSite(null);
-    this.onToast('Back in the built-in open pit');
+    this.onToast('Back in the built-in open pit · ⇧P: import a site survey');
   }
 
   private useSite(site: SiteSurface | null): void {

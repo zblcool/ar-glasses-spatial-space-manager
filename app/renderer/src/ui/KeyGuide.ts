@@ -72,9 +72,9 @@ const COLUMNS: Section[][] = [
         { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Blade tilt', pad: 'R stick ↔', drive: true },
         { keys: ['Q', 'E'], codes: ['KeyQ', 'KeyE'], label: 'Gear down / up', pad: 'LB RB', value: (s) => s.gear },
         { keys: ['R'], codes: ['KeyR'], label: 'Ripper down / up', pad: 'R3', value: (s) => (s.ripper ? 'Down' : 'Up') },
-        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: '', value: () => 'Dozer' },
+        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: () => 'Dozer' },
         { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back' },
-        { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: 'Y' },
+        { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: '' },
       ],
       truck: [
         { keys: ['Enter'], codes: ['Enter'], label: 'Drive / park', pad: 'Start', value: (s) => (s.driving ? (s.source === 'pad' ? 'Pad' : 'Driving') : 'Parked') },
@@ -84,9 +84,9 @@ const COLUMNS: Section[][] = [
         { keys: ['S'], codes: ['KeyS'], label: 'Brake', pad: 'L stick ↓', drive: true },
         { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Steer left / right', pad: 'L stick ↔', drive: true },
         { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Body raise / lower', pad: 'R stick ↕', drive: true, value: (s) => `${Math.round(s.body)}°` },
-        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: '', value: () => 'Truck' },
+        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: () => 'Truck' },
         { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back' },
-        { keys: ['⇧N'], codes: [''], label: 'Sound on / off', pad: 'Y' },
+        { keys: ['⇧N'], codes: [''], label: 'Sound on / off', pad: '' },
       ],
     },
     {

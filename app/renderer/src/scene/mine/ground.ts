@@ -657,13 +657,15 @@ export class Ground {
     return w;
   }
 
-  /** Total soil moved from where it was generated, over a box (for tests: pushing conserves it). */
-  volume(x0: number, z0: number, x1: number, z1: number): number {
+  /** Net soil moved from where it was generated, over a box (for tests: pushing conserves it); with moved, cut and fill both count. */
+  volume(x0: number, z0: number, x1: number, z1: number, moved = false): number {
     let v = 0;
     for (let j = Math.floor(z0 / CELL); j <= Math.ceil(z1 / CELL); j++) {
       for (let i = Math.floor(x0 / CELL); i <= Math.ceil(x1 / CELL); i++) {
         const t = this.peek(i >> TSHIFT, j >> TSHIFT);
-        if (t) v += t.delta[((j & TMASK) << TSHIFT) | (i & TMASK)];
+        if (!t) continue;
+        const d = t.delta[((j & TMASK) << TSHIFT) | (i & TMASK)];
+        v += moved ? Math.abs(d) : d;
       }
     }
     return v * CELL * CELL;

@@ -116,6 +116,10 @@ body.setup-open #scene {
 }
 .setup-card {
   width: min(680px, calc(100vw - 48px));
+  /* A short window scrolls the card, so Continue is always within reach. */
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  box-sizing: border-box;
   padding: 28px 32px;
   border-radius: 28px;
   background: rgba(28, 32, 40, 0.82);
