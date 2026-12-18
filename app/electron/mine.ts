@@ -17,6 +17,7 @@ function runName(operator: string, started: string): string {
  * IPC for the Dozer Cab:
  * - `run:save` writes an assessed run (JSON for replay, CSV for a spreadsheet) to <userData>/runs/;
  * - `run:open` reads one back (open dialog) for replay; `run:folder` shows the folder;
+ * - `training:save` writes a trainee's training record (HTML to print and sign, CSV) to <userData>/training/;
  * - `site:open` reads a survey file the user picks (the renderer can't name a path),
  *   `site:sample` one of the samples shipped with the app;
  * - `instructor:*` opens the instructor's console (a second window, for the laptop's
@@ -55,6 +56,17 @@ export function registerMineIpc(opts: {
       console.warn(`[main] run unreadable: ${err}`);
       return null;
     }
+  });
+  // A trainee's training record: the printable page and the CSV, next to the runs; the page opens to print.
+  ipcMain.handle('training:save', async (_e, base: string, html: string, csv: string): Promise<string | null> => {
+    if (typeof base !== 'string' || typeof html !== 'string' || typeof csv !== 'string') return null;
+    const dir = path.join(path.dirname(runsDir), 'training');
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, base.replace(/[^A-Za-z0-9-]+/g, '-').slice(0, 120) || 'training');
+    await writeFile(`${file}.html`, html);
+    await writeFile(`${file}.csv`, csv);
+    void shell.openPath(`${file}.html`);
+    return `${file}.html`;
   });
   ipcMain.on('run:folder', () => {
     void mkdir(runsDir, { recursive: true }).then(() => shell.openPath(runsDir));

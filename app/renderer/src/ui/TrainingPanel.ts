@@ -61,7 +61,7 @@ export class TrainingPanel {
     this.tour.visible = !!s.tour;
     if (s.menu) {
       const m = s.menu;
-      const sig = [m.sel, m.pad, m.machine, ...m.items.map((i) => `${i.label}|${i.value ?? ''}|${i.disabled ?? ''}`)].join('§');
+      const sig = [m.sel, m.pad, m.machine, m.who ?? '', ...m.items.map((i) => `${i.label}|${i.value ?? ''}|${i.disabled ?? ''}`)].join('§');
       if (sig !== this.menuSig) {
         this.menuSig = sig;
         this.drawMenu(m);
@@ -91,6 +91,14 @@ export class TrainingPanel {
     g.fillStyle = 'rgba(255,255,255,0.5)';
     g.font = `500 24px ${UI_FONT}`;
     g.fillText(m.machine === 'truck' ? 'IN THE ARTICULATED TRUCK' : 'IN THE DOZER', PAD + 172, 60);
+    if (m.who) {
+      // The trainee in the seat, and what the course asks next.
+      g.textAlign = 'right';
+      g.fillStyle = ACCENT;
+      g.font = `600 26px ${UI_FONT}`;
+      g.fillText(fit(g, m.who, MW - 2 * PAD - 560), MW - PAD, 58);
+      g.textAlign = 'left';
+    }
 
     let y = HEAD;
     m.items.slice(0, rows).forEach((it, i) => {

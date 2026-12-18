@@ -17,6 +17,8 @@ export interface MenuView {
   /** Name the gamepad's buttons rather than the keys. */
   pad: boolean;
   machine: 'dozer' | 'truck';
+  /** The trainee in the seat and the next stage of the course ('' : free practice). */
+  who?: string;
 }
 
 /**

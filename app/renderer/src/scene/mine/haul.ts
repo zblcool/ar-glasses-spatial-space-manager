@@ -123,6 +123,8 @@ export class HaulDrill {
   onToast: (msg: string) => void = () => {};
   onCharge: (rule: string, severity: Severity, text: string, cool: number) => void = () => {};
   onNote: (text: string) => void = () => {};
+  /** The drill complete (the average score 0..1, the loads' time in s): the trainee's log. */
+  onDone: (score: number, secs: number) => void = () => {};
 
   constructor(
     kit: Kit,
@@ -515,6 +517,7 @@ export class HaulDrill {
       this.showSlot(-1);
       this.loader.park();
       this.onToast(`Haul drill complete: ${this.results.length} loads, ${this.tonnes.toFixed(0)} t · ${Math.round(this.score * 100)}% · ⇧T: again · T: training menu`);
+      this.onDone(this.score, this.results.reduce((a, r) => a + r.time, 0));
     } else this.beginCycle(t);
   }
 

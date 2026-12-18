@@ -89,6 +89,11 @@ const browserFallback: VowApi = {
     }
   },
   showRuns: () => {},
+  saveTraining: async (base, html, csv) => {
+    download(`${base}.html`, html, 'text/html');
+    download(`${base}.csv`, csv, 'text/csv');
+    return `${base}.html (downloaded)`;
+  },
   openSite: async () => {
     const f = await pickFile('.tif,.tiff,.xyz,.csv,.txt,.pts,.ply,.xml,.landxml');
     return f ? { name: f.name, data: await f.arrayBuffer() } : null;

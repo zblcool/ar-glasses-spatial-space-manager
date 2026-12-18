@@ -352,6 +352,8 @@ export class Training {
   fillAt: [number, number] | null = null;
   /** Messages for the user. */
   onToast: (msg: string) => void = () => {};
+  /** A drill done (its name, the share on grade 0..1, how long it took): the trainee's log. */
+  onDone: (name: string, score: number, secs: number) => void = () => {};
 
   constructor(private readonly ground: YardGround) {
     this.group.name = 'training';
@@ -634,6 +636,7 @@ export class Training {
     if (!this.done && this.score >= DONE) {
       this.done = true;
       this.onToast(`${d.name} drill done in ${clock(t - this.startT)} · ${Math.round(this.score * 100)} % on grade`);
+      this.onDone(d.name, this.score, t - this.startT);
     }
   }
 

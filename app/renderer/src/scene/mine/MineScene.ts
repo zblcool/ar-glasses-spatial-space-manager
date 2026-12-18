@@ -47,6 +47,7 @@ import type { GuideState } from '../../ui/KeyGuide';
 import { SOILS } from './soil';
 import { Assessment, Replay, RULES, type Mark, type Note, type Observed, type RunEvent, type RunRecord } from './assessment';
 import { RAMP_GRADE, ZONES, speedLimit, type Limit } from './zones';
+import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler } from './hauler';
 import { BAND, HaulDrill } from './haul';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
@@ -71,6 +72,15 @@ const TRUCK_TIP = (26 * Math.PI) / 180;
 const TRUCK_TIP_BODY = (14 * Math.PI) / 180;
 /** Where the instructor's rule switches are kept (the groups switched off). */
 const RULES_KEY = 'vow.mine.rulesOff';
+/** The trainees and their logs (trainees.ts), kept in the browser's local storage. */
+const TRAINEES_KEY = 'vow.mine.trainees';
+function loadTrainees(): string | null {
+  try {
+    return localStorage.getItem(TRAINEES_KEY);
+  } catch {
+    return null;
+  }
+}
 /** The speed zones that say so when driven into (not the road or the ramp limit). */
 const ZONE_NAMES = new Set(ZONES.map((z) => z.name));
 /** How to get back from an imported site to the built-in pit (the truck and the drills live there). */
@@ -121,7 +131,20 @@ export type InstructorCommand =
   | { type: 'replayCtl'; play?: boolean; seek?: number; step?: number; jump?: 1 | -1; rate?: number }
   /** An instructor's note at this moment: of the replay, or of the run in progress; and taking one out. */
   | { type: 'note'; text: string }
-  | { type: 'unnote'; i: number };
+  | { type: 'unnote'; i: number }
+  /** Training management: the trainees (the book is sent again on { type: 'trainees' }). */
+  | TraineeCommand
+  | { type: 'trainees' };
+
+/** The console's training-management commands. */
+export type TraineeCommand =
+  | { type: 'trainee'; op: 'add'; name: string; employee?: string }
+  | { type: 'trainee'; op: 'select'; id: string | null }
+  | { type: 'trainee'; op: 'remove'; id: string }
+  | { type: 'trainee'; op: 'rename'; id: string; name: string; employee?: string }
+  /** Sign the theory off, or release the trainee past practice / the assessment (on false: take it back). */
+  | { type: 'trainee'; op: 'sign'; id: string; course: Course; stage: Stage; on: boolean }
+  | { type: 'trainee'; op: 'settings'; settings: Partial<Settings> };
 
 /** The replay as the timeline panel in the glasses shows it. */
 export interface ReplayView {
@@ -143,7 +166,9 @@ export interface ReplayView {
 export type ConsoleMessage =
   | { kind: 'snapshot'; snap: MineSnapshot }
   /** `whole`: the whole site (else the close-up round the machine). */
-  | { kind: 'map'; whole: boolean; cx: number; cz: number; half: number; n: number; heights: number[]; lo: number; hi: number; site: string };
+  | { kind: 'map'; whole: boolean; cx: number; cz: number; half: number; n: number; heights: number[]; lo: number; hi: number; site: string }
+  /** The trainees (sent when the book changes, or when the console asks). */
+  | { kind: 'trainees'; version: number; book: BookData; courses: Record<Course, CourseDef> };
 
 /** The run as the instructor's console shows it (sent a few times a second). */
 export interface MineSnapshot {
@@ -170,6 +195,10 @@ export interface MineSnapshot {
   truck: { payload: number; rated: number; body: number; dir: string; limit: number; zone: string; retarder: boolean };
   /** The rule groups (assessment RULES) and whether each is on. */
   rules: Array<{ id: string; label: string; on: boolean }>;
+  /** The trainee in the seat (null: free practice): the course of the machine in use, what it asks next, the last gate that held them back. */
+  trainee: { id: string; name: string; course: Course; line: string; blocked: string } | null;
+  /** The book's version: the console asks for it again when it differs from what it has. */
+  book: number;
 }
 
 export class MineScene {
@@ -283,6 +312,13 @@ export class MineScene {
   private readonly edges: EdgeScan;
   readonly workers = new Workers();
   readonly assessment = new Assessment();
+  /** Training management: the trainees, their courses and logs. */
+  readonly trainees = new TraineeBook(loadTrainees());
+  readonly courseDefs = makeCourses(DRILL_INFO.map((d) => d.name));
+  private traineesSent = -1;
+  /** The last gate that held the trainee back (for the console), and the course of the assessed run on. */
+  private gateMsg = '';
+  private runCourse: Course = 'dozer';
   private replay: Replay | null = null;
   /** The last run's record (for replay and saving). */
   lastRecord: RunRecord | null = null;
@@ -378,6 +414,7 @@ export class MineScene {
     this.haul.onNote = (text) => {
       if (this.assessment.active) this.assessment.note(this.obs, text);
     };
+    this.haul.onDone = (score, secs) => this.logDrill('truck', HAUL_DRILL, score * 100, secs);
     this.haul.onCharge = (rule, sev, text, cool) => this.assessment.penalty(rule, sev, text, this.obs, cool);
     try {
       const off = JSON.parse(localStorage.getItem(RULES_KEY) ?? '[]') as unknown;
@@ -421,6 +458,7 @@ export class MineScene {
       },
     });
     this.training.onToast = (msg) => this.onToast(msg);
+    this.training.onDone = (name, score, secs) => this.logDrill('dozer', name, score * 100, secs);
     this.scene.add(this.training.group);
     this.guidance = new Guidance(h);
     this.edges = new EdgeScan(h);
@@ -947,17 +985,24 @@ export class MineScene {
     const cur = this.training.current;
     const haul = this.haul.active;
     const a = this.assessment.active;
+    // A trainee in the seat: the drills they have done, and the course's gates.
+    const tr = this.trainees.current;
+    const held = (c: Course, what: 'drill' | 'assessment') => {
+      const g = tr ? gate(tr, this.courseDefs[c], what) : null;
+      return g && !g.ok ? g.why : undefined;
+    };
+    const did = (c: Course, name: string) => (tr && progress(tr, this.courseDefs[c]).drillsDone.includes(name) ? '✓ done' : '');
     return [
       { id: 'free', label: 'Free driving', sub: 'No drill: drive and doze anywhere in the pit', value: cur < 0 && !haul ? 'Now' : '' },
       ...DRILL_INFO.map((d, i) => ({
         id: `drill:${i}`,
         label: `Dozer drill ${i + 1} · ${d.name}`,
         sub: d.how.charAt(0).toUpperCase() + d.how.slice(1),
-        value: cur === i ? 'Now' : '',
-        disabled: site,
+        value: cur === i ? 'Now' : did('dozer', d.name),
+        disabled: site ?? held('dozer', 'drill'),
       })),
-      { id: 'haul', label: 'Haul drill · articulated truck', sub: 'Spot at the loader, check the payload, tip in the bay: three loads', value: haul ? 'Now' : '', disabled: site },
-      { id: 'assess', label: a ? 'End the assessed run' : 'Assessed run', sub: 'Scored from the pre-start checks on, and saved for the instructor (G)', value: a ? 'On' : '' },
+      { id: 'haul', label: 'Haul drill · articulated truck', sub: 'Spot at the loader, check the payload, tip in the bay: three loads', value: haul ? 'Now' : did('truck', HAUL_DRILL), disabled: site ?? held('truck', 'drill') },
+      { id: 'assess', label: a ? 'End the assessed run' : 'Assessed run', sub: 'Scored from the pre-start checks on, and saved for the instructor (G)', value: a ? 'On' : '', disabled: a ? undefined : held(this.course, 'assessment') },
       { id: 'tour', label: this.tour.active ? 'End the guided tour' : 'Guided tour', sub: 'A few minutes: take the controls, drive, the blade, gears, this menu, the truck', value: this.tour.active ? 'On' : '' },
     ];
   }
@@ -1024,10 +1069,96 @@ export class MineScene {
   }
 
   /** What the training menu and the tour's card show (main.ts draws them, ahead of the view). */
+  // ---- training management ---------------------------------------------------------
+
+  /** The course of the machine in use. */
+  private get course(): Course {
+    return this.machine === 'truck' ? 'truck' : 'dozer';
+  }
+
+  private saveTrainees(): void {
+    try {
+      localStorage.setItem(TRAINEES_KEY, this.trainees.toJSON());
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  /** With a trainee in the seat: may a drill / an assessed run start? If not, says why. */
+  private gateOk(course: Course, what: 'drill' | 'assessment'): boolean {
+    const t = this.trainees.current;
+    if (!t) return true;
+    const g = gate(t, this.courseDefs[course], what);
+    this.gateMsg = g.why;
+    if (!g.ok) this.onToast(g.why);
+    return g.ok;
+  }
+
+  /** A drill done: in the trainee's log, and how the course stands now. */
+  private logDrill(course: Course, name: string, score: number, secs: number): void {
+    const t = this.trainees.current;
+    if (!t || this.replay) return;
+    const c = this.courseDefs[course];
+    this.trainees.log({ course, kind: 'drill', name, score, passed: score >= c.drillPass - 1e-6, secs });
+    this.saveTrainees();
+    const p = progress(t, c);
+    this.onToast(`${t.name}: ${name} logged · practice ${p.stages[1].detail}${p.next === 'assessment' ? ' · ready for the assessed run (G)' : ''}`);
+  }
+
+  /** The trainee in the seat, short (for the menu and the console); '' with none. */
+  traineeLine(): string {
+    const t = this.trainees.current;
+    if (!t) return '';
+    const c = this.courseDefs[this.course];
+    const p = progress(t, c);
+    if (!p.next) return `${t.name} · ${c.title} course complete`;
+    const st = p.stages.find((x) => x.stage === p.next)!;
+    return `${t.name} · next: ${STAGE_LABEL[p.next]} (${st.detail})`;
+  }
+
+  private traineeCmd(c: TraineeCommand): void {
+    const b = this.trainees;
+    const seat = (name: string) => this.onToast(`Trainee in the seat: ${name} · ${this.traineeLine().replace(`${name} · `, '')}`);
+    switch (c.op) {
+      case 'add': {
+        const t = b.add(c.name, c.employee);
+        if (t) seat(t.name);
+        break;
+      }
+      case 'select': {
+        const t = b.select(c.id);
+        this.gateMsg = '';
+        if (t) seat(t.name);
+        else this.onToast('No trainee in the seat: free practice (nothing logged, no gates)');
+        break;
+      }
+      case 'remove':
+        b.remove(c.id);
+        break;
+      case 'rename':
+        b.rename(c.id, c.name, c.employee);
+        break;
+      case 'sign': {
+        b.signOff(c.id, c.course, c.stage, c.on);
+        const t = b.find(c.id);
+        this.gateMsg = '';
+        if (t && t === b.current) {
+          const what = c.stage === 'theory' ? `${this.courseDefs[c.course].title} theory ${c.on ? 'signed off' : 'sign-off taken back'}` : `${STAGE_LABEL[c.stage]} ${c.on ? 'released by the instructor' : 'release taken back'}`;
+          this.onToast(`${t.name}: ${what}`);
+        }
+        break;
+      }
+      case 'settings':
+        b.setSettings(c.settings);
+        break;
+    }
+    this.saveTrainees();
+  }
+
   trainingView(): TrainingPanelState {
     const pad = this.input.source === 'pad' || (this.input.padConnected && this.input.source !== 'keys');
     return {
-      menu: this.menu.open ? { items: this.menu.items, sel: this.menu.sel, pad, machine: this.machine } : null,
+      menu: this.menu.open ? { items: this.menu.items, sel: this.menu.sel, pad, machine: this.machine, who: this.traineeLine() } : null,
       tour: this.tour.active ? { text: this.tour.text(pad), n: this.tour.step + 1, of: this.tour.count, pad } : null,
     };
   }
@@ -1038,6 +1169,7 @@ export class MineScene {
       this.onToast(`The haul drill is in the built-in pit: ${BACK_TO_PIT}`);
       return;
     }
+    if (!this.gateOk('truck', 'drill')) return;
     if (this.machine !== 'truck' && !this.switchMachine('truck', true)) return;
     if (this.training.current >= 0) this.training.stop();
     this.tipped = false;
@@ -1100,6 +1232,7 @@ export class MineScene {
 
   /** Lay a drill out (or again) and put the dozer at its start, blade carried. */
   private startDrill(i: number): void {
+    if (!this.gateOk('dozer', 'drill')) return;
     if (this.machine !== 'dozer' && !this.switchMachine('dozer', true)) return;
     if (this.haul.active) this.haul.stop();
     const p = this.training.start(i);
@@ -1147,6 +1280,8 @@ export class MineScene {
     this.input.menuOpen = this.menu.open;
     this.input.twoPedals = this.machine === 'truck';
     this.input.replaying = !!this.replay;
+    // The trainee's time in the simulator (live, on screen).
+    if (this.trainees.current && !this.replay && this.input.enabled && this.trainees.seat(this.course, dt)) this.saveTrainees();
     this.input.flying = !!this.replay && this.view.mode === 'free';
     const c = this.input.poll(dt);
     Object.assign(this.view.fly, this.input.fly);
@@ -1831,8 +1966,16 @@ export class MineScene {
       this.lastRecord = r;
       this.onToast(`Assessed run over: ${r.score}/100 · ${r.passed ? 'PASS' : 'FAIL'} · ${r.events.filter((e) => e.severity !== 'info').length} deductions · saved · ⇧G: replay it`);
       this.onRecord(r, Assessment.csv(r));
+      if (this.trainees.current) {
+        this.trainees.log({ course: this.runCourse, kind: 'assessment', name: 'Assessed run', score: r.score, passed: r.passed, secs: r.duration });
+        this.saveTrainees();
+      }
     } else {
+      if (!this.gateOk(this.course, 'assessment')) return;
       if (this.replay) this.toggleReplay();
+      const tr = this.trainees.current;
+      if (tr) a.operator = tr.name;
+      this.runCourse = this.course;
       a.start(this.t, this.obs, this.weather.fog || this.weather.night);
       this.onToast('Assessed run: do the pre-start checks (card ahead), then work safely · G: end');
     }
@@ -2134,6 +2277,12 @@ export class MineScene {
       case 'note':
         this.annotate(String(c.text ?? ''));
         break;
+      case 'trainee':
+        this.traineeCmd(c);
+        break;
+      case 'trainees':
+        this.traineesSent = -1;
+        break;
       case 'unnote': {
         const list = this.replay ? this.replay.notes : this.assessment.active ? this.assessment.notes : null;
         if (list && c.i >= 0 && c.i < list.length) {
@@ -2238,6 +2387,10 @@ export class MineScene {
     if (this.consoleT >= 0.2) {
       this.consoleT = 0;
       this.onConsole({ kind: 'snapshot', snap: this.snapshot() });
+      if (this.trainees.version !== this.traineesSent) {
+        this.traineesSent = this.trainees.version;
+        this.onConsole({ kind: 'trainees', version: this.trainees.version, book: this.trainees.data, courses: this.courseDefs });
+      }
     }
     if (this.mapWanted) {
       this.mapWanted = false;
@@ -2327,6 +2480,8 @@ export class MineScene {
       machine: this.machine,
       truck: { payload: k.payload, rated: ADT.rated, body: k.tip, dir: k.gearLabel, limit: o.limit, zone: o.zone, retarder: k.retarder },
       rules: RULES.map((g) => ({ id: g.id, label: g.label, on: !a.off.has(g.id) })),
+      trainee: this.trainees.current ? { id: this.trainees.current.id, name: this.trainees.current.name, course: this.course, line: this.traineeLine(), blocked: this.gateMsg } : null,
+      book: this.trainees.version,
     };
   }
 

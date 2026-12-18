@@ -431,3 +431,210 @@ h2 button.small {
   border: none;
   color: var(--dim);
 }
+
+/* Training management: the trainee, their courses, the trend, the log, the record's details. */
+input.narrow {
+  flex: 0 0 110px;
+}
+.tcourses {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+.tcourse .thead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.tcourse .thead small {
+  color: var(--dim);
+}
+.stages {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+.stage {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.stage small {
+  color: var(--dim);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stage.done {
+  border-color: #2e6b47;
+}
+.stage.done span {
+  color: var(--green);
+}
+.stage.released span {
+  color: var(--amber);
+}
+.stage.next {
+  border-color: var(--blue);
+}
+.stage.todo span {
+  color: var(--dim);
+}
+.stage button.small {
+  margin-top: 3px;
+  font-size: 11px;
+  padding: 2px 6px;
+  align-self: flex-start;
+}
+.tblocked {
+  color: var(--amber);
+  font-size: 12px;
+  margin: 4px 0;
+}
+.tlegend {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.tlegend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.lg {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+}
+.lg.run {
+  background: #338ced;
+  border-radius: 50%;
+}
+.lg.drill {
+  border: 2px solid #e76624;
+  border-radius: 2px;
+  width: 6px;
+  height: 6px;
+}
+.lg.pass {
+  width: 14px;
+  height: 0;
+  border-top: 2px dashed #8d9aa3;
+}
+.ttrend {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.ttrend .grid {
+  stroke: #2a343a;
+  stroke-width: 1;
+}
+.ttrend .pass {
+  stroke: #8d9aa3;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+.ttrend .tick,
+.ttrend .empty {
+  fill: #8d9aa3;
+  font-size: 10px;
+}
+.ttrend .empty {
+  font-size: 12px;
+}
+.ttrend .runline {
+  fill: none;
+  stroke: #338ced;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.ttrend .run {
+  fill: #338ced;
+  stroke: var(--panel);
+  stroke-width: 2;
+}
+.ttrend .drill {
+  fill: var(--panel);
+  stroke: #e76624;
+  stroke-width: 2;
+}
+.ttrend .hit {
+  fill: transparent;
+  cursor: default;
+}
+.ttrend .pt:hover .run,
+.ttrend .pt:hover .drill {
+  stroke: #fff;
+}
+.ttrend .lab {
+  fill: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+.tlog {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  max-height: 150px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+}
+.tlog li {
+  display: grid;
+  grid-template-columns: 82px 1fr 30px 92px;
+  gap: 6px;
+  padding: 2px 0;
+  border-bottom: 1px solid #1f272c;
+  font-size: 12px;
+}
+.tlog li.empty {
+  display: block;
+  color: var(--dim);
+}
+.tlog time,
+.tlog small {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.tlog b {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.tlog li.ok b {
+  color: var(--green);
+}
+.texpd {
+  color: var(--dim);
+  font-size: 12px;
+  word-break: break-all;
+}
+#tset summary {
+  color: var(--dim);
+  cursor: pointer;
+  font-size: 12px;
+  margin-top: 6px;
+}
+.tsetgrid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 8px;
+  margin-top: 6px;
+}
+.tsetgrid label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--dim);
+}
+.tsetgrid label.wide {
+  grid-column: 1 / -1;
+}

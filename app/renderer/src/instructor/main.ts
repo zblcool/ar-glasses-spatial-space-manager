@@ -10,6 +10,7 @@
  */
 import type { Mark, Note, RunEvent, RunRecord } from '../scene/mine/assessment';
 import type { ConsoleMessage, InstructorCommand, MineSnapshot } from '../scene/mine/MineScene';
+import { COURSE_IDS, STAGES, STAGE_LABEL, duration, exportRecord, progress, trend, type BookData, type Course, type CourseDef, type Settings, type Trainee } from '../scene/mine/trainees';
 import { SAMPLE_SITES } from '../scene/mine/site/samples';
 import { inElectron, vow } from '../vow';
 import './style.css';
@@ -43,6 +44,40 @@ document.querySelector('#app')!.innerHTML = `
     <div id="hud" class="hud"></div>
   </section>
   <aside>
+    <div class="card" id="tcard">
+      <h2>Trainee <span id="tsub" class="sub"></span></h2>
+      <div class="row">
+        <select id="tsel" title="Who is in the seat: their drills, runs and time are logged, and the course's gates apply"></select>
+        <button id="tdel" class="quiet" title="Remove this trainee and their log (click twice)">Remove</button>
+      </div>
+      <div class="row">
+        <input id="tname" placeholder="New trainee: full name" maxlength="60" />
+        <input id="temp" class="narrow" placeholder="Employee no." maxlength="30" />
+        <button id="tadd">Add</button>
+      </div>
+      <div id="tbody" hidden>
+        <div id="tcourses" class="tcourses"></div>
+        <div id="tblocked" class="tblocked"></div>
+        <div class="label tlegend">Scores over time <span><i class="lg run"></i>Assessed run</span><span><i class="lg drill"></i>Drill</span><span><i class="lg pass"></i>Pass ${75}</span></div>
+        <svg id="ttrend" class="ttrend" viewBox="0 0 400 150" role="img" aria-label="Scores over time"></svg>
+        <ol id="tlog" class="tlog"></ol>
+        <div class="row">
+          <button id="texp-dozer" title="The dozer course's training record: a page to print and sign, and a CSV">Export dozer record</button>
+          <button id="texp-truck" title="The truck course's training record: a page to print and sign, and a CSV">Export truck record</button>
+        </div>
+        <div id="texpd" class="texpd"></div>
+      </div>
+      <details id="tset">
+        <summary>Training record details (go on every export)</summary>
+        <div class="tsetgrid">
+          <label>Competent person (instructor)<input data-set="instructor" maxlength="120" /></label>
+          <label>Responsible for H&amp;S training<input data-set="responsible" maxlength="120" /></label>
+          <label>Mine or contractor<input data-set="mine" maxlength="120" /></label>
+          <label>MSHA mine / contractor ID<input data-set="mineId" maxlength="120" /></label>
+          <label class="wide">Location of training<input data-set="location" maxlength="120" /></label>
+        </div>
+      </details>
+    </div>
     <div class="card">
       <h2>Assessed run</h2>
       <div class="row">
@@ -169,6 +204,17 @@ vow.onInstructorState((m) => {
       if (trail.length > 3000) trail.splice(0, trail.length - 3000);
     }
     panels();
+    // The trainees' book: asked for again when the cab's is newer (at most once a second).
+    if (snap.book !== bookVersion && performance.now() - bookAsked > 1000) {
+      bookAsked = performance.now();
+      send({ type: 'trainees' });
+    }
+    traineeLive(snap);
+  } else if (msg.kind === 'trainees') {
+    book = msg.book;
+    courseDefs = msg.courses;
+    bookVersion = msg.version;
+    renderTrainees();
   } else if (msg.kind === 'map') {
     const layer = { canvas: shade(msg.heights, msg.n, msg.half), cx: msg.cx, cz: msg.cz, half: msg.half };
     if (msg.whole) {
@@ -474,6 +520,150 @@ function panels(): void {
     drillsShown = names;
     $('#drill').innerHTML = s.drills.map((n, i) => `<option value="${i}">${i + 1}. ${esc(n)}</option>`).join('') + '<option value="-1">Free driving (no drill)</option>';
   }
+}
+
+// ---- trainees -------------------------------------------------------------------
+
+let book: BookData | null = null;
+let courseDefs: Record<Course, CourseDef> | null = null;
+let bookVersion = -1;
+let bookAsked = 0;
+let removeArmed = 0;
+
+/** The trainee in the seat (the console shows theirs). */
+const seated = (): Trainee | null => (book && book.trainees.find((t) => t.id === book!.current)) ?? null;
+
+/** The parts that change with the snapshot: what the cab last held the trainee back from. */
+function traineeLive(s: MineSnapshot): void {
+  const b = $('#tblocked');
+  const why = s.trainee?.blocked ?? '';
+  b.textContent = why ? `Held back: ${why}` : '';
+  b.hidden = !why;
+  $('#tsub').textContent = s.trainee ? s.trainee.line.replace(`${s.trainee.name} · `, '') : 'none: free practice (nothing logged)';
+}
+
+/** The trainees card, from the book (redrawn when it changes). */
+function renderTrainees(): void {
+  if (!book || !courseDefs) return;
+  const t = seated();
+  const sel = $('#tsel') as HTMLSelectElement;
+  sel.innerHTML = '<option value="">— No trainee: free practice —</option>' + book.trainees.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}${x.employee ? ` · ${esc(x.employee)}` : ''}</option>`).join('');
+  sel.value = t?.id ?? '';
+  ($('#tdel') as HTMLButtonElement).disabled = !t;
+  $('#tbody').hidden = !t;
+  for (const inp of document.querySelectorAll<HTMLInputElement>('[data-set]')) {
+    if (document.activeElement !== inp) inp.value = book.settings[inp.dataset.set as keyof Settings] ?? '';
+  }
+  if (!t) return;
+  // Each course: its three stages, done / released / to do, and the instructor's buttons.
+  $('#tcourses').innerHTML = COURSE_IDS.map((cid) => {
+    const c = courseDefs![cid];
+    const p = progress(t, c);
+    const tot = t.sessions.filter((x) => x.course === cid && x.kind === 'seat').reduce((a, x) => a + x.secs, 0);
+    const chips = p.stages
+      .map((st) => {
+        const state = st.done ? 'done' : st.released ? 'released' : p.next === st.stage ? 'next' : 'todo';
+        const icon = st.done ? '✔' : st.released ? '↷' : '○';
+        const btn =
+          st.stage === 'theory'
+            ? `<button class="small" data-sign="${cid}:theory:${st.done ? 0 : 1}">${st.done ? 'Undo' : 'Sign off'}</button>`
+            : st.done
+              ? ''
+              : `<button class="small quiet" data-sign="${cid}:${st.stage}:${st.released ? 0 : 1}" title="${st.released ? 'Take the release back' : 'Let the trainee past this stage unfinished (recorded)'}">${st.released ? 'Take back' : 'Release'}</button>`;
+        return `<div class="stage ${state}"><span>${icon} ${STAGE_LABEL[st.stage]}</span><small title="${esc(st.detail)}">${esc(st.detail)}</small>${btn}</div>`;
+      })
+      .join('');
+    return `<div class="tcourse"><div class="thead"><b>${esc(c.title)}</b><small>${p.next ? `next: ${STAGE_LABEL[p.next]}` : 'course complete'} · ${duration(tot)} in the simulator</small></div><div class="stages">${chips}</div></div>`;
+  }).join('');
+  drawTrend(t);
+  // The log, newest first: the chart's table.
+  const log = t.sessions.filter((x) => x.kind !== 'seat').slice(-14).reverse();
+  $('#tlog').innerHTML = log.length
+    ? log.map((x) => `<li class="${x.passed ? 'ok' : 'no'}"><time>${esc(x.at.slice(5, 16).replace('T', ' '))}</time><span>${esc(courseDefs![x.course].title)} · ${esc(x.name)}</span><b>${x.score ?? ''}</b><small>${x.passed ? 'pass' : 'not yet'} · ${esc(duration(x.secs))}</small></li>`).join('')
+    : '<li class="empty">No drills or assessed runs yet.</li>';
+}
+
+/** Scores over time: assessed runs (blue dots on a line) and drills (orange squares), with the pass mark. */
+function drawTrend(t: Trainee): void {
+  const pts = trend(t);
+  const svg = $('#ttrend');
+  const W = 400;
+  const H = 150;
+  const L = 30;
+  const R = 12;
+  const T = 10;
+  const B = 22;
+  // Points start a little in from the axis, clear of its numbers.
+  const x0 = L + 10;
+  const x = (i: number) => (pts.length <= 1 ? (x0 + W - R) / 2 : x0 + (i / (pts.length - 1)) * (W - x0 - R));
+  const y = (v: number) => T + (1 - v / 100) * (H - T - B);
+  const grid = [0, 50, 100].map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="tick" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
+  const pass = `<line class="pass" x1="${L}" x2="${W - R}" y1="${y(75)}" y2="${y(75)}"/><text class="tick" x="${L - 6}" y="${y(75) + 4}" text-anchor="end">75</text>`;
+  if (!pts.length) {
+    svg.innerHTML = `${grid}${pass}<text class="empty" x="${(L + W - R) / 2}" y="${H / 2}" text-anchor="middle">Drills done and assessed runs show here</text>`;
+    return;
+  }
+  const runs = pts.map((p, i) => ({ p, i })).filter((o) => o.p.kind === 'assessment');
+  const line = runs.length > 1 ? `<polyline class="runline" points="${runs.map((o) => `${x(o.i).toFixed(1)},${y(o.p.score).toFixed(1)}`).join(' ')}"/>` : '';
+  const tip = (p: (typeof pts)[number]) => `${p.at.slice(0, 16).replace('T', ' ')} · ${courseDefs?.[p.course].title ?? p.course} · ${p.name} · ${p.score}${p.passed ? ' · pass' : ' · not yet'}`;
+  const marks = pts
+    .map((p, i) => {
+      const cx = x(i).toFixed(1);
+      const cy = y(p.score).toFixed(1);
+      const mark = p.kind === 'assessment' ? `<circle class="run" cx="${cx}" cy="${cy}" r="4.5"/>` : `<rect class="drill" x="${(+cx - 4).toFixed(1)}" y="${(+cy - 4).toFixed(1)}" width="8" height="8" rx="1.5"/>`;
+      // A bigger, invisible target carries the tooltip.
+      return `<g class="pt">${mark}<circle class="hit" cx="${cx}" cy="${cy}" r="10"><title>${esc(tip(p))}</title></circle></g>`;
+    })
+    .join('');
+  const last = runs[runs.length - 1];
+  const label = last ? `<text class="lab" x="${Math.min(W - R - 2, x(last.i) + 8).toFixed(1)}" y="${(y(last.p.score) - 8).toFixed(1)}" text-anchor="${x(last.i) > W - 60 ? 'end' : 'start'}">${last.p.score}</text>` : '';
+  const ends = `<text class="tick" x="${L}" y="${H - 6}">${esc(pts[0].at.slice(0, 10))}</text>${pts.length > 1 ? `<text class="tick" x="${W - R}" y="${H - 6}" text-anchor="end">${esc(pts[pts.length - 1].at.slice(0, 10))}</text>` : ''}`;
+  svg.innerHTML = grid + pass + line + marks + label + ends;
+}
+
+$('#tsel').onchange = () => send({ type: 'trainee', op: 'select', id: ($('#tsel') as HTMLSelectElement).value || null });
+const addTrainee = () => {
+  const name = ($('#tname') as HTMLInputElement).value.trim();
+  if (!name) return;
+  send({ type: 'trainee', op: 'add', name, employee: ($('#temp') as HTMLInputElement).value.trim() });
+  ($('#tname') as HTMLInputElement).value = '';
+  ($('#temp') as HTMLInputElement).value = '';
+};
+$('#tadd').onclick = addTrainee;
+$('#tname').addEventListener('keydown', (e) => e.key === 'Enter' && addTrainee());
+$('#tdel').onclick = () => {
+  const t = seated();
+  if (!t) return;
+  // Twice, within 3 s: a log is not something to lose by a slip.
+  if (performance.now() - removeArmed > 3000) {
+    removeArmed = performance.now();
+    $('#tdel').textContent = `Remove ${t.name}?`;
+    window.setTimeout(() => ($('#tdel').textContent = 'Remove'), 3000);
+    return;
+  }
+  removeArmed = 0;
+  $('#tdel').textContent = 'Remove';
+  send({ type: 'trainee', op: 'remove', id: t.id });
+};
+$('#tcourses').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-sign]');
+  const t = seated();
+  if (!b || !t) return;
+  const [course, stage, on] = b.dataset.sign!.split(':');
+  if ((COURSE_IDS as string[]).includes(course) && (STAGES as string[]).includes(stage)) send({ type: 'trainee', op: 'sign', id: t.id, course: course as Course, stage: stage as (typeof STAGES)[number], on: on === '1' });
+});
+for (const inp of document.querySelectorAll<HTMLInputElement>('[data-set]')) {
+  inp.addEventListener('change', () => send({ type: 'trainee', op: 'settings', settings: { [inp.dataset.set!]: inp.value } }));
+}
+for (const cid of COURSE_IDS) {
+  $(`#texp-${cid}`).onclick = async () => {
+    const t = seated();
+    if (!t || !book || !courseDefs) return;
+    const r = exportRecord(t, courseDefs[cid], book.settings);
+    const missing = (['instructor', 'responsible', 'mine', 'mineId', 'location'] as const).filter((k) => !book!.settings[k]);
+    const where = await vow.saveTraining(r.base, r.html, r.csv).catch(() => null);
+    $('#texpd').textContent = where ? `Saved: ${where}${missing.length ? ` · fill in the record details below (${missing.length} empty)` : ''}` : 'Not saved';
+  };
 }
 
 // ---- after-action review -------------------------------------------------------
