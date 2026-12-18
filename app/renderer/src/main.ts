@@ -692,7 +692,7 @@ async function boot() {
 
   (window as unknown as { __vowReady?: boolean }).__vowReady = true;
   // Dev-only handle for scripted UI tests (project screens to pixels, etc.).
-  if (import.meta.env.DEV) Object.assign(window, { __vow: { screens, camera, controlCenter, interaction, hands, passthrough, gallery, mock, replayPanel, get mine() { return mine; } } });
+  if (import.meta.env.DEV) Object.assign(window, { __vow: { screens, camera, controlCenter, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; } } });
 }
 
 function setAnisotropy(tex: Texture, n: number) {

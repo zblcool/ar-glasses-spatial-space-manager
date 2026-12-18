@@ -59,7 +59,7 @@ async function logic(page, r) {
     out.removed = b.data.trainees.map((x) => x.name);
     return out;
   });
-  r.check(res.start.next === 'theory' && !res.start.drill.ok && /theory isn't signed off/.test(res.start.drill.why) && res.start.current === 'Ana Torres', 'a new trainee: in the seat, theory first, the drills held back', J(res.start));
+  r.check(res.start.next === 'theory' && !res.start.drill.ok && /theory first/.test(res.start.drill.why) && res.start.current === 'Ana Torres', 'a new trainee: in the seat, theory first, the drills held back', J(res.start));
   r.check(res.signed.drill && !res.signed.run.ok && /practice first \(0 \/ 4 drills at 90 %\)/.test(res.signed.run.why) && res.signed.by === 'Sam Lee' && !res.signed.release, 'theory signed off: the drills open, the assessed run waits for practice', J(res.signed));
   r.check(J(res.three.stages) === J(['theory:done', 'practice:todo', 'assessment:todo']) && res.three.detail === '3 / 4 drills at 90 %' && !res.three.run, 'a drill under its pass mark does not count', J(res.three));
   r.check(res.four.next === 'assessment' && res.four.run, 'every drill at its mark: practice done, the assessed run opens', J(res.four));
@@ -96,7 +96,7 @@ async function cab(page, r) {
   await press(page, 'g', 4);
   const g1 = await page.evaluate(() => ({ on: window.__vow.mine.assessment.active, blocked: window.__vow.mine.snapshot().trainee.blocked }));
   const t1 = await toasts(page);
-  r.check(!g1.on && /theory isn't signed off/.test(g1.blocked) && t1.some((x) => /theory isn't signed off/.test(x)), 'G before the theory is signed off: held back, said why (and on the console)', J(g1) + J(t1));
+  r.check(!g1.on && /theory first/.test(g1.blocked) && t1.some((x) => /theory first/.test(x)), 'G before the theory is signed off: held back, said why (and on the console)', J(g1) + J(t1));
   const menu = await page.evaluate(() => {
     const m = window.__vow.mine;
     m.drill(0);

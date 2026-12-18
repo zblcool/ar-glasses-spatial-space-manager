@@ -493,6 +493,14 @@ input.narrow {
   padding: 2px 6px;
   align-self: flex-start;
 }
+.stage .pair {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.stage .pair button.small {
+  align-self: auto;
+}
 .tblocked {
   color: var(--amber);
   font-size: 12px;

@@ -2,7 +2,7 @@
  * Training management: the trainees, what each has done, and where each stands in a course.
  *
  * A course (one per machine) has three stages, each a gate for the next:
- * - theory: signed off by the instructor (block 6 of the roadmap adds a quiz);
+ * - theory: the course's quiz passed (quiz.ts), or signed off by the instructor;
  * - practice: every drill of the course done at its pass mark;
  * - assessment: an assessed run in that machine passed.
  * The instructor can release a stage (let the trainee past it unfinished); that is recorded.
@@ -27,10 +27,10 @@ export interface Session {
   /** When it ended (ISO). */
   at: string;
   course: Course;
-  kind: 'drill' | 'assessment' | 'seat';
-  /** The drill's name, "Assessed run", or "Time in the simulator". */
+  kind: 'drill' | 'assessment' | 'quiz' | 'seat';
+  /** The drill's name, "Assessed run", "Theory quiz", or "Time in the simulator". */
   name: string;
-  /** 0..100 (drills: on grade or the haul score; runs: the run's score). */
+  /** 0..100 (drills: on grade or the haul score; runs: the run's score; the quiz: the share right). */
   score?: number;
   passed?: boolean;
   /** How long it took (s). */
@@ -125,12 +125,26 @@ export function progress(t: Trainee, c: CourseDef): Progress {
   const s = (st: Stage) => t.signed[`${c.id}:${st}`];
   const mine = t.sessions.filter((x) => x.course === c.id);
   const theory = s('theory');
+  const quizzes = mine.filter((x) => x.kind === 'quiz');
+  const quizPassed = quizzes.find((x) => x.passed);
+  const quizBest = quizzes.reduce((m, x) => Math.max(m, x.score ?? 0), -1);
   const drillsDone = c.drills.filter((d) => mine.some((x) => x.kind === 'drill' && x.name === d && x.passed));
   const runs = mine.filter((x) => x.kind === 'assessment');
   const best = runs.reduce((m, x) => Math.max(m, x.score ?? 0), -1);
   const passedRun = runs.some((x) => x.passed);
   const stages: StageState[] = [
-    { stage: 'theory', done: !!theory, released: false, detail: theory ? `signed off by ${theory.by || 'the instructor'}` : 'to be signed off' },
+    {
+      stage: 'theory',
+      done: !!theory || !!quizPassed,
+      released: false,
+      detail: quizPassed
+        ? `quiz passed (${quizPassed.score} %)`
+        : theory
+          ? `signed off by ${theory.by || 'the instructor'}`
+          : quizzes.length
+            ? `quiz best ${quizBest} % · pass 80 %`
+            : 'the quiz to take (T)',
+    },
     {
       stage: 'practice',
       done: drillsDone.length === c.drills.length,
@@ -159,7 +173,7 @@ export function gate(t: Trainee, c: CourseDef, what: 'drill' | 'assessment'): { 
         ok: false,
         why:
           st === 'theory'
-            ? `${t.name}: the ${c.title.toLowerCase()} theory isn't signed off yet · the instructor signs it off on the console`
+            ? `${t.name}: theory first · T → Theory quiz (or the instructor signs it off)`
             : `${t.name}: practice first (${x.detail}) · or the instructor releases it on the console`,
       };
     }

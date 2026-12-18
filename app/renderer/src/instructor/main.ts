@@ -539,7 +539,13 @@ function traineeLive(s: MineSnapshot): void {
   const why = s.trainee?.blocked ?? '';
   b.textContent = why ? `Held back: ${why}` : '';
   b.hidden = !why;
-  $('#tsub').textContent = s.trainee ? s.trainee.line.replace(`${s.trainee.name} · `, '') : 'none: free practice (nothing logged)';
+  $('#tsub').textContent = s.quiz
+    ? s.quiz.done
+      ? `theory quiz: ${s.quiz.correct} / ${s.quiz.of} · ${s.quiz.passed ? 'passed' : 'not yet'}`
+      : `theory quiz on: question ${s.quiz.n} / ${s.quiz.of} · ${s.quiz.correct} right`
+    : s.trainee
+      ? s.trainee.line.replace(`${s.trainee.name} · `, '')
+      : 'none: free practice (nothing logged)';
 }
 
 /** The trainees card, from the book (redrawn when it changes). */
@@ -564,9 +570,15 @@ function renderTrainees(): void {
       .map((st) => {
         const state = st.done ? 'done' : st.released ? 'released' : p.next === st.stage ? 'next' : 'todo';
         const icon = st.done ? '✔' : st.released ? '↷' : '○';
+        // Theory: the quiz on the cab's card, or the instructor's sign-off (undone only if it was one).
+        const signed = !!t.signed[`${cid}:theory`];
         const btn =
           st.stage === 'theory'
-            ? `<button class="small" data-sign="${cid}:theory:${st.done ? 0 : 1}">${st.done ? 'Undo' : 'Sign off'}</button>`
+            ? st.done
+              ? signed
+                ? `<button class="small quiet" data-sign="${cid}:theory:0" title="Take the sign-off back">Undo</button>`
+                : ''
+              : `<span class="pair"><button class="small" data-quiz="${cid}" title="Put the theory quiz on the cab's card (the machine stops)">Quiz</button><button class="small quiet" data-sign="${cid}:theory:1" title="Sign theory off without the quiz (recorded with your name)">Sign off</button></span>`
             : st.done
               ? ''
               : `<button class="small quiet" data-sign="${cid}:${st.stage}:${st.released ? 0 : 1}" title="${st.released ? 'Take the release back' : 'Let the trainee past this stage unfinished (recorded)'}">${st.released ? 'Take back' : 'Release'}</button>`;
@@ -646,6 +658,11 @@ $('#tdel').onclick = () => {
   send({ type: 'trainee', op: 'remove', id: t.id });
 };
 $('#tcourses').addEventListener('click', (e) => {
+  const q = (e.target as HTMLElement).closest<HTMLElement>('[data-quiz]');
+  if (q && (COURSE_IDS as string[]).includes(q.dataset.quiz!)) {
+    send({ type: 'quiz', on: true, course: q.dataset.quiz as Course });
+    return;
+  }
   const b = (e.target as HTMLElement).closest<HTMLElement>('[data-sign]');
   const t = seated();
   if (!b || !t) return;

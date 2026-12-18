@@ -28,6 +28,7 @@ import {
 } from './lib.mjs';
 import { aar as aarSection } from './aar.mjs';
 import { trainees as traineesSection } from './trainees.mjs';
+import { quiz as quizSection } from './quiz.mjs';
 import { rules as rulesSection } from './rules.mjs';
 
 // Page conditions, as expressions.
@@ -44,10 +45,11 @@ async function driveOff(page, truck) {
 }
 
 export const SECTIONS = {
-  // (The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs.)
+  // (The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs.)
   rules: rulesSection,
   aar: aarSection,
   trainees: traineesSection,
+  quiz: quizSection,
   async truck(page, r) {
     await pressUntil(page, 'm', machineIs('truck'));
     let s = await state(page);
@@ -275,7 +277,7 @@ export const SECTIONS = {
     await padPress(page, 8);
     m = await menu();
     s = await state(page);
-    r.check(sel0 === 'haul' && sel1 === 'assess' && !m.open && s.kx === 14, 'pad: B opens, d-pad chooses, Back closes (not ⌫)', `${sel0} ${sel1} ${J(m)} ${J(s)}`);
+    r.check(sel0 === 'haul' && sel1 === 'quiz' && !m.open && s.kx === 14, 'pad: B opens, d-pad chooses, Back closes (not ⌫)', `${sel0} ${sel1} ${J(m)} ${J(s)}`);
     // Not while moving.
     await page.evaluate(() => (window.__padOn = false));
     await press(page, 'Enter');

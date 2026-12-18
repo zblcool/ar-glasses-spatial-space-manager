@@ -2,10 +2,13 @@ import { Euler, Group, MathUtils, Mesh, MeshBasicMaterial, PlaneGeometry, type O
 import { canvasTexture, glassCard, makeCanvas, roundRect, UI_FONT } from './canvasKit';
 import { directionFromAngles } from '../screens/VirtualScreen';
 import type { MenuView } from '../scene/mine/menu';
+import type { QuizView } from '../scene/mine/quiz';
 
 /** What the panel shows this frame (null: the mine is not on screen). */
 export interface TrainingPanelState {
   menu: MenuView | null;
+  /** The theory quiz (on the menu's card: the menu is closed while it is on). */
+  quiz?: QuizView | null;
   tour: { text: string; n: number; of: number; pad: boolean } | null;
 }
 
@@ -57,9 +60,16 @@ export class TrainingPanel {
   update(s: TrainingPanelState | null): void {
     this.root.visible = !!s;
     if (!s) return;
-    this.menu.visible = !!s.menu;
+    this.menu.visible = !!s.menu || !!s.quiz;
     this.tour.visible = !!s.tour;
-    if (s.menu) {
+    if (s.quiz) {
+      const q = s.quiz;
+      const sig = ['quiz', q.course, q.n, q.sel, q.answered ?? '', q.correct, q.done, q.pad].join('§');
+      if (sig !== this.menuSig) {
+        this.menuSig = sig;
+        this.drawQuiz(q);
+      }
+    } else if (s.menu) {
       const m = s.menu;
       const sig = [m.sel, m.pad, m.machine, m.who ?? '', ...m.items.map((i) => `${i.label}|${i.value ?? ''}|${i.disabled ?? ''}`)].join('§');
       if (sig !== this.menuSig) {
@@ -138,6 +148,107 @@ export class TrainingPanel {
     g.textAlign = 'center';
     g.fillText(
       m.pad ? 'D-pad / left stick  choose   ·   A or B  start   ·   Back  close' : '↑ ↓  choose   ·   Enter or T  start   ·   Esc  close',
+      MW / 2,
+      h - FOOT / 2 - 4,
+    );
+    g.textAlign = 'left';
+    this.menu.material.map!.needsUpdate = true;
+  }
+
+  /** The quiz: the question, its options (A B C), then right or not and why; at the end, the result. */
+  private drawQuiz(q: QuizView): void {
+    const [, g] = this.menuCanvas;
+    g.clearRect(0, 0, MW, MH);
+    g.textBaseline = 'middle';
+    g.font = `500 26px ${UI_FONT}`;
+    const whyLines = q.answered !== null && !q.done ? wrap(g, q.why, MW - 2 * PAD - 16, 3) : [];
+    g.font = `700 34px ${UI_FONT}`;
+    const qLines = q.done ? [] : wrap(g, q.q, MW - 2 * PAD, 2);
+    const h = q.done ? 420 : HEAD + qLines.length * 44 + 20 + q.options.length * ROW + (whyLines.length ? 24 + whyLines.length * 34 : 0) + FOOT + 10;
+    glassCard(g, 2, 2, MW - 4, h - 4, 40, 0.92);
+    g.fillStyle = '#fff';
+    g.font = `700 40px ${UI_FONT}`;
+    g.fillText('Theory quiz', PAD, 56);
+    const tw = g.measureText('Theory quiz').width;
+    g.fillStyle = 'rgba(255,255,255,0.5)';
+    g.font = `500 24px ${UI_FONT}`;
+    g.fillText(q.title.toUpperCase(), PAD + tw + 18, 60);
+    g.textAlign = 'right';
+    g.fillStyle = ACCENT;
+    g.font = `600 26px ${UI_FONT}`;
+    g.fillText(q.done ? `${q.correct} / ${q.of} right` : `Question ${q.n} / ${q.of} · ${q.correct} right`, MW - PAD, 58);
+    g.textAlign = 'left';
+    if (q.done) {
+      g.textAlign = 'center';
+      g.font = `800 72px ${UI_FONT}`;
+      g.fillStyle = q.passed ? '#5dffa0' : '#ff8a7a';
+      g.fillText(q.passed ? 'PASSED' : 'NOT YET', MW / 2, 200);
+      g.font = `600 30px ${UI_FONT}`;
+      g.fillStyle = 'rgba(255,255,255,0.85)';
+      g.fillText(`${q.correct} of ${q.of} right · ${q.pass} needed`, MW / 2, 272);
+      g.font = `500 24px ${UI_FONT}`;
+      g.fillStyle = 'rgba(255,255,255,0.55)';
+      g.fillText(q.passed ? 'The course\'s drills are next (T)' : 'Read the explanations, then T → Theory quiz again', MW / 2, 318);
+      g.fillText(q.pad ? 'A  close' : 'Enter  close', MW / 2, h - FOOT / 2 - 4);
+      g.textAlign = 'left';
+      this.menu.material.map!.needsUpdate = true;
+      return;
+    }
+    let y = HEAD + 8;
+    g.fillStyle = '#fff';
+    g.font = `700 34px ${UI_FONT}`;
+    for (const l of qLines) {
+      g.fillText(l, PAD, y + 18);
+      y += 44;
+    }
+    y += 20;
+    const answered = q.answered !== null;
+    q.options.forEach((o, i) => {
+      const on = i === q.sel;
+      const right = answered && i === q.answer;
+      const wrong = answered && i === q.answered && i !== q.answer;
+      if (on || right || wrong) {
+        roundRect(g, PAD - 14, y + 4, MW - 2 * PAD + 28, ROW - 8, 20);
+        g.fillStyle = right ? 'rgba(93,255,160,0.18)' : wrong ? 'rgba(255,110,90,0.2)' : 'rgba(201,160,255,0.22)';
+        g.fill();
+        g.strokeStyle = right ? '#5dffa0' : wrong ? '#ff8a7a' : ACCENT;
+        g.lineWidth = 2.5;
+        g.stroke();
+      }
+      // The letter, then the option; once answered, ✔ on the right one, ✘ on a wrong choice.
+      g.font = `700 26px ${UI_FONT}`;
+      g.fillStyle = right ? '#5dffa0' : wrong ? '#ff8a7a' : ACCENT;
+      g.fillText(String.fromCharCode(65 + i), PAD + 8, y + ROW / 2 + 2);
+      g.fillStyle = on || right ? '#fff' : 'rgba(255,255,255,0.82)';
+      g.font = `${on ? 700 : 500} 29px ${UI_FONT}`;
+      g.fillText(fit(g, o, MW - 2 * PAD - 120), PAD + 50, y + ROW / 2 + 2);
+      if (right || wrong) {
+        g.textAlign = 'right';
+        g.font = `700 30px ${UI_FONT}`;
+        g.fillStyle = right ? '#5dffa0' : '#ff8a7a';
+        g.fillText(right ? '✔' : '✘', MW - PAD - 8, y + ROW / 2 + 2);
+        g.textAlign = 'left';
+      }
+      y += ROW;
+    });
+    if (whyLines.length) {
+      y += 16;
+      g.font = `500 26px ${UI_FONT}`;
+      g.fillStyle = q.answered === q.answer ? '#bfffd8' : '#ffd2c8';
+      whyLines.forEach((l, k) => g.fillText(l, PAD + 8, y + 14 + k * 34));
+    }
+    g.fillStyle = 'rgba(255,255,255,0.55)';
+    g.font = `500 23px ${UI_FONT}`;
+    g.textAlign = 'center';
+    const next = q.n < q.of ? 'next question' : 'the result';
+    g.fillText(
+      answered
+        ? q.pad
+          ? `A  ${next}   ·   Back  leave`
+          : `Enter  ${next}   ·   Esc  leave`
+        : q.pad
+          ? 'D-pad / left stick  choose   ·   A  answer   ·   Back  leave'
+          : '↑ ↓  choose   ·   Enter  answer   ·   Esc  leave',
       MW / 2,
       h - FOOT / 2 - 4,
     );

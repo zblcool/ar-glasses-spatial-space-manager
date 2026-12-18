@@ -47,6 +47,7 @@ import type { GuideState } from '../../ui/KeyGuide';
 import { SOILS } from './soil';
 import { Assessment, Replay, RULES, type Mark, type Note, type Observed, type RunEvent, type RunRecord } from './assessment';
 import { RAMP_GRADE, ZONES, speedLimit, type Limit } from './zones';
+import { QUIZ_PASS, Quiz } from './quiz';
 import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler } from './hauler';
 import { BAND, HaulDrill } from './haul';
@@ -83,7 +84,8 @@ function loadTrainees(): string | null {
 }
 /** The speed zones that say so when driven into (not the road or the ramp limit). */
 const ZONE_NAMES = new Set(ZONES.map((z) => z.name));
-/** How to get back from an imported site to the built-in pit (the truck and the drills live there). */
+/** What still answers while the theory quiz is on the card (the views, the sound): nothing that moves or starts anything. */
+const QUIZ_KEYS: ReadonlySet<DriveEvent> = new Set<DriveEvent>(['sound', 'view', 'camera', 'seeThrough', 'instructor', 'stop', 'lights']);
 /** What a key may do while a replay plays: look, listen, stop it; the rest would move the machines under it. */
 const REPLAY_KEYS: ReadonlySet<DriveEvent> = new Set<DriveEvent>([
   'view', 'camera', 'seeThrough', 'guidance', 'sound', 'lights', 'replay', 'instructor', 'site',
@@ -134,7 +136,9 @@ export type InstructorCommand =
   | { type: 'unnote'; i: number }
   /** Training management: the trainees (the book is sent again on { type: 'trainees' }). */
   | TraineeCommand
-  | { type: 'trainees' };
+  | { type: 'trainees' }
+  /** The theory quiz for a course (on false: leave it). */
+  | { type: 'quiz'; on: boolean; course?: Course };
 
 /** The console's training-management commands. */
 export type TraineeCommand =
@@ -199,6 +203,8 @@ export interface MineSnapshot {
   trainee: { id: string; name: string; course: Course; line: string; blocked: string } | null;
   /** The book's version: the console asks for it again when it differs from what it has. */
   book: number;
+  /** The theory quiz on in the cab. */
+  quiz: { course: Course; n: number; of: number; correct: number; done: boolean; passed: boolean } | null;
 }
 
 export class MineScene {
@@ -319,6 +325,8 @@ export class MineScene {
   /** The last gate that held the trainee back (for the console), and the course of the assessed run on. */
   private gateMsg = '';
   private runCourse: Course = 'dozer';
+  /** The theory quiz on the card (null: none). */
+  quiz: Quiz | null = null;
   private replay: Replay | null = null;
   /** The last run's record (for replay and saving). */
   lastRecord: RunRecord | null = null;
@@ -744,6 +752,14 @@ export class MineScene {
       this.menuEvent(e);
       return;
     }
+    if (this.quiz && !QUIZ_KEYS.has(e)) {
+      // The quiz holds the machine: the views and the sound still answer.
+      if (this.t - this.replayHintAt > 3) {
+        this.replayHintAt = this.t;
+        this.onToast('The theory quiz is on the card · Esc leaves it');
+      }
+      return;
+    }
     if (this.replay && !REPLAY_KEYS.has(e) && !(e === 'neutral' && this.machine === 'dozer')) {
       // The recording drives the machines: a key that would move them waits until ⇧G stops it.
       if (e === 'stop') return;
@@ -976,7 +992,9 @@ export class MineScene {
     const items = this.menuItems();
     const at = (id: string) => Math.max(0, items.findIndex((x) => x.id === id));
     const cur = this.training.current;
-    const sel = this.terrain.site ? at('free') : this.machine === 'truck' ? at('haul') : cur + 1 < DRILL_COUNT ? at(`drill:${cur + 1}`) : at('free');
+    const tr = this.trainees.current;
+    const theoryNext = !!tr && progress(tr, this.courseDefs[this.course]).next === 'theory';
+    const sel = theoryNext ? at('quiz') : this.terrain.site ? at('free') : this.machine === 'truck' ? at('haul') : cur + 1 < DRILL_COUNT ? at(`drill:${cur + 1}`) : at('free');
     this.menu.show(items, sel);
   }
 
@@ -1002,12 +1020,23 @@ export class MineScene {
         disabled: site ?? held('dozer', 'drill'),
       })),
       { id: 'haul', label: 'Haul drill · articulated truck', sub: 'Spot at the loader, check the payload, tip in the bay: three loads', value: haul ? 'Now' : did('truck', HAUL_DRILL), disabled: site ?? held('truck', 'drill') },
+      {
+        id: 'quiz',
+        label: `Theory quiz · ${this.courseDefs[this.course].title.toLowerCase()}`,
+        sub: `Five questions on this machine's safety rules · ${QUIZ_PASS} right to pass${tr ? ' · the course\'s first stage' : ''}`,
+        value: tr && progress(tr, this.courseDefs[this.course]).stages[0].done ? '✓ done' : '',
+        disabled: a ? 'End the assessed run first (G)' : undefined,
+      },
       { id: 'assess', label: a ? 'End the assessed run' : 'Assessed run', sub: 'Scored from the pre-start checks on, and saved for the instructor (G)', value: a ? 'On' : '', disabled: a ? undefined : held(this.course, 'assessment') },
       { id: 'tour', label: this.tour.active ? 'End the guided tour' : 'Guided tour', sub: 'A few minutes: take the controls, drive, the blade, gears, this menu, the truck', value: this.tour.active ? 'On' : '' },
     ];
   }
 
   private menuEvent(e: DriveEvent): void {
+    if (this.quiz) {
+      this.quizEvent(e);
+      return;
+    }
     const m = this.menu;
     if (!m.open) return;
     if (e === 'menuUp') m.move(-1);
@@ -1033,6 +1062,7 @@ export class MineScene {
     } else if (id.startsWith('drill:')) this.startDrill(+id.slice(6));
     else if (id === 'haul') this.startHaul();
     else if (id === 'assess') this.toggleAssessment();
+    else if (id === 'quiz') this.startQuiz(this.course);
     else if (id === 'tour') {
       if (this.tour.active) {
         this.tour.stop();
@@ -1155,10 +1185,61 @@ export class MineScene {
     this.saveTrainees();
   }
 
+  /** The theory quiz for a course: on the card, the machine parked. */
+  startQuiz(course: Course): void {
+    if (this.replay) {
+      this.onToast('A replay is playing: ⇧G stops it, then T → Theory quiz');
+      return;
+    }
+    if (this.assessment.active) {
+      this.onToast('End the assessed run first (G), then T → Theory quiz');
+      return;
+    }
+    if (Math.abs(this.machine === 'truck' ? this.truck.v : this.vehicle.speed) > 0.5) {
+      this.onToast('Stop first, then take the quiz');
+      return;
+    }
+    if (this.input.driving) this.input.stop();
+    this.menu.close();
+    this.quiz = new Quiz(course, this.courseDefs[course].title, this.t);
+    this.onToast(`Theory quiz · ${this.courseDefs[course].title.toLowerCase()}: five questions, ${QUIZ_PASS} right to pass · ↑ ↓ choose · Enter answer · Esc leave`);
+  }
+
+  private quizEvent(e: DriveEvent): void {
+    const q = this.quiz!;
+    if (e === 'menuUp') q.move(-1);
+    else if (e === 'menuDown') q.move(1);
+    else if (e === 'menuClose') {
+      this.quiz = null;
+      this.onToast(q.done ? 'Quiz closed' : 'Quiz left unfinished (not logged) · T → Theory quiz to take it again');
+    } else if (e === 'menuPick') {
+      const r = q.pick();
+      if (r === 'close') this.quiz = null;
+      else if (r === 'done') this.quizDone(q);
+    }
+  }
+
+  /** The quiz over: logged for the trainee in the seat; a pass opens the course's drills. */
+  private quizDone(q: Quiz): void {
+    const t = this.trainees.current;
+    const c = this.courseDefs[q.course];
+    if (t) {
+      this.trainees.log({ course: q.course, kind: 'quiz', name: 'Theory quiz', score: q.score, passed: q.passed, secs: this.t - q.startT });
+      this.saveTrainees();
+      this.gateMsg = '';
+    }
+    this.onToast(
+      q.passed
+        ? `Theory quiz passed: ${q.correct} / ${q.questions.length}${t ? ` · ${t.name}: the ${c.title.toLowerCase()} drills are open (T)` : ''}`
+        : `Theory quiz: ${q.correct} / ${q.questions.length}, ${QUIZ_PASS} needed · T → Theory quiz to take it again`,
+    );
+  }
+
   trainingView(): TrainingPanelState {
     const pad = this.input.source === 'pad' || (this.input.padConnected && this.input.source !== 'keys');
     return {
       menu: this.menu.open ? { items: this.menu.items, sel: this.menu.sel, pad, machine: this.machine, who: this.traineeLine() } : null,
+      quiz: this.quiz ? this.quiz.view(pad) : null,
       tour: this.tour.active ? { text: this.tour.text(pad), n: this.tour.step + 1, of: this.tour.count, pad } : null,
     };
   }
@@ -1277,7 +1358,8 @@ export class MineScene {
     const t = this.t;
     const v = this.vehicle;
     const k = this.truck;
-    this.input.menuOpen = this.menu.open;
+    // The quiz answers with the menu's keys.
+    this.input.menuOpen = this.menu.open || !!this.quiz;
     this.input.twoPedals = this.machine === 'truck';
     this.input.replaying = !!this.replay;
     // The trainee's time in the simulator (live, on screen).
@@ -2283,6 +2365,10 @@ export class MineScene {
       case 'trainees':
         this.traineesSent = -1;
         break;
+      case 'quiz':
+        if (c.on) this.startQuiz(c.course ?? this.course);
+        else this.quiz = null;
+        break;
       case 'unnote': {
         const list = this.replay ? this.replay.notes : this.assessment.active ? this.assessment.notes : null;
         if (list && c.i >= 0 && c.i < list.length) {
@@ -2482,6 +2568,7 @@ export class MineScene {
       rules: RULES.map((g) => ({ id: g.id, label: g.label, on: !a.off.has(g.id) })),
       trainee: this.trainees.current ? { id: this.trainees.current.id, name: this.trainees.current.name, course: this.course, line: this.traineeLine(), blocked: this.gateMsg } : null,
       book: this.trainees.version,
+      quiz: this.quiz ? { course: this.quiz.course, n: this.quiz.i + 1, of: this.quiz.questions.length, correct: this.quiz.correct, done: this.quiz.done, passed: this.quiz.passed } : null,
     };
   }
 
