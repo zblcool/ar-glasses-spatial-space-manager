@@ -10,6 +10,7 @@ import type { MachineSound } from './traffic';
 import type { Obstacle, World } from './vehicle';
 import type { Severity } from './assessment';
 import { canvasTex } from './dozer';
+import { ROAD_LIMIT, speedLimit } from './zones';
 
 /**
  * The haul drill, on the pit floor: drive the articulated truck to the wheel
@@ -40,10 +41,6 @@ const DROP = { dx: -11.5, hx: 3.5, hz: 3 };
 /** Payload band (t) and how many loads. */
 export const BAND: [number, number] = [35, 41];
 const CYCLES = 3;
-/** Speed limits (km/h): the floor, and near the loader and the dump. */
-const LIMIT = 30;
-const ZONE_LIMIT = 10;
-const ZONE_R = 25;
 /** How close the spot must be (m along, m across, rad off line). */
 const SPOT_TOL = { along: 2.5, across: 1.5, yaw: (12 * Math.PI) / 180 };
 const DUMP_TOL = { along: 3, across: 2, yaw: (15 * Math.PI) / 180 };
@@ -90,7 +87,7 @@ export class HaulDrill {
   route: Array<[number, number]> | null = null;
   routeColour = '#41f0ff';
   /** Speed limit where the truck is (km/h). */
-  limit = LIMIT;
+  limit = ROAD_LIMIT;
   /** For the truck's payload display. */
   passes = 0;
   lastPass = 0;
@@ -297,7 +294,8 @@ export class HaulDrill {
     this.stillT = sp < 0.05 ? this.stillT + dt : 0;
     const fx = k.x;
     const fz = k.z;
-    this.limit = Math.hypot(fx - SPOT.x, fz - SPOT.z) < ZONE_R || Math.hypot(fx - DUMP_X, fz - this.slotZ()) < ZONE_R ? ZONE_LIMIT : LIMIT;
+    // The speed zones (zones.ts): 10 km/h round the loader and the dump, the road limit between.
+    this.limit = speedLimit('truck', fx, fz).limit;
     const neutral = k.dir === 0 || !k.engaged;
 
     switch (this.phase) {

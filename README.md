@@ -186,7 +186,7 @@ The Windows package is a self-contained folder: `Viture Open Walker.exe` (Electr
 ```bash
 cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
-npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 16 min, 85 checks)
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 19 min, 108 checks)
 npm run test:e2e -- keys          # one part: keys · journey · haul
 npm run test:e2e -- pad site      # or journey sections: truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
@@ -195,7 +195,7 @@ VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
 The tests drive the renderer in headless Chromium against the Vite dev server (the dev-only `window.__vow` hooks), not Electron or the glasses. WebGL runs in software (SwiftShader) so they behave the same on any machine; `VOW_TEST_GPU=1` uses the GPU. They wait on rendered frames and on the mine's state, not on clock time, because software WebGL runs the sim several times slower than real time. `--url=http://localhost:5173/` uses a dev server that is already running.
 
 - **keys:** every machine key parked and driving, in the dozer and the truck. VOW keeps Tab and Esc (parked), and no key means two things.
-- **journey:** the ways a trainee could get stuck. Switching machines while moving, from a drill, rolled over or on an imported site. Starting the drills from the keyboard and the gamepad (every pad button parked and driving). An assessed run and its replay (keys that would move a machine are held back). ⌫ in a drill and mid-haul. ⇧P back from a site.
+- **journey:** first **rules**: each rule of the assessed run fed made-up observations (`assessment.ts` and `zones.ts` straight from the dev server: horn signals, both pedals, coasting in N, the selector, the retarder, the speed zones, a group switched off), then the same through the keys in the truck's cab and the console's switches. Then the ways a trainee could get stuck. Switching machines while moving, from a drill, rolled over or on an imported site. Starting the drills from the keyboard and the gamepad (every pad button parked and driving). An assessed run and its replay (keys that would move a machine are held back). ⌫ in a drill and mid-haul. ⇧P back from a site.
 - **haul:** the haul drill end to end with an autopilot (through `mine.drive` and `mine.simulate`, so it is the same every time). It drives three loads: spot, load, check the payload, horn and skim on the overload, haul, tip in the bay. Each load must be in the band and score over 80 %.
 
 The exit code is the number of failures (0 = all passed).
@@ -281,7 +281,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **U** (in the Dozer Cab) | next view: cab → chase → sand table · **Z / ⇧Z** zoom out / in · **I / K** seat or height · **J / L** round |
 | **Y** / **⇧Y** (in the Dozer Cab) | see through the machine (the 360° view's memory of the ground under it) / next camera on the 360° display |
 | **T** / **⇧T** (in the Dozer Cab) | the training menu (drills, the haul drill, an assessed run, the guided tour) / start the drill over |
-| **R** · **Space** · **F** · **C** (in the Dozer Cab, parked or driving) | ripper · horn · work lights · seat belt |
+| **R** · **Space** · **F** · **C** (in the Dozer Cab, parked or driving) | ripper (in the truck: retarder) · horn · work lights · seat belt |
 | **O** · **X** / **⇧X** (in the Dozer Cab) | AR guidance on / off · set / clear a reference grade |
 | **G** / **⇧G** (in the Dozer Cab) | start / end an assessed run (scored, saved) / replay the last run |
 | **P** / **⇧P** (in the Dozer Cab) | instructor console on the laptop / import a site survey (GeoTIFF, point cloud, LandXML) |
@@ -353,7 +353,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **N** (or **⇧N**) | | sound on / off |
 | **M** | **Y** | climb across to the truck (at a standstill) |
 | **R** | **R3** | ripper down / up |
-| **Space** | **L3** | horn (people on foot walk clear) |
+| **Space** | **L3** | horn (people on foot walk clear): two blasts before moving forward, three before reversing, one before starting the engine |
 | **F** | | work lights |
 | **C** | | seat belt |
 | **X** / **⇧X** | | set a reference grade at the blade / clear it (see *AR guidance*) |
@@ -433,7 +433,7 @@ The mine has a second machine to drive: a generic 40 t articulated dump truck (*
 
 - **The truck:** a front unit with the engine under a sloping hood and the cab, joined by an articulation hitch to a rear unit. The rear unit has the dump body on a tandem bogie with two hoist cylinders. It steers by folding at the hitch (±45°), so the rear wheels follow the front ones round a corner. The body tips to 70°. Up takes about 12 s, down about 8 s. The load slides out past 30°.
 - **The cab:** a big windscreen with a low hood ahead, a rear window to watch the body and the loader, mirrors, the steering wheel, the dash cluster, the F/N/R selector and the hoist lever. The **payload display** on the right post shows the tonnes in the body and the percentage of the rated 39 t. It also shows the passes and the last pass, a bar with the target band (35–41 t), the selector, speed, body angle and level, and the faults.
-- **Driving:** an automatic gearbox, about 54 km/h flat out, 13 km/h in reverse and a crawl with the body up. Loaded it pulls and stops more slowly, and on a downgrade the retarder holds it. Slopes over 24° are refused. It rolls over past 26° of side slope, or 14° with the body raised.
+- **Driving:** an automatic gearbox, about 54 km/h flat out, 13 km/h in reverse and a crawl with the body up. Loaded it pulls and stops more slowly. Off the accelerator the engine holds it back a little; the retarder (**R**) holds it back much more, and a loaded truck needs it down a ramp (the dash shows **RET**, and **RET ▼** while it is holding the truck back). Slopes over 24° are refused. It rolls over past 26° of side slope, or 14° with the body raised.
 
 | Keyboard | Gamepad | Truck |
 |---|---|---|
@@ -441,10 +441,11 @@ The mine has a second machine to drive: a generic 40 t articulated dump truck (*
 | **E** / **Q** | **RB** / **LB** | selector F → N → R (changes direction only at a standstill; R sounds the reversing alarm) |
 | **N** | | selector straight to N (neutral): what the loader waits for |
 | **⇧N** | | sound on / off |
-| **W** / **S** | left stick up / down | accelerator / service brake |
+| **W** / **S** | left stick up / down | accelerator / service brake (both held: both pedals at once, riding the brake, which an assessed run marks) |
+| **R** | **R3** | retarder on / off |
 | **A** / **D** | left stick left / right | steer (the hitch folds) |
 | **↑** / **↓** | right stick | raise / lower the body (hold) |
-| **Space** | **L3** | horn (to the loader: "overloaded, come back") |
+| **Space** | **L3** | horn: one blast before starting the engine, two before moving forward, three before reversing (to the loader: "overloaded, come back") |
 | **T** / **⇧T** | **B** | the training menu (it opens on the haul drill: **T** again starts it) / start the haul drill over (all three loads) |
 | **⌫** | **Back** | back to the start, empty, body down. During the haul drill: back to the drill's start to do **this load again** (the loads already dumped keep their scores) |
 | **M** | **Y** | back to the dozer (at a standstill) |
@@ -453,7 +454,7 @@ The views (**U**, chase, sand table), the AR guidance, assessed runs, replay and
 
 **The haul drill (T, T in the truck).** This drill is laid out on the pit floor of the built-in pit (`scene/mine/haul.ts`). A **wheel loader** (generic 25 t class, about a 6 m³ bucket, `loader.ts`) works a muck pile of shot rock. It runs the V-pattern loading cycle by itself: it digs, backs out turning, drives in to the truck's side raising the arms, tips the bucket over the body, and backs away. It is a high-lift loader (the arm pivot at 2.4 m, 3.5 m arms): it lifts the bucket clear of the rim *before* it closes in, dumps from above the body and keeps the bucket up and curled back until it has backed off, so nothing passes through the body's sides (checked vertex by vertex against the body's walls, floor and chassis in every phase). You haul three loads:
 
-1. **To the loader.** Follow the cyan chevrons on the ground (their tips point the way to go). The limit is 30 km/h, and 10 km/h within 25 m of the loading and dump zones.
+1. **To the loader.** Follow the cyan chevrons on the ground (their tips point the way to go). The limit is 30 km/h, and 10 km/h in the loading area (25 m round the loader) and at the dump (the dash shows the limit under the speed).
 2. **Spot.** Stop with the front wheels on the green bar beside the loader. You have 2.5 m along and 1.5 m across, the truck must be straight, and the selector in **N** (**N**, or **Q** from F). The loader only comes in to a truck that is spotted, still and in neutral. (If you press the accelerator with the selector in N and nothing happens, the card says so: **E** for forward, **Q** for reverse.)
 3. **Load.** The loader puts in four passes. Keep still: moving while it is at the truck is a major event. Watch the payload climb on the display. When it is done, it toots twice.
 4. **Check the payload.** Look at the payload display. The check is ticked once you have looked at it for most of a second. On the second load the loader overfills the truck (43–44 t). The display and the card say **OVERLOADED**: sound the horn (**Space**) and the loader comes back and skims the extra off with its bucket, back into the band.
@@ -470,7 +471,7 @@ Each load is scored on five things: the spot (25 %), the payload in the band (25
 - tipping outside the bay, or driving off part-dumped (moderate);
 - driving with the body raised (major);
 - raising it on a side slope over 6° (major);
-- going over the speed limit (moderate).
+- going over the zone's speed limit (moderate): 10 km/h round the loader and the dump, 30 km/h on the roads, 20 km/h loaded down a ramp.
 
 The run's summary adds the loads, tonnes, haul score and average cycle time. On an imported site the truck and the drill are not available, because they belong to the built-in pit.
 
@@ -502,12 +503,15 @@ The guidance is hidden on the sand table (it would be the size of a building the
    - engine on (**Enter**), then look at the gauges on the cab display;
    - fasten the seat belt (**C**, with the controls taken: parked, **C** still opens the control center);
    - look well left and right in the 10 s before moving;
-   - sound the horn in the 10 s before moving (**Space**);
+   - sound the horn signal in the 10 s before moving (**Space**): two blasts to go forward, three to reverse;
    - lights on in the dark or fog (**F**).
 
    Moving off with a check undone is marked down.
 2. **Safety rules while working.** Each broken rule deducts points: 2 for a minor event, 5 for moderate, 10 for major and 40 for critical. The rules are:
-   - moving without the belt or the horn;
+   - moving without the belt;
+   - moving off without the horn, or with the wrong signal. The signals are one blast before starting the engine, two before moving forward and three before reversing; the truck signals every time it reverses. This is the common mine-site convention ([Ok Tedi road rules](https://safety.oktedi.com/wp-content/uploads/2020/06/2-Road-Safety-Rules-Awareness.pdf), [MSHA](https://WWW.MSHA.gov/sites/default/files/events/Powered%20Haulage%20Collision%20Prevention%20Flyer.pdf)); a site's own traffic rules decide, so the instructor can switch the signal rule off;
+   - over the speed limit of the zone, for a second (`scene/mine/zones.ts`): the training yards 8 km/h, the loading area and the dump 10 km/h; the truck 30 km/h on the roads and 20 km/h loaded down a ramp. Driving into a zone says its limit, and the truck's dash shows it under the speed;
+   - in the truck: the accelerator and the service brake together (**W** and **S** held), coasting in neutral, the selector to F or R while it still rolls, loaded down a ramp without the retarder, and riding the service brakes down it;
    - reversing without checking behind (a look over the shoulder or at the 360° view);
    - speed or distance near a crest, or driving to the brink;
    - side slope, steep slope, collisions;
@@ -528,7 +532,8 @@ When the run ends, the record is saved: in the app as JSON and CSV in `~/Library
 - **A top-down map** of the whole pit or site: hillshade with contours, plus a 1 m-contour close-up round the machine. On it are the machine being driven (the dozer, or the truck's two units) and where the operator is looking, its trail, the crest near it, other machines, people, and where each deduction happened. Drag to pan, scroll to zoom; **Follow**, **Whole site** and **Refresh map** (fetch the ground again, with the soil you've pushed) are above it.
 - **Assessed run:** the operator's name, start / end, the score and checklist as they go, the event list, **Save record**, **Replay last run**, **Replay a file…** and **Runs folder**.
 - **Inject:** a worker into the rear blind spot, beside either track, in front, or across the path; **Clear**; the hydraulic and overheating faults; fog and night; the proximity system; a message to the cab's task card.
-- **Machine:** engine, driving, speed, blade and blade load, ripper, the ground, the nearest crest, where the operator is looking, the drill. In the truck: payload against the rated load, body angle, selector and the speed limit where it is. **Switch to the truck / dozer** puts the trainee in the other machine.
+- **Rules:** a switch for each group of rules (pre-start checks, belt, horn, horn signals, speed zones, both pedals, the selector, the retarder, the crest, slopes, collisions, people, lights, faults, the dozer's and the truck body's rules, the haul drill's own). A group switched off isn't marked. The switches are kept for the next run, a run in progress notes the change, and the record's summary lists what was off (`rules_off`). Striking a person and a rollover always count.
+- **Machine:** engine, driving, speed and the limit where it is, blade and blade load, ripper, the ground, the nearest crest, where the operator is looking, the drill. In the truck: payload against the rated load, body angle, the selector and the retarder. **Switch to the truck / dozer** puts the trainee in the other machine.
 - **Drills & site:** start any drill (the haul drill puts the trainee in the truck), put the machine back at the start, load a sample site or a survey file, go back to the **Built-in open pit**.
 
 **Site surveys (⇧P).** **⇧P** (or the console) imports a real site in place of the built-in pit, so you can rehearse on the ground you'll work. Everything is read in the app (`scene/mine/site/`), with no libraries:

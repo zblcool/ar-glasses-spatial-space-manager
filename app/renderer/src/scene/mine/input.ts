@@ -97,7 +97,13 @@ export class DriveInput {
   enabled = false;
   driving = false;
   source: 'keys' | 'pad' | null = null;
-  readonly controls: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0 };
+  readonly controls: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0, brake: 0 };
+  /**
+   * Two pedals (set by the mine in the truck): W the accelerator, S the service brake, and both
+   * held is both pedals at once (riding the brake, which the assessed run marks). Else W / S are
+   * one lever, forward and back (the dozer's).
+   */
+  twoPedals = false;
   readonly look: LookControls = { zoom: 0, up: 0, side: 0 };
   private readonly lookKeys = new Set<string>();
   private readonly keys = new Set<string>();
@@ -280,10 +286,16 @@ export class DriveInput {
     let steer = 0;
     let lift = 0;
     let tilt = 0;
+    let brake = 0;
     let fromKeys = false;
     if (this.driving && this.source === 'keys') {
       const k = this.keys;
-      throttle = (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0);
+      const w = k.has('KeyW');
+      const s = k.has('KeyS');
+      if (this.twoPedals) {
+        throttle = w ? 1 : s ? -1 : 0;
+        brake = w && s ? 1 : 0;
+      } else throttle = (w ? 1 : 0) - (s ? 1 : 0);
       steer = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0);
       lift = (k.has('ArrowUp') ? 1 : 0) - (k.has('ArrowDown') ? 1 : 0);
       tilt = (k.has('ArrowRight') ? 1 : 0) - (k.has('ArrowLeft') ? 1 : 0);
@@ -351,18 +363,21 @@ export class DriveInput {
       steer = o.steer ?? 0;
       lift = o.lift ?? 0;
       tilt = o.tilt ?? 0;
+      brake = o.brake ?? 0;
       fromKeys = true;
     }
     this.look.zoom = Math.max(-1, Math.min(1, zoom));
     this.look.up = Math.max(-1, Math.min(1, up));
     this.look.side = Math.max(-1, Math.min(1, side));
-    if ((!this.driving && !this.override) || menu) throttle = steer = lift = tilt = 0;
+    if ((!this.driving && !this.override) || menu) throttle = steer = lift = tilt = brake = 0;
     // Keys are on/off: ease them in so the machine doesn't lurch. Sticks pass straight through.
     const ease = (cur: number, to: number, rate: number) => (fromKeys ? cur + Math.max(-rate * dt, Math.min(rate * dt, to - cur)) : to);
     c.throttle = ease(c.throttle, throttle, 2.2);
     c.steer = ease(c.steer, steer, 3);
     c.lift = ease(c.lift, lift, 6);
     c.tilt = ease(c.tilt, tilt, 6);
+    // A pedal goes down at once.
+    c.brake = brake;
     return c;
   }
 

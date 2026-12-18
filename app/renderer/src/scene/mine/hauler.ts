@@ -49,6 +49,10 @@ const SHIFT = [0, 2.0, 3.8, 6.0, 8.6, 11.6, 15];
 const POWER = 300e3;
 const PULL = 85e3;
 const BRAKE = 4;
+/** Holding back when the accelerator is off (m/s^2): the engine alone, and the retarder on top (more going downhill). */
+const ENGINE_BRAKE = 0.25;
+const RETARD = 0.9;
+const RETARD_DOWNHILL = 1.6;
 const G = 9.81;
 const STEER_RATE = 0.42;
 const HOIST_UP = 0.105;
@@ -60,7 +64,7 @@ const DROP_LOOK = 1.3;
 const DROP_MAX = 1.2;
 const CRANK_T = 1.6;
 const CATCH_T = 1.2;
-const STILL: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0 };
+const STILL: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0, brake: 0 };
 
 export type HaulBlocked = 'none' | 'hit' | 'edge' | 'slope';
 /** Travel direction selected: reverse, neutral, forward. */
@@ -106,6 +110,13 @@ export class Hauler {
   engaged = false;
   /** Brake applied (0..1, for the display and the lamps). */
   brake = 0;
+  /**
+   * The retarder (R in the truck): with it on, lifting off the accelerator holds the truck back
+   * (more going downhill), so a loaded truck comes down a ramp without riding the service brakes.
+   * Off, only the engine holds it back. `retarding`: it is acting now.
+   */
+  retarder = false;
+  retarding = false;
   /** Body angle (rad) and what is in it (t). */
   tip = 0;
   payload = 0;
@@ -122,7 +133,7 @@ export class Hauler {
   overheat = false;
   /** Hydraulic failure: the body cannot be raised (it can still be let down). */
   hydraulicFault = false;
-  readonly controls: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0 };
+  readonly controls: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0, brake: 0 };
   /** Each unit's pose (its frame to the mine). */
   readonly front = new Matrix4();
   readonly rear = new Matrix4();
@@ -259,6 +270,7 @@ export class Hauler {
     const running = this.engine === 'running';
     if (!running || !this.engaged) c = STILL;
     Object.assign(this.controls, c);
+    this.controls.brake = c.brake ?? 0;
     this.shake *= Math.exp(-dt * 5);
 
     // Body hoist: up slowly, down a little quicker; it stops at its ends.
@@ -273,7 +285,7 @@ export class Hauler {
     const under = w.surface(this.x, this.z);
     const roll = 0.022 + 0.12 * under.drag + 0.4 * under.sink;
     const gas = Math.max(0, c.throttle);
-    const pedal = Math.max(0, -c.throttle);
+    const pedal = Math.max(0, -c.throttle, c.brake ?? 0);
     const vmax = this.tip > BODY_UP ? V_BODY_UP : this.dir < 0 ? V_REV : V_FWD;
     let force = 0;
     if (running && this.dir !== 0 && gas > 0.02) {
@@ -286,7 +298,8 @@ export class Hauler {
     // Resistance, brakes and the retarder all act against the way it is going.
     const coasting = running && this.dir !== 0 && gas < 0.02;
     const downhill = Math.sin(this.pitch) * Math.sign(this.v) < -0.02;
-    let resist = roll * G + pedal * BRAKE + (coasting ? 0.25 + (downhill ? 1.2 : 0) : 0);
+    this.retarding = coasting && this.retarder && this.speed > 0.5;
+    let resist = roll * G + pedal * BRAKE + (coasting ? ENGINE_BRAKE : 0) + (this.retarding ? (downhill ? RETARD_DOWNHILL : RETARD) : 0);
     // Body up: the gearbox holds it to a crawl.
     if (this.speed > vmax + 0.2) resist += 2;
     const parked = !this.engaged || !running;

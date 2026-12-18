@@ -28,6 +28,11 @@ export interface Controls {
   lift: number;
   /** Tilt the blade: right end down (+). */
   tilt: number;
+  /**
+   * The truck's service brake pedal (0..1), on top of the throttle: S held with W (the
+   * accelerator) is both pedals at once. Alone, S is a negative throttle. The dozer has none.
+   */
+  brake?: number;
 }
 
 /** What the dozer drives over and into. */

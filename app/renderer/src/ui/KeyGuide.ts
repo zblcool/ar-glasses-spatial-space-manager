@@ -30,6 +30,8 @@ export interface GuideState {
   machine: 'dozer' | 'truck';
   body: number;
   payload: number;
+  /** The truck's retarder is on. */
+  retarder: boolean;
   rated: number;
   band: [number, number];
   held: (code: string) => boolean;
@@ -81,7 +83,8 @@ const COLUMNS: Section[][] = [
         { keys: ['E', 'Q'], codes: ['KeyE', 'KeyQ'], label: 'Selector F · N · R', pad: 'RB LB', value: (s) => s.gear },
         { keys: ['N'], codes: ['KeyN'], label: 'Selector to N', pad: '' },
         { keys: ['W'], codes: ['KeyW'], label: 'Accelerator', pad: 'L stick ↑', drive: true },
-        { keys: ['S'], codes: ['KeyS'], label: 'Brake', pad: 'L stick ↓', drive: true },
+        { keys: ['S'], codes: ['KeyS'], label: 'Brake (not with W)', pad: 'L stick ↓', drive: true },
+        { keys: ['R'], codes: ['KeyR'], label: 'Retarder', pad: 'R3', value: (s) => onOff(s.retarder) },
         { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Steer left / right', pad: 'L stick ↔', drive: true },
         { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Body raise / lower', pad: 'R stick ↕', drive: true, value: (s) => `${Math.round(s.body)}°` },
         { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: () => 'Truck' },
@@ -107,7 +110,7 @@ const COLUMNS: Section[][] = [
       title: 'SAFETY',
       color: '#ff7a6a',
       rows: [
-        { keys: ['Space'], codes: ['Space'], label: 'Horn', pad: 'L3' },
+        { keys: ['Space'], codes: ['Space'], label: 'Horn: 1 start · 2 go · 3 back', pad: 'L3' },
         { keys: ['C'], codes: ['KeyC'], label: 'Seat belt', pad: '', value: (s) => onOff(s.belt) },
         { keys: ['F'], codes: ['KeyF'], label: 'Work lights', pad: '', value: (s) => onOff(s.lights) },
       ],

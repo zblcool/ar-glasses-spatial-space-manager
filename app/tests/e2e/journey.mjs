@@ -26,6 +26,7 @@ import {
   train,
   until,
 } from './lib.mjs';
+import { rules as rulesSection } from './rules.mjs';
 
 // Page conditions, as expressions.
 const machineIs = (m) => (m === 'truck' ? inTruck : inDozer);
@@ -41,6 +42,8 @@ async function driveOff(page, truck) {
 }
 
 export const SECTIONS = {
+  // (The assessed run's rules: rules.mjs.)
+  rules: rulesSection,
   async truck(page, r) {
     await pressUntil(page, 'm', machineIs('truck'));
     let s = await state(page);

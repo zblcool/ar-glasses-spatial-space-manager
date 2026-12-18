@@ -85,6 +85,10 @@ document.querySelector('#app')!.innerHTML = `
       </div>
     </div>
     <div class="card">
+      <h2>Rules <span class="sub">what an assessed run marks · click to switch off</span></h2>
+      <div id="rules" class="row wrap rules"></div>
+    </div>
+    <div class="card">
       <h2>Machine <button id="swap" class="quiet small" title="Put the trainee in the other machine">Switch to the truck</button></h2>
       <dl id="machine" class="machine"></dl>
     </div>
@@ -370,6 +374,8 @@ $('#refresh').onclick = () => send({ type: 'map' });
 // ---- panels --------------------------------------------------------------------
 
 let drillsShown = '';
+let rulesShown = '';
+const limit = (tr: MineSnapshot['truck']) => `${tr.limit} km/h${tr.zone ? ` (${tr.zone})` : ''}`;
 function panels(): void {
   const s = snap!;
   const d = s.dozer;
@@ -404,7 +410,8 @@ function panels(): void {
         ['Machine', 'Articulated truck ADT-12'],
         ['Engine', `${d.engine} · ${Math.round(d.rpm)} rpm`],
         ['Driving', d.driving ? `yes · ${d.gear}` : 'parked'],
-        ['Speed', `${(Math.abs(d.speed) * 3.6).toFixed(1)} km/h${d.speed < -0.05 ? ' reverse' : ''} · limit ${tr.limit}`, Math.abs(d.speed) * 3.6 > tr.limit + 2 ? 'bad' : undefined],
+        ['Speed', `${(Math.abs(d.speed) * 3.6).toFixed(1)} km/h${d.speed < -0.05 ? ' reverse' : ''} · limit ${limit(tr)}`, Math.abs(d.speed) * 3.6 > tr.limit + 2 ? 'bad' : undefined],
+        ['Selector / retarder', `${tr.dir} · retarder ${tr.retarder ? 'on' : 'off'}`, tr.dir === 'N' && Math.abs(d.speed) > 1.5 ? 'bad' : undefined],
         ['Payload', `${tr.payload.toFixed(1)} t of ${tr.rated} t`, tr.payload > 41.05 ? 'bad' : undefined],
         ['Body', `${deg(tr.body)}${tr.body > 0.09 && Math.abs(d.speed) > 0.6 ? ' · MOVING WITH IT UP' : ''}`, tr.body > 0.09 && Math.abs(d.speed) > 0.6 ? 'bad' : undefined],
         ['Pitch / roll', `${deg(d.pitch)} / ${deg(d.roll)}`, Math.abs(d.roll) > 0.2 ? 'bad' : Math.abs(d.roll) > 0.1 ? 'warn' : undefined],
@@ -418,7 +425,7 @@ function panels(): void {
     : [
     ['Engine', `${d.engine} · ${Math.round(d.rpm)} rpm`],
     ['Driving', d.driving ? `yes · ${d.gear}` : 'parked'],
-    ['Speed', `${(Math.abs(d.speed) * 3.6).toFixed(1)} km/h${d.speed < -0.05 ? ' reverse' : ''}`],
+    ['Speed', `${(Math.abs(d.speed) * 3.6).toFixed(1)} km/h${d.speed < -0.05 ? ' reverse' : ''}${Number.isFinite(tr.limit) ? ` · limit ${limit(tr)}` : ''}`, Math.abs(d.speed) * 3.6 > tr.limit + 2 ? 'bad' : undefined],
     ['Blade load', `${d.load.toFixed(1)} / ${d.stall.toFixed(0)} m³`, d.load > 0.9 * d.stall ? 'warn' : undefined],
     ['Blade', `${d.lift > 0 ? '+' : ''}${d.lift.toFixed(2)} m`],
     ['Ripper', d.ripper > 0.5 ? 'down' : 'up'],
@@ -429,6 +436,12 @@ function panels(): void {
     ['Operator looks', `${deg(s.head.yaw)} ${s.head.yaw > 0.1 ? 'left' : s.head.yaw < -0.1 ? 'right' : 'ahead'} · view ${s.view}`],
     ['Drill', s.drill ? `${s.drill.name} · ${Math.round(s.drill.score * 100)} % on grade` : '—'],
       ];
+  // Rules: one switch per group (redrawn only when they change).
+  const rulesKey = s.rules.map((g) => `${g.id}${g.on ? 1 : 0}`).join(' ');
+  if (rulesKey !== rulesShown) {
+    rulesShown = rulesKey;
+    $('#rules').innerHTML = s.rules.map((g) => `<button class="toggle${g.on ? ' on' : ''}" data-rule="${g.id}" title="${g.on ? 'Marked: click to switch off' : 'Not marked: click to switch on'}">${esc(g.label)}</button>`).join('');
+  }
   $('#machine').innerHTML = rows.map(([k, v, c]) => `<dt>${k}</dt><dd class="${c ?? ''}">${esc(v)}</dd>`).join('');
   const names = s.drills.join('|');
   if (names !== drillsShown) {
@@ -438,6 +451,12 @@ function panels(): void {
 }
 
 // ---- commands ------------------------------------------------------------------
+
+$('#rules').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-rule]');
+  const g = b && snap?.rules.find((r) => r.id === b.dataset.rule);
+  if (g) send({ type: 'rule', id: g.id, on: !g.on });
+});
 
 $('#assess').onclick = () => {
   const on = !snap?.assessment?.active;

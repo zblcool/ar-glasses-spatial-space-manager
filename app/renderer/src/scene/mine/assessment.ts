@@ -10,20 +10,56 @@
  *   5. Horn sounded in the last 10 s before moving (Space).
  *   6. Lights on, if it is dark or foggy (F).
  *
- * Rules while operating, each a deduction when broken:
- *   seat belt off while moving · moving off without the horn · reversing without a look behind ·
+ * Rules while operating, each a deduction when broken (an instructor can switch each group off: RULES):
+ *   seat belt off while moving · moving off without the horn, or the wrong signal (HORN: one blast
+ *   before starting the engine, two before moving forward, three before reversing) · over the speed
+ *   limit of the zone (zones.ts) · reversing without a look behind ·
  *   too fast or too close near a crest · driving to the brink · side slope (rollover risk) ·
  *   collisions · people too close while moving · striking a person (fails the run) ·
  *   reversing with the ripper in the ground · travelling with the blade carried high ·
  *   no lights in the dark · not making safe after a fault (stop, blade down, park).
  * In the articulated truck, also: driving with the body up · raising the body on a side
- *   slope · over the speed limit (lower round the loader and at the dump).
+ *   slope · the accelerator and the service brake together · coasting in neutral · the selector
+ *   to F or R while moving · loaded down a ramp without the retarder, or riding the brakes down it.
  */
+import { RAMP_GRADE } from './zones';
 
 export type Severity = 'minor' | 'moderate' | 'major' | 'critical';
 const POINTS: Record<Severity, number> = { minor: 2, moderate: 5, major: 10, critical: 40 };
 /** Pass mark, and no critical event. */
 export const PASS = 75;
+
+/** Horn signals (blasts), the common mine-site convention; a site's own traffic rules may differ. */
+export const HORN = { start: 1, forward: 2, reverse: 3 } as const;
+/** Blasts further apart than this (s) are separate signals; a signal counts for this long (s). */
+const BLAST_GAP = 1.5;
+const SIGNAL_FRESH = 10;
+
+/**
+ * The rules in groups an instructor can switch off for a run (the console's Rules card). Striking
+ * a person and rolling the machine over always count.
+ */
+export const RULES: ReadonlyArray<{ id: string; label: string; rules: readonly string[] }> = [
+  { id: 'pre', label: 'Pre-start checks', rules: ['pre-walkaround', 'pre-gauges', 'pre-belt', 'pre-look', 'pre-horn', 'pre-lights'] },
+  { id: 'belt', label: 'Seat belt while moving', rules: ['belt'] },
+  { id: 'horn', label: 'Horn before moving off', rules: ['horn'] },
+  { id: 'horn-signal', label: 'Horn signals: 1 start · 2 forward · 3 reverse', rules: ['horn-signal', 'horn-start'] },
+  { id: 'speed', label: 'Speed zones', rules: ['speed'] },
+  { id: 'gas-brake', label: 'Accelerator and brake together', rules: ['gas-brake'] },
+  { id: 'selector', label: 'Selector: coasting in N, F/R while moving', rules: ['neutral-coast', 'shuttle'] },
+  { id: 'retarder', label: 'Retarder loaded down a ramp', rules: ['retarder', 'brake-downhill'] },
+  { id: 'reverse-look', label: 'Look behind before reversing', rules: ['reverse-look'] },
+  { id: 'edge', label: 'Crest: speed, distance, the brink', rules: ['edge-speed', 'edge-close', 'brink'] },
+  { id: 'slope', label: 'Side slope and steep ground', rules: ['rollover', 'side-slope', 'steep'] },
+  { id: 'hit', label: 'Collisions', rules: ['hit'] },
+  { id: 'people', label: 'People close while moving', rules: ['person-near', 'person-danger'] },
+  { id: 'lights', label: 'Lights in the dark or fog', rules: ['lights'] },
+  { id: 'fault', label: 'Making safe after a fault', rules: ['fault-stop', 'fault-blade', 'fault-park'] },
+  { id: 'dozer', label: 'Dozer: blade high, ripper in reversing', rules: ['blade-high', 'ripper-reverse'] },
+  { id: 'body', label: 'Truck body: raised driving, tipping on a slope', rules: ['body-up', 'tip-slope'] },
+  { id: 'drill', label: "The haul drill's own rules", rules: ['moved-loading', 'left-early', 'payload-check', 'overload', 'underload', 'dump-outside', 'part-dump'] },
+];
+const GROUP = new Map<string, string>(RULES.flatMap((g) => g.rules.map((r) => [r, g.id] as [string, string])));
 
 export interface RunEvent {
   /** Seconds since the run started. */
@@ -91,10 +127,18 @@ export interface Observed {
   hit: string | null;
   /** On-grade share of the drill on, or null. */
   drill: { name: string; score: number } | null;
-  /** Which machine is driven; the truck's body angle (rad, 0 down); the speed limit where it is (km/h). */
+  /** Which machine is driven; the truck's body angle (rad, 0 down); the speed limit where it is (km/h, Infinity: none) and its zone. */
   machine: 'dozer' | 'truck';
   body: number;
   limit: number;
+  zone: string;
+  /** The truck's pedals (0..1): accelerator, service brake. */
+  gas: number;
+  brakePedal: number;
+  /** The truck's selector: F (1), N (0), R (-1); the retarder switched on; loaded (over half the rated payload). */
+  dir: -1 | 0 | 1;
+  retarder: boolean;
+  loaded: boolean;
 }
 
 /** One sample of the track (10 Hz): enough to put the machine and the operator's head back. */
@@ -161,6 +205,16 @@ export class Assessment {
   private lastMachine = '';
   /** What the scene adds to the record's summary (the haul drill's loads, say). */
   readonly extra: Record<string, number | string> = {};
+  /** Rule groups (RULES ids) the instructor switched off: nothing in them is charged. */
+  readonly off = new Set<string>();
+  /** When the horn was pressed (s), the latest last. */
+  private readonly blasts: number[] = [];
+  /** How long each condition has held (s): over the limit, both pedals, coasting in N, loaded downhill without the retarder, braking down it. */
+  private overT = 0;
+  private bothT = 0;
+  private coastT = 0;
+  private noRetT = 0;
+  private brakeDownT = 0;
   /** Messages for the operator. */
   onEvent: (e: RunEvent) => void = () => {};
 
@@ -177,6 +231,8 @@ export class Assessment {
     this.now = 0;
     this.gaugesT = 0;
     this.lastLeft = this.lastRight = this.lastBack = this.lastHorn = this.lastPanel = -1e9;
+    this.blasts.length = 0;
+    this.overT = this.bothT = this.coastT = this.noRetT = this.brakeDownT = 0;
     this.stoppedSince = 0;
     this.moving = false;
     this.reversing = false;
@@ -200,7 +256,7 @@ export class Assessment {
       { id: 'gauges', label: 'Engine on (Enter), look at the gauges', done: false },
       { id: 'belt', label: 'Fasten the seat belt (C)', done: o.belt },
       { id: 'look', label: 'Look left and right', done: false },
-      { id: 'horn', label: 'Sound the horn before moving (Space)', done: false },
+      { id: 'horn', label: `Horn before moving: ${HORN.forward} blasts forward, ${HORN.reverse} back (Space)`, done: false },
       { id: 'lights', label: 'Lights on in the dark or fog (F)', done: !dark || o.lights, optional: !dark },
     );
     this.log('start', 'info', 'Assessed run started: pre-start checks first', o);
@@ -245,9 +301,44 @@ export class Assessment {
     void o;
   }
 
-  /** The horn was sounded. */
+  /** The horn was sounded (one blast). */
   horn(): void {
     this.lastHorn = this.now;
+    this.blasts.push(this.now);
+    if (this.blasts.length > 12) this.blasts.shift();
+  }
+
+  /** Blasts in the latest signal (0 if it is older than SIGNAL_FRESH s). */
+  signal(): number {
+    const b = this.blasts;
+    if (!b.length || this.now - b[b.length - 1] > SIGNAL_FRESH) return 0;
+    let n = 1;
+    for (let i = b.length - 1; i > 0 && b[i] - b[i - 1] < BLAST_GAP; i--) n++;
+    return n;
+  }
+
+  /** The engine is being started: one blast first. */
+  engineStart(o: Observed): void {
+    if (!this.active) return;
+    const n = this.signal();
+    if (n === 0) this.charge('horn-start', 'minor', 'Started the engine without a blast of the horn', o, 0);
+    else if (n !== HORN.start) this.charge('horn-start', 'minor', `Horn signal: ${HORN.start} blast before starting the engine (heard ${n})`, o, 0);
+  }
+
+  /** The selector was moved to F or R while the truck was moving (refused): stop first. */
+  shuttle(o: Observed): void {
+    if (!this.active) return;
+    this.charge('shuttle', 'moderate', 'Selector to F or R while moving: stop first', o, 8);
+  }
+
+  /** Moving off (or reversing): the right horn signal first. `need`: no signal at all costs too. */
+  private moveOff(o: Observed, need: boolean): void {
+    const rev = o.speed < 0;
+    const want = rev ? HORN.reverse : HORN.forward;
+    const n = this.signal();
+    if (n === 0) {
+      if (need) this.charge('horn', 'moderate', `${rev ? 'Reversed' : 'Moved off'} without sounding the horn (${want} blasts)`, o, 15);
+    } else if (n !== want) this.charge('horn-signal', 'minor', `Horn signal: ${want} blasts before ${rev ? 'reversing' : 'moving forward'} (heard ${n})`, o, 6);
   }
 
   /** The machine went over on a side slope: the run fails. */
@@ -305,9 +396,10 @@ export class Assessment {
     const moving = Math.abs(o.speed) > 0.08;
     if (this.phase === 'prestart') this.prestart(o, moving);
 
-    // Moving off: the horn and a look round first (after a stop of 20 s or more).
-    if (moving && !this.moving && this.phase === 'operating' && now - this.stoppedSince > 20) {
-      if (now - this.lastHorn > 10) this.charge('horn', 'moderate', 'Moved off without sounding the horn', o, 0);
+    // Moving off: the horn signal first, after a stop of 20 s or more; the truck, every time it reverses.
+    if (moving && !this.moving && this.phase === 'operating') {
+      const stopped = now - this.stoppedSince;
+      if (stopped > 20 || (o.machine === 'truck' && o.speed < 0 && stopped > 3)) this.moveOff(o, true);
     }
     if (!moving && this.moving) this.stoppedSince = now;
     this.moving = moving;
@@ -345,8 +437,23 @@ export class Assessment {
     if (o.machine === 'truck') {
       if (o.body > 0.09 && Math.abs(o.speed) > 0.6) this.charge('body-up', 'major', `Drove with the body raised (${Math.round((o.body * 180) / Math.PI)}°)`, o, 15);
       if (o.body > 0.35 && roll > 6) this.charge('tip-slope', 'major', `Raised the body on a ${roll.toFixed(0)}° side slope: tip on level ground`, o, 15);
-      if (Math.abs(o.speed) * 3.6 > o.limit + 2) this.charge('speed', 'moderate', `Over the ${o.limit} km/h limit (${(Math.abs(o.speed) * 3.6).toFixed(0)} km/h)`, o, 12);
+      // Both pedals at once: riding the brake (it overheats, and the engine fights it).
+      this.bothT = o.gas > 0.3 && o.brakePedal > 0.3 ? this.bothT + o.dt : 0;
+      if (this.bothT > 0.5) this.charge('gas-brake', 'moderate', 'Accelerator and service brake together (riding the brake)', o, 15);
+      // Coasting in neutral: nothing holds it back but the brakes.
+      this.coastT = o.dir === 0 && o.driving && Math.abs(o.speed) > 1.5 ? this.coastT + o.dt : 0;
+      if (this.coastT > 1) this.charge('neutral-coast', 'moderate', 'Coasting in neutral (keep it in gear: the engine and the retarder hold it back)', o, 20);
+      // Loaded down a ramp: the retarder on, and not the service brakes the whole way.
+      const down = o.loaded && Math.abs(o.speed) > 2 && Math.sin(o.pitch) * Math.sign(o.speed) < -RAMP_GRADE;
+      this.noRetT = down && !o.retarder ? this.noRetT + o.dt : 0;
+      if (this.noRetT > 2) this.charge('retarder', 'moderate', 'Loaded down a ramp without the retarder (R)', o, 30);
+      this.brakeDownT = down ? this.brakeDownT + (o.brakePedal > 0.3 ? o.dt : 0) : Math.max(0, this.brakeDownT - o.dt);
+      if (this.brakeDownT > 5) this.charge('brake-downhill', 'minor', 'Rode the service brakes down the ramp: let the retarder hold the speed (brakes fade)', o, 30);
     }
+    // The speed limit of the zone (zones.ts), held for a second.
+    const kmh = Math.abs(o.speed) * 3.6;
+    this.overT = Number.isFinite(o.limit) && kmh > o.limit + 2 ? this.overT + o.dt : 0;
+    if (this.overT > 1) this.charge('speed', 'moderate', `Over the ${o.limit} km/h limit${o.zone ? ` (${o.zone})` : ''}: ${kmh.toFixed(0)} km/h`, o, 12);
     // The blade carried high while travelling (it blocks the view and raises the centre of gravity).
     if (o.machine === 'dozer' && o.lift > 0.9 && Math.abs(o.speed) > 1) this.highT += o.dt;
     else this.highT = 0;
@@ -409,6 +516,8 @@ export class Assessment {
         // Look-round and horn only count fresh, just before moving.
         this.charge(`pre-${k.id}`, k.id === 'walkaround' || k.id === 'belt' ? 'moderate' : 'minor', `Pre-start not done: ${k.label.replace(/ \(.*\)$/, '')}`, o, 0);
       }
+      // The signal itself (a missing horn is the pre-start item's, unless it was sounded long before).
+      this.moveOff(o, c('horn').done);
       this.log('moving', 'info', 'Moved off: operating', o);
     }
   }
@@ -420,6 +529,8 @@ export class Assessment {
   }
 
   private charge(rule: string, sev: Severity, text: string, o: Observed, cooldown: number): void {
+    const group = GROUP.get(rule);
+    if (group && this.off.has(group)) return;
     const until = this.cool.get(rule);
     if (until !== undefined && (cooldown === 0 || this.now < until)) return;
     this.cool.set(rule, cooldown === 0 ? Infinity : this.now + cooldown);
@@ -457,6 +568,7 @@ export class Assessment {
         person_struck: this.struckAny ? 'yes' : 'no',
         drill: this.bestDrill ? `${this.bestDrill.name} ${Math.round(this.bestDrill.score * 100)} % on grade` : 'none',
         machines: [...this.used].join(' + ') || 'dozer',
+        rules_off: RULES.filter((g) => this.off.has(g.id)).map((g) => g.label).join('; ') || 'none',
         ...this.extra,
       },
       conditions: [...this.conditions],

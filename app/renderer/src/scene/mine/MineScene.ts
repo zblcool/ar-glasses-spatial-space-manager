@@ -45,7 +45,8 @@ import { Traffic, type Dozer as RoadBox, type MachineSound } from './traffic';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
 import { SOILS } from './soil';
-import { Assessment, Replay, type Observed, type RunEvent, type RunRecord } from './assessment';
+import { Assessment, Replay, RULES, type Observed, type RunEvent, type RunRecord } from './assessment';
+import { RAMP_GRADE, ZONES, speedLimit, type Limit } from './zones';
 import { ADT, BODY_UP, Hauler } from './hauler';
 import { BAND, HaulDrill } from './haul';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
@@ -68,8 +69,10 @@ const TRUCK_PARK = { x: 9, z: -3, yaw: 0 };
 /** The truck goes over at this side slope; tipping with its body up (the load high), much sooner. */
 const TRUCK_TIP = (26 * Math.PI) / 180;
 const TRUCK_TIP_BODY = (14 * Math.PI) / 180;
-/** The truck's speed limit on the benches and the floor (km/h). */
-const TRUCK_LIMIT = 30;
+/** Where the instructor's rule switches are kept (the groups switched off). */
+const RULES_KEY = 'vow.mine.rulesOff';
+/** The speed zones that say so when driven into (not the road or the ramp limit). */
+const ZONE_NAMES = new Set(ZONES.map((z) => z.name));
 /** How to get back from an imported site to the built-in pit (the truck and the drills live there). */
 /** What a key may do while a replay plays: look, listen, stop it; the rest would move the machines under it. */
 const REPLAY_KEYS: ReadonlySet<DriveEvent> = new Set<DriveEvent>(['view', 'camera', 'seeThrough', 'guidance', 'sound', 'lights', 'replay', 'instructor', 'site']);
@@ -109,7 +112,8 @@ export type InstructorCommand =
   | { type: 'replayRecord'; record: RunRecord }
   | { type: 'site'; name: string; data: ArrayBuffer }
   | { type: 'pit' }
-  | { type: 'machine'; to: 'dozer' | 'truck' };
+  | { type: 'machine'; to: 'dozer' | 'truck' }
+  | { type: 'rule'; id: string; on: boolean };
 
 /** From the cab to the instructor's console. */
 export type ConsoleMessage =
@@ -139,7 +143,9 @@ export interface MineSnapshot {
   hasRecord: boolean;
   /** The machine driven ('dozer' fills the dozer block with the truck's numbers when in the truck). */
   machine: 'dozer' | 'truck';
-  truck: { payload: number; rated: number; body: number; dir: string; limit: number };
+  truck: { payload: number; rated: number; body: number; dir: string; limit: number; zone: string; retarder: boolean };
+  /** The rule groups (assessment RULES) and whether each is on. */
+  rules: Array<{ id: string; label: string; on: boolean }>;
 }
 
 export class MineScene {
@@ -182,6 +188,10 @@ export class MineScene {
   private readonly cardShift = new Matrix4().makeTranslation(ADT_EYE.x - EYE.x, ADT_EYE.y - EYE.y, ADT_EYE.z - EYE.z);
   private lastTip = 0;
   private parkedHintAt = -10;
+  /** The speed limit where the machine is (zones.ts), the zone last seen, the retarder hint's last time. */
+  private readonly lim: Limit = { limit: Infinity, zone: '' };
+  private zoneSeen = '';
+  private retarderHintAt = -100;
   private replayHintAt = -10;
   /** The training menu (T) and the guided tour (the first time in the mine). */
   readonly menu = new TrainingMenu();
@@ -194,7 +204,7 @@ export class MineScene {
   private truckLeft = 0;
   private readonly ts: TruckState = {
     phi: 0, spinF: 0, spinR: 0, tip: 0, payload: 0, steer: 0, lift: 0, dir: 0, rpm: 0, gear: 'P', speed: 0, brake: 1, pitch: 0, roll: 0, heading: 0,
-    engine: 'off', mode: 'OFF', passes: 0, lastPass: 0, band: [35, 41], status: '', faults: [],
+    engine: 'off', mode: 'OFF', passes: 0, lastPass: 0, band: [35, 41], status: '', faults: [], limit: 30, retarder: false, retarding: false,
   };
   readonly input = new DriveInput();
   private readonly sound = new MineSound();
@@ -267,7 +277,8 @@ export class MineScene {
     t: 0, dt: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, v: 0, gear: 2, lift: 0, tilt: 0, ripper: 0, load: 0, rpm: 0,
     engine: 'off', driving: false, blocked: 'none', headYaw: 0, headPitch: 0, view: 'cab', orbit: null, displayWatched: false, cameraWatched: false,
     belt: false, horn: false, lights: false, dark: false, edge: Infinity, person: Infinity, bladeGap: 1,
-    faults: { hydraulic: false, overheat: false }, hit: null, drill: null, machine: 'dozer', body: 0, limit: TRUCK_LIMIT,
+    faults: { hydraulic: false, overheat: false }, hit: null, drill: null, machine: 'dozer', body: 0, limit: Infinity, zone: '',
+    gas: 0, brakePedal: 0, dir: 0, retarder: false, loaded: false,
   };
 
   constructor(private readonly renderer: WebGLRenderer) {
@@ -344,6 +355,12 @@ export class MineScene {
       if (this.assessment.active) this.assessment.note(this.obs, text);
     };
     this.haul.onCharge = (rule, sev, text, cool) => this.assessment.penalty(rule, sev, text, this.obs, cool);
+    try {
+      const off = JSON.parse(localStorage.getItem(RULES_KEY) ?? '[]') as unknown;
+      if (Array.isArray(off)) for (const id of off) if (RULES.some((g) => g.id === id)) this.assessment.off.add(id);
+    } catch {
+      // A bad entry: all rules on.
+    }
     this.marks = new TrackMarks();
     this.textures.push(this.marks.texture);
     this.scene.add(this.marks.mesh);
@@ -523,6 +540,7 @@ export class MineScene {
       g.gear = k.gearLabel;
       g.body = (k.tip * 180) / Math.PI;
       g.payload = k.payload;
+      g.retarder = k.retarder;
       g.drill = this.haul.active ? this.haul.name : '';
     }
     return g;
@@ -548,6 +566,7 @@ export class MineScene {
     machine: 'dozer',
     body: 0,
     payload: 0,
+    retarder: false,
     rated: ADT.rated,
     band: BAND,
     held: (c) => this.input.held(c),
@@ -580,7 +599,9 @@ export class MineScene {
         haul: this.haul.active ? this.haul.phase : '',
         haulCycle: this.haul.cycle,
         loader: this.haul.loader.state,
-        limit: this.haul.active ? this.haul.limit : TRUCK_LIMIT,
+        limit: this.obs.limit,
+        zone: this.obs.zone,
+        retarder: k.retarder,
         view: this.view.mode,
         driving: this.input.driving,
         source: this.input.source ?? '',
@@ -680,6 +701,7 @@ export class MineScene {
     switch (e) {
       case 'start': {
         const starting = v.startEngine();
+        if (starting) this.assessment.engineStart(this.obs);
         // Like an operator moving off: the blade up to carry height first.
         if (v.lift < CARRY_LIFT) v.carryTo = CARRY_LIFT;
         const how =
@@ -800,10 +822,11 @@ export class MineScene {
     switch (e) {
       case 'start': {
         const starting = k.startEngine();
+        if (starting) this.assessment.engineStart(this.obs);
         const how =
           this.input.source === 'pad'
             ? 'Truck (gamepad): RB/LB selector F·N·R · left stick up: gas, down: brake, sideways: steer · right stick: body · Start: park'
-            : 'Truck: E/Q selector F·N·R · W gas · S brake · A/D steer · ↑↓ body · Esc: park';
+            : 'Truck: E/Q selector F·N·R · W gas · S brake · A/D steer · ↑↓ body · R retarder · Esc: park';
         this.onToast(starting ? `Starting the engine… · ${how}` : how);
         return true;
       }
@@ -825,17 +848,26 @@ export class MineScene {
       case 'gearUp':
       case 'gearDown': {
         const was = k.dir;
-        const ok = k.select(e === 'gearUp' ? 1 : -1);
+        const d = e === 'gearUp' ? 1 : -1;
+        const ok = k.select(d);
         const name = (d: number) => (d > 0 ? 'F (forward)' : d < 0 ? 'R (reverse)' : 'N (neutral)');
         if (ok) this.onToast(`Selector ${name(k.dir)}${k.dir < 0 ? ' · reversing alarm on: check the mirrors' : ''}`);
-        else if (k.speed > 0.6 && was !== 0) this.onToast('Stop first: the selector changes direction only at a standstill');
-        else this.onToast(`Selector already ${name(k.dir)}`);
+        else if (Math.max(-1, Math.min(1, was + d)) === was) this.onToast(`Selector already ${name(k.dir)}`);
+        else {
+          // F or R while it still rolls: refused, and a mark in an assessed run.
+          this.assessment.shuttle(this.obs);
+          this.onToast('Stop first: the selector goes to F or R only at a standstill');
+        }
         return true;
       }
       case 'reset':
         this.resetTruck();
         return true;
       case 'ripper':
+        // R in the truck: the retarder (the dozer's R is its ripper).
+        k.retarder = !k.retarder;
+        this.onToast(k.retarder ? 'Retarder on: off the accelerator it holds the truck back · use it loaded down the ramps · R: off' : 'Retarder off: only the engine holds the truck back · R: on');
+        return true;
       case 'grade':
         return true;
       case 'seeThrough':
@@ -1085,6 +1117,7 @@ export class MineScene {
     const v = this.vehicle;
     const k = this.truck;
     this.input.menuOpen = this.menu.open;
+    this.input.twoPedals = this.machine === 'truck';
     const c = this.input.poll(dt);
     // Gone over: nothing answers the controls until it is recovered (Backspace).
     if (this.tipped) c.throttle = c.steer = c.lift = c.tilt = 0;
@@ -1310,6 +1343,9 @@ export class MineScene {
     s.gear = k.gearLabel;
     s.speed = Math.abs(k.v) * 3.6;
     s.brake = k.brake;
+    s.limit = this.machine === 'truck' ? this.obs.limit : this.haul.limit;
+    s.retarder = k.retarder;
+    s.retarding = k.retarding;
     s.pitch = k.pitch;
     s.roll = k.rollR;
     s.heading = (((-k.yawF * 180) / Math.PI) % 360 + 360) % 360;
@@ -1487,7 +1523,14 @@ export class MineScene {
       o.blocked = k.blocked === 'slope' ? 'steep' : k.blocked;
       o.bladeGap = 1;
       o.body = k.tip;
-      o.limit = this.haul.active ? this.haul.limit : TRUCK_LIMIT;
+      const c = k.controls;
+      o.gas = Math.max(0, c.throttle);
+      o.brakePedal = Math.max(0, -c.throttle, c.brake ?? 0);
+      o.dir = k.dir;
+      o.retarder = k.retarder;
+      o.loaded = k.payload > 0.5 * ADT.rated;
+      const loadedDown = o.loaded && Math.abs(k.v) > 1 && Math.sin(k.pitch) * Math.sign(k.v) < -RAMP_GRADE;
+      speedLimit('truck', k.x, k.z, !!this.terrain.site, loadedDown, this.lim);
       o.faults.hydraulic = k.hydraulicFault;
       o.faults.overheat = k.overheat;
     } else {
@@ -1509,11 +1552,17 @@ export class MineScene {
       o.blocked = v.blocked;
       o.bladeGap = v.bladeGap;
       o.body = 0;
-      o.limit = TRUCK_LIMIT;
+      o.gas = o.brakePedal = 0;
+      o.dir = 1;
+      o.retarder = o.loaded = false;
+      speedLimit('dozer', v.x, v.z, !!this.terrain.site, false, this.lim);
       o.faults.hydraulic = v.hydraulicFault;
       o.faults.overheat = v.overheat;
     }
+    o.limit = this.lim.limit;
+    o.zone = this.lim.zone;
     o.driving = this.input.driving || !!this.input.override;
+    this.zoneNotice(o);
     // The head relative to the cab: yaw + left, pitch + up.
     const f = this.tmp.setFromMatrixColumn(head.matrixWorld, 2).negate();
     o.headYaw = Math.atan2(-f.x, -f.z);
@@ -1934,6 +1983,9 @@ export class MineScene {
     const v = this.machine === 'truck' ? this.truck : this.vehicle;
     const o = this.obs;
     switch (c.type) {
+      case 'rule':
+        this.setRule(c.id, c.on);
+        break;
       case 'assess':
         if (c.operator) this.assessment.operator = c.operator;
         if (c.on !== this.assessment.active) this.toggleAssessment();
@@ -2048,6 +2100,36 @@ export class MineScene {
     this.onConsole({ kind: 'map', whole, cx, cz, half, n, heights: Array.from(h, (y) => Math.round(y * 100) / 100), lo, hi, site: this.siteName });
   }
 
+  /** Switch a rule group (assessment RULES) on or off for assessed runs; kept for next time. */
+  setRule(id: string, on: boolean): void {
+    const g = RULES.find((r) => r.id === id);
+    if (!g) return;
+    const off = this.assessment.off;
+    if (on === !off.has(id)) return;
+    if (on) off.delete(id);
+    else off.add(id);
+    try {
+      localStorage.setItem(RULES_KEY, JSON.stringify([...off]));
+    } catch {
+      // Storage full or blocked: it holds until the app closes.
+    }
+    if (this.assessment.active) this.assessment.note(this.obs, `Rule ${on ? 'on' : 'off'}: ${g.label}`);
+  }
+
+  /** Driving into a speed zone says its limit; loaded down a ramp without the retarder, a reminder. */
+  private zoneNotice(o: Observed): void {
+    const zone = o.zone;
+    if (zone !== this.zoneSeen) {
+      // Placed in it (a drill's start, a reset) it says nothing: only driven in.
+      if (ZONE_NAMES.has(zone) && o.driving && Math.abs(o.speed) > 0.5) this.onToast(`${zone[0].toUpperCase()}${zone.slice(1)} · ${o.limit} km/h`);
+      this.zoneSeen = zone;
+    }
+    if (o.machine === 'truck' && o.loaded && !o.retarder && o.driving && Math.abs(o.speed) > 2 && Math.sin(o.pitch) * Math.sign(o.speed) < -RAMP_GRADE && this.t - this.retarderHintAt > 30) {
+      this.retarderHintAt = this.t;
+      this.onToast('Loaded and going downhill: R puts the retarder on (it holds the truck back; spare the service brakes)');
+    }
+  }
+
   /** The run for the instructor's console. */
   snapshot(): MineSnapshot {
     const v = this.vehicle;
@@ -2079,7 +2161,8 @@ export class MineScene {
       replay: this.replay ? { t: this.replay.t, duration: this.replay.duration } : null,
       hasRecord: !!this.lastRecord,
       machine: this.machine,
-      truck: { payload: k.payload, rated: ADT.rated, body: k.tip, dir: k.gearLabel, limit: o.limit },
+      truck: { payload: k.payload, rated: ADT.rated, body: k.tip, dir: k.gearLabel, limit: o.limit, zone: o.zone, retarder: k.retarder },
+      rules: RULES.map((g) => ({ id: g.id, label: g.label, on: !a.off.has(g.id) })),
     };
   }
 

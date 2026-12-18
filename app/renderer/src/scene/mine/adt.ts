@@ -69,9 +69,13 @@ export interface TruckState {
   dir: -1 | 0 | 1;
   rpm: number;
   gear: string;
-  /** km/h. */
+  /** km/h; the speed limit where it is (km/h). */
   speed: number;
+  limit: number;
   brake: number;
+  /** The retarder switched on, and holding the truck back now. */
+  retarder: boolean;
+  retarding: boolean;
   /** Rear unit's pitch and roll (rad), heading (deg). */
   pitch: number;
   roll: number;
@@ -704,6 +708,9 @@ class HaulDisplay {
     g.textAlign = 'right';
     g.fillStyle = st.mode === 'PARK' ? '#ffb21a' : '#7fd4ff';
     g.fillText(st.mode, W - 14, 23);
+    // The retarder lamp: dim off, green on, bright while it holds the truck back.
+    g.fillStyle = st.retarding ? '#7dffb0' : st.retarder ? '#2fbf6a' : '#3b4f5c';
+    g.fillText(st.retarding ? 'RET ▼' : 'RET', W - 110, 23);
     g.textAlign = 'left';
 
     // Payload: big figures, coloured by the band.
@@ -764,7 +771,14 @@ class HaulDisplay {
       g.fillText(value, x, row + 10);
     };
     cell(18, 'GEAR', st.gear, st.gear === 'N' || st.gear === 'P' ? '#ffb21a' : '#7fd4ff');
-    cell(118, 'km/h', `${Math.round(st.speed)}`);
+    const over = Number.isFinite(st.limit) && st.speed > st.limit + 2;
+    cell(118, 'km/h', `${Math.round(st.speed)}`, over ? '#ff5a4a' : '#ffffff');
+    // The limit where it is (zones.ts), under the speed.
+    if (Number.isFinite(st.limit)) {
+      g.fillStyle = over ? '#ff5a4a' : '#9fb8c4';
+      g.font = font(18, 700);
+      g.fillText(`max ${st.limit}`, 118, row + 46);
+    }
     const tipDeg = Math.round((st.tip * 180) / Math.PI);
     cell(228, 'BODY', tipDeg > 2 ? `${tipDeg}°` : 'DOWN', tipDeg > 2 ? '#ffb21a' : '#41f08a');
     // Level: a bubble for the rear unit's roll and pitch (dump on level ground).
