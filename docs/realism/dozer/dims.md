@@ -9,7 +9,7 @@ Written by `app/tests/realism/visibility.mjs`; the reference figures and their s
 | track gauge | 2.550 | 2.550 | +0.0 % | yes |
 | track shoe width | 0.710 | 0.610 | +16.4 % | yes |
 | length of track on ground | 3.670 | 3.880 | -5.4 % | **no** |
-| ground clearance | 0.680 | 0.725 | -6.2 % | **no** |
+| ground clearance | 0.720 | 0.725 | -0.7 % | yes |
 | blade width over the end bits (SU) | 4.900 | 4.940 | -0.8 % | yes |
 | blade height (SU) | 1.950 | 2.120 | -8.0 % | **no** |
 | overall length with the SU blade, no ripper | 7.585 | 7.416 | +2.3 % | yes |

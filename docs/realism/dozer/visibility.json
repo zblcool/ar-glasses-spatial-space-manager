@@ -690,10 +690,10 @@
   {
    "key": "groundClearance",
    "label": "ground clearance",
-   "model": 0.68,
+   "model": 0.72,
    "ref": 0.725,
-   "off": -0.06206896551724128,
-   "ok": false,
+   "off": -0.006896551724137945,
+   "ok": true,
    "source": "spec sheet: Ground clearance 725 mm (incl. grousers)"
   },
   {

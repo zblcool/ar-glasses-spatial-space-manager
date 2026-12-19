@@ -186,7 +186,7 @@ The Windows package is a self-contained folder: `Viture Open Walker.exe` (Electr
 ```bash
 cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
-npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 30 min, 215 checks)
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 30 min, 225 checks)
 npm run test:e2e -- keys          # one part: keys · journey · haul
 npm run test:e2e -- pad site      # or journey sections: rules · realism · aar · trainees · quiz · scenario · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three

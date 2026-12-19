@@ -844,7 +844,7 @@ const SPROCKET = { z: 1.62, y: 0.62, r: 0.585 };
 const TRACK_X = 1.275;
 const SHOE_W = 0.71;
 /** The main frame's belly over the ground (m). */
-const GROUND_CLEARANCE = 0.68;
+const GROUND_CLEARANCE = 0.72;
 /** The back of the machine without the ripper: the rear frame and the sprockets (z, m). */
 const REAR_Z = 2.25;
 
