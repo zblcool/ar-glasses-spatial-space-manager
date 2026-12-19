@@ -24,6 +24,7 @@ import {
 import { Builder, prismX, quad, xf, type V3 } from './build';
 import { AttitudeDisplay, type Attitude } from './hud';
 import type { Kit } from './materials';
+import type { DozerDims } from './reference';
 import { Strut } from './vehicles';
 
 /**
@@ -33,8 +34,12 @@ import { Strut } from './vehicles';
  * the blade with lift cylinders, the tracks, the ripper behind.
  *
  * Frame: ground at y = 0, facing -Z, x to the right.
+ *
+ * Sized to a 70 t-class dozer with a semi-U blade: the heights of the cab and
+ * the stack, the track gauge and the blade's width follow published
+ * dimensions of machines in that class (see `reference.ts` and `DOZER_DIMS`).
  */
-export const CAB_FLOOR = 2.05;
+export const CAB_FLOOR = 2.4;
 /** Seated operator's eye point. */
 export const EYE = new Vector3(0, CAB_FLOOR + 1.22, 0.12);
 
@@ -47,11 +52,12 @@ const CX = 0.84; // cab half-width (glass line)
 /** z of the front pillar line at height y. */
 const zf = (y: number) => CZF + ((y - F) / (ROOF - F)) * (CZF_TOP - CZF);
 /** Engine hood top height along z (it slopes down toward the radiator). */
-const hoodTop = (z: number) => 2.6 + ((z + 0.96) / (-3.95 + 0.96)) * (2.38 - 2.6);
+const hoodTop = (z: number) => 2.95 + ((z + 0.96) / (-3.95 + 0.96)) * (2.73 - 2.95);
 /** Exhaust stack (right of centre) and precleaner (left), well forward on the hood. */
 const STACK_X = 0.44;
 const STACK_Z = -3.05;
-const STACK_TOP = hoodTop(STACK_Z) + 1.3;
+const STACK_LEN = 1.55;
+const STACK_TOP = hoodTop(STACK_Z) + STACK_LEN;
 const PRE_X = -0.46;
 const PRE_Z = -3.45;
 
@@ -487,8 +493,9 @@ function joystick(b: Builder, k: Kit, s: number, p: Vector3): void {
 
 /** Main frame, fenders, platform, fuel tank, rails and steps. */
 function body(b: Builder, k: Kit): void {
-  b.box(k.darkSteel, [1.84, 0.9, 4.3], [0, 0.85, -0.4]);
-  b.box(k.yellow, [1.8, 0.7, 2.02], [0, 1.64, -0.02]);
+  // Main frame, its belly GROUND_CLEARANCE over the ground; the cab's base up to the cab floor.
+  b.box(k.darkSteel, [1.84, 1.3 - GROUND_CLEARANCE, 4.3], [0, (1.3 + GROUND_CLEARANCE) / 2, -0.4]);
+  b.box(k.yellow, [1.8, F - 1.29, 2.02], [0, (F + 1.29) / 2, -0.02]);
   b.box(k.yellow, [1.84, 0.84, 0.98], [0, 1.72, 1.46], [0, 0, 0], 0.06);
   b.cyl(k.black, 0.08, 0.08, 0.06, [0.55, 2.16, 1.5]);
   b.box(k.darkSteel, [1.3, 0.8, 0.4], [0, 0.95, 2.05]);
@@ -509,6 +516,10 @@ function body(b: Builder, k: Kit): void {
   b.box(k.tread, [0.32, 0.03, 0.26], [-1.8, 0.55, 1.75]);
   b.box(k.tread, [0.32, 0.03, 0.26], [-1.8, 0.95, 1.75]);
   b.rod(k.black, [-1.95, 0.4, 1.75], [-1.95, 1.33, 1.75], 0.025, 6);
+  // From the walkway up to the cab door: a step on the cab's base, a grab rail beside it.
+  b.box(k.tread, [0.3, 0.03, 0.34], [-1.06, (1.33 + F) / 2, 0.62]);
+  b.box(k.darkSteel, [0.03, 0.12, 0.34], [-0.92, (1.33 + F) / 2 - 0.05, 0.62]);
+  b.rod(k.yellow, [-1.22, 1.36, 0.95], [-1.22, F + 0.2, 0.95], 0.02, 8);
 }
 
 /** Engine hood with louvres, radiator guard, stack, precleaner and lift cylinders. */
@@ -519,9 +530,9 @@ function hood(b: Builder, k: Kit): void {
     prismX(
       [
         [-0.95, 1.3],
-        [-0.95, 2.6],
-        [-3.95, 2.38],
-        [-4.12, 2.2],
+        [-0.95, 2.95],
+        [-3.95, 2.73],
+        [-4.12, 2.55],
         [-4.12, 1.3],
       ],
       -0.78,
@@ -530,24 +541,24 @@ function hood(b: Builder, k: Kit): void {
     ),
   );
   for (const s of [-1, 1]) {
-    b.box(k.grille, [0.012, 0.55, 2.1], [s * 0.787, 1.95, -2.65]);
-    b.box(k.yellow, [0.03, 0.06, 2.2], [s * 0.79, 2.26, -2.65]);
+    b.box(k.grille, [0.012, 0.75, 2.1], [s * 0.787, 2.12, -2.65]);
+    b.box(k.yellow, [0.03, 0.06, 2.2], [s * 0.79, 2.53, -2.65]);
     b.box(k.yellow, [0.03, 0.06, 2.2], [s * 0.79, 1.64, -2.65]);
   }
   // Hood seams and lifting eyes.
   b.box(k.black, [1.5, 0.006, 0.012], [0, top(-2.0) + 0.006, -2.0], [Math.atan2(0.22, 3.0), 0, 0]);
   for (const z of [-1.6, -3.6]) b.add(k.darkSteel, new CylinderGeometry(0.05, 0.05, 0.02, 12, 1, true), xf([0.55, top(z) + 0.04, z], [0, 0, Math.PI / 2]));
   // Radiator guard and front frame.
-  b.box(k.grille, [1.42, 0.82, 0.05], [0, 1.78, -4.15]);
-  b.box(k.yellow, [1.56, 0.08, 0.08], [0, 2.21, -4.15]);
+  b.box(k.grille, [1.42, 1.12, 0.05], [0, 1.95, -4.15]);
+  b.box(k.yellow, [1.56, 0.08, 0.08], [0, 2.55, -4.15]);
   b.box(k.darkSteel, [1.6, 0.55, 0.45], [0, 0.98, -4.2]);
   for (const s of [-1, 1]) {
-    b.box(k.black, [0.16, 0.12, 0.1], [s * 0.6, 2.32, -4.05], [0, 0, 0], 0.01);
-    b.box(k.lens, [0.13, 0.09, 0.01], [s * 0.6, 2.32, -4.11]);
+    b.box(k.black, [0.16, 0.12, 0.1], [s * 0.6, 2.66, -4.05], [0, 0, 0], 0.01);
+    b.box(k.lens, [0.13, 0.09, 0.01], [s * 0.6, 2.66, -4.11]);
   }
   // Exhaust: muffler on the hood, stack (the rain cap is animated separately).
   b.box(k.darkSteel, [0.3, 0.12, 0.55], [STACK_X, top(STACK_Z) + 0.06, STACK_Z], [0, 0, 0], 0.03);
-  b.cyl(k.black, 0.085, 0.085, 1.3, [STACK_X, top(STACK_Z) + 0.65, STACK_Z], [0, 0, 0], 16, true);
+  b.cyl(k.black, 0.085, 0.085, STACK_LEN, [STACK_X, top(STACK_Z) + STACK_LEN / 2, STACK_Z], [0, 0, 0], 16, true);
   b.cyl(k.rust, 0.088, 0.088, 0.22, [STACK_X, STACK_TOP - 0.11, STACK_Z], [0, 0, 0], 16, true);
   b.cyl(k.darkSteel, 0.1, 0.1, 0.06, [STACK_X, STACK_TOP - 0.3, STACK_Z], [0, 0, 0], 16, true);
   // Precleaner: pipe, bowl, cap.
@@ -827,10 +838,34 @@ function ripperLinkage(k: Kit, group: Group, struts: Strut[]): (r: number) => vo
 }
 
 /** Tracks: idler, sprocket, rollers, and a loop of shoes (instanced) that runs round as the belt moves. */
+/** Front idler and drive sprocket (dozer frame, m): the track runs on the ground between them. */
+const IDLER = { z: -2.05, y: 0.58, r: 0.545 };
+const SPROCKET = { z: 1.62, y: 0.62, r: 0.585 };
+const TRACK_X = 1.275;
+const SHOE_W = 0.71;
+/** The main frame's belly over the ground (m). */
+const GROUND_CLEARANCE = 0.68;
+/** The back of the machine without the ripper: the rear frame and the sprockets (z, m). */
+const REAR_Z = 2.25;
+
+/** The model's sizes, to check against the reference (`reference.ts`). */
+export const DOZER_DIMS: DozerDims = {
+  cabTop: ROOF + 0.12,
+  stackTop: STACK_TOP,
+  gauge: 2 * TRACK_X,
+  shoe: SHOE_W,
+  trackOnGround: SPROCKET.z - IDLER.z,
+  groundClearance: GROUND_CLEARANCE,
+  bladeWidth: 2 * BLADE_HALF_W,
+  bladeHeight: BLADE_TOP,
+  lengthWithBlade: REAR_Z - EDGE_Z,
+  bladeAhead: -EDGE_Z + IDLER.z - IDLER.r,
+};
+
 function tracks(k: Kit): { objects: Object3D[]; update(beltL: number, beltR: number): void } {
   const out: Object3D[] = [];
-  const idler = { z: -2.05, y: 0.58, r: 0.545 };
-  const sprocket = { z: 1.62, y: 0.62, r: 0.585 };
+  const idler = IDLER;
+  const sprocket = SPROCKET;
   const shoeT = 0.06;
   // Loop through the shoes' centre line: bottom run (front to back), round the sprocket, top run, round the idler.
   const loop: Array<[number, number]> = [];
@@ -875,8 +910,8 @@ function tracks(k: Kit): { objects: Object3D[]; update(beltL: number, beltR: num
   };
   // Shoe: plate + grouser on the outside (-y in shoe space).
   const shoe = new Builder(1);
-  shoe.box(k.wornSteel, [0.71, shoeT, pitch - 0.012], [0, 0, 0]);
-  shoe.box(k.wornSteel, [0.71, 0.065, 0.035], [0, -shoeT / 2 - 0.03, 0.02]);
+  shoe.box(k.wornSteel, [SHOE_W, shoeT, pitch - 0.012], [0, 0, 0]);
+  shoe.box(k.wornSteel, [SHOE_W, 0.065, 0.035], [0, -shoeT / 2 - 0.03, 0.02]);
   const shoeGeo = (shoe.build('shoe').children[0] as Mesh).geometry;
   const link = new BoxGeometry(0.42, 0.12, pitch - 0.02);
   const shoes = new InstancedMesh(shoeGeo, k.wornSteel, count * 2);
@@ -891,7 +926,7 @@ function tracks(k: Kit): { objects: Object3D[]; update(beltL: number, beltR: num
   const sprockets: Mesh[] = [];
   const sprGeo = sprocketGeo(sprocket.r - 0.02, 0.22);
   for (const s of [-1, 1]) {
-    const x = s * 1.275;
+    const x = s * TRACK_X;
     g.box(k.darkSteel, [0.4, 0.5, 3.3], [x, 0.52, -0.25]);
     g.box(k.yellow, [0.44, 0.1, 3.0], [x, 0.84, -0.25]);
     g.cyl(k.darkSteel, idler.r - 0.03, idler.r - 0.03, 0.34, [x, idler.y, idler.z], [0, 0, Math.PI / 2], 24);
@@ -923,11 +958,11 @@ function tracks(k: Kit): { objects: Object3D[]; update(beltL: number, beltR: num
         at(i * pitch + belt, p);
         // Shoe space: z along the track, -y outward; in the (z, y) plane the travel angle is p.a.
         q.setFromAxisAngle(X, -p.a);
-        m.compose(v.set(side * 1.275, p.y, p.z), q, one);
+        m.compose(v.set(side * TRACK_X, p.y, p.z), q, one);
         shoes.setMatrixAt(n, m);
         const iy = 0.08 * Math.cos(p.a);
         const iz = -0.08 * Math.sin(p.a);
-        m.compose(v.set(side * 1.275, p.y + iy, p.z + iz), q, one);
+        m.compose(v.set(side * TRACK_X, p.y + iy, p.z + iz), q, one);
         links.setMatrixAt(n, m);
         n++;
       }

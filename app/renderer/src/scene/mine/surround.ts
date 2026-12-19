@@ -62,12 +62,12 @@ const FEED_ORDER: FeedChoice[] = ['auto', 'front', 'right', 'rear', 'left'];
 /** Camera mounts in the dozer frame (x right, y up, facing -z): position, turn about y, tilt down (deg). */
 const MOUNTS: Record<CamName, { p: [number, number, number]; yaw: number; tilt: number; gain: [number, number, number] }> = {
   // On the radiator guard above the grille, looking over the blade.
-  front: { p: [0, 2.55, -4.05], yaw: 0, tilt: 42, gain: [1, 1, 1] },
+  front: { p: [0, 2.68, -4.05], yaw: 0, tilt: 42, gain: [1, 1, 1] },
   // On the ripper frame, looking back.
   rear: { p: [0, 2.45, 3.35], yaw: 180, tilt: 42, gain: [0.97, 0.98, 1.02] },
   // On the cab roof's edges, looking down the sides.
-  left: { p: [-1.0, 3.95, -0.2], yaw: 90, tilt: 52, gain: [1.03, 1.0, 0.95] },
-  right: { p: [1.0, 3.95, -0.2], yaw: -90, tilt: 52, gain: [0.96, 0.99, 1.04] },
+  left: { p: [-1.0, 4.3, -0.2], yaw: 90, tilt: 52, gain: [1.03, 1.0, 0.95] },
+  right: { p: [1.0, 4.3, -0.2], yaw: -90, tilt: 52, gain: [0.96, 0.99, 1.04] },
 };
 /** Each camera's horizontal field of view (deg) and picture size. */
 const HFOV = 120;

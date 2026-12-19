@@ -1,0 +1,136 @@
+/**
+ * Reference sizes for the machines, from public specification sheets of real
+ * machines of the same class, so the models can be checked against them (the
+ * models stay generic: no make, no badge). Each figure says where it is from.
+ *
+ * Kept free of three.js and the DOM, so the checks run anywhere.
+ */
+
+export interface RefFigure {
+  /** What is measured, in plain words. */
+  label: string;
+  /** The reference value (m). */
+  ref: number;
+  /** How close the model has to be (fraction of ref) to count as matched. */
+  tol: number;
+  /** Where the figure comes from. */
+  source: string;
+}
+
+/**
+ * A large crawler dozer, about 70 t with a semi-U blade: figures from the
+ * published dimensions of machines in that class (dealer spec sheets of a
+ * 70 t-class dozer with an SU blade). Heights include the grousers, as the
+ * sheets do (measured from a hard surface).
+ */
+export const DOZER_REF = {
+  cabTop: { label: 'height to the top of the cab (ROPS)', ref: 4.406, tol: 0.03, source: 'spec sheet: Height – ROPS/canopy 4406 mm (incl. grousers)' },
+  stackTop: { label: 'height to the top of the exhaust stack', ref: 4.356, tol: 0.03, source: 'spec sheet: Height (top of stack) 4356 mm (incl. grousers)' },
+  gauge: { label: 'track gauge', ref: 2.55, tol: 0.02, source: 'spec sheet: Track gauge 2550 mm' },
+  shoe: { label: 'track shoe width', ref: 0.61, tol: 0.2, source: 'spec sheet: standard shoe 610 mm (wider shoes are an option)' },
+  trackOnGround: { label: 'length of track on ground', ref: 3.88, tol: 0.03, source: 'spec sheet: Length – track on ground 3880 mm' },
+  groundClearance: { label: 'ground clearance', ref: 0.725, tol: 0.05, source: 'spec sheet: Ground clearance 725 mm (incl. grousers)' },
+  bladeWidth: { label: 'blade width over the end bits (SU)', ref: 4.94, tol: 0.02, source: 'spec sheet: SU blade width over end bits 4940 mm' },
+  bladeHeight: { label: 'blade height (SU)', ref: 2.12, tol: 0.03, source: 'dealer spec sheets: SU blade height 2120 mm' },
+  lengthWithBlade: { label: 'overall length with the SU blade, no ripper', ref: 7.416, tol: 0.03, source: 'spec sheet: Length with SU blade 7416 mm' },
+  bladeAhead: { label: 'cutting edge ahead of the front of the tracks', ref: 7.416 - 5.324, tol: 0.15, source: 'spec sheet: length with SU blade 7416 mm less basic tractor 5324 mm' },
+} satisfies Record<string, RefFigure>;
+
+export type DozerDims = { [K in keyof typeof DOZER_REF]: number };
+
+/**
+ * The seated operator's eye relative to the seat index point (SIP), as the
+ * operator's-field-of-view test of ISO 5006 sets its lamps: 680 mm above it
+ * and 20 mm ahead of it (as described in NIOSH's account of the method).
+ */
+export const EYE_OVER_SIP = { up: 0.68, ahead: 0.02 } as const;
+/** The visibility test circle of ISO 5006: 12 m radius round the eye's foot. */
+export const VTC_RADIUS = 12;
+/** Eyes apart (m): a masking only hides what neither eye can see past. An assumption for our check, not quoted from the standard. */
+export const EYE_SPACING = 0.065;
+
+export interface DimCheck {
+  key: string;
+  label: string;
+  model: number;
+  ref: number;
+  /** model / ref - 1. */
+  off: number;
+  ok: boolean;
+  source: string;
+}
+
+/** The model's sizes against the reference, figure by figure. */
+export function compareDims<R extends Record<string, RefFigure>>(ref: R, model: { [K in keyof R]: number }): DimCheck[] {
+  return Object.entries(ref).map(([key, f]) => {
+    const m = model[key as keyof R];
+    const off = m / f.ref - 1;
+    return { key, label: f.label, model: m, ref: f.ref, off, ok: Math.abs(off) <= f.tol, source: f.source };
+  });
+}
+
+/** One run of masked bearings round the test circle. */
+export interface Masking {
+  /** Bearings (deg, 0 = straight ahead, + = to the left) where it starts and ends. */
+  from: number;
+  to: number;
+  /** Its width along the circle (m). */
+  width: number;
+}
+
+/** Group a list of masked flags (one per bearing step, starting dead ahead and turning left) into maskings. */
+export function maskings(masked: boolean[], radius = VTC_RADIUS): Masking[] {
+  const n = masked.length;
+  const step = 360 / n;
+  const out: Masking[] = [];
+  if (masked.every(Boolean)) return [{ from: 0, to: 360, width: 2 * Math.PI * radius }];
+  // Start at a clear bearing so a masking across dead ahead stays whole.
+  const start = masked.findIndex((m) => !m);
+  let run = -1;
+  for (let k = 1; k <= n; k++) {
+    const i = (start + k) % n;
+    if (masked[i] && run < 0) run = i;
+    if (!masked[i] && run >= 0) {
+      const len = (i - run + n) % n;
+      const from = run * step;
+      out.push({ from: wrap(from), to: wrap(from + len * step), width: ((len * step * Math.PI) / 180) * radius });
+      run = -1;
+    }
+  }
+  return out.sort((a, b) => a.from - b.from);
+}
+
+/** Bearing into (-180, 180]. */
+export function wrap(deg: number): number {
+  const d = ((((deg + 180) % 360) + 360) % 360) - 180;
+  return d === -180 ? 180 : d;
+}
+
+/** Sectors of the circle for the summary: name and bearing range (deg, + = left). */
+export const SECTORS: Array<{ name: string; from: number; to: number }> = [
+  { name: 'front', from: -45, to: 45 },
+  { name: 'left', from: 45, to: 135 },
+  { name: 'rear', from: 135, to: 225 },
+  { name: 'right', from: -135, to: -45 },
+];
+
+/** How much of each sector is masked (m along the circle), and the widest single masking in it. */
+export function sectorSummary(masked: boolean[], radius = VTC_RADIUS): Array<{ name: string; masked: number; widest: number }> {
+  const n = masked.length;
+  const step = 360 / n;
+  const ms = maskings(masked, radius);
+  return SECTORS.map((s) => {
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+      const b = i * step;
+      const inside = ((b - s.from + 360) % 360) < s.to - s.from;
+      if (inside && masked[i]) count++;
+    }
+    let widest = 0;
+    for (const m of ms) {
+      const mid = m.from + ((((m.to - m.from) % 360) + 360) % 360) / 2;
+      if (((mid - s.from + 360) % 360) < s.to - s.from) widest = Math.max(widest, m.width);
+    }
+    return { name: s.name, masked: ((count * step * Math.PI) / 180) * radius, widest };
+  });
+}

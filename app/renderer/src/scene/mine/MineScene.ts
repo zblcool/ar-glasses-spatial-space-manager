@@ -24,7 +24,9 @@ import {
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
 import { ADT_DISPLAY, ADT_EYE, buildAdt, type AdtModel, type TruckState } from './adt';
-import { buildDozer, CAB_FLOOR, EYE, type Dozer } from './dozer';
+import { buildDozer, CAB_FLOOR, DOZER_DIMS, EYE, type Dozer } from './dozer';
+import { compareDims, DOZER_REF, type DimCheck } from './reference';
+import { fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
 import { Ground } from './ground';
 import { DriveInput, type DriveEvent } from './input';
@@ -580,6 +582,17 @@ export class MineScene {
   /** Dev: look from another point of the dozer's frame (null = back in the seat). */
   viewFrom(p: { x: number; y: number; z: number } | null): void {
     this.eyeOverride = p ? new Vector3(p.x, p.y, p.z) : null;
+  }
+
+  /** Dev: what the dozer hides from the seat where it is (after ISO 5006's 12 m test circle), a bearing every `step` degrees. */
+  visibility(step = 2): FieldOfView {
+    this.dozer.group.matrix.copy(this.vehicle.matrix);
+    return fieldOfView(this.dozer.group, this.view.seatEye(new Vector3()), step);
+  }
+
+  /** Dev: the dozer model's sizes against the reference figures. */
+  dims(): DimCheck[] {
+    return compareDims(DOZER_REF, DOZER_DIMS);
   }
 
   /** Dev: set the view (mode, seat, zoom, ...). */
