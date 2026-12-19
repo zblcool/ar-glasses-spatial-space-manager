@@ -45,6 +45,7 @@ import { CabMount, DOZER_MOUNT, TRUCK_MOUNT } from './mount';
 import { Props } from './props';
 import { SpillRocks } from './spill';
 import type { Strut } from './vehicles';
+import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
 import { DRILL_COUNT, DRILL_INFO, Training } from './training';
@@ -768,6 +769,58 @@ export class MineScene {
     });
     const deg = (x: number) => r((x * 180) / Math.PI, 1000);
     return { payload: r(k.payload, 100), sagF: r(k.sagF), sagR: r(k.sagR), suspF: r(k.suspF), suspR: r(k.suspR), leanF: deg(k.leanF), leanR: deg(k.leanR), lateral: r(k.lateral, 100), tyres, contact, carry: this.adt.group.getObjectByName('adt-carryback')?.visible === true };
+  }
+
+  /**
+   * Dev: the machines' silhouettes for the regression test (silhouette.ts): each alone, flat, from
+   * fixed places in its own frame (outside, and from the seat with the glass left out), the dozer's
+   * blade and ripper, the truck's body and the loader's arms in set poses. Each is put back after.
+   */
+  silhouettes(): Silhouette[] {
+    const V = (name: string, machine: Object3D, frame: Object3D, eye: [number, number, number], look: [number, number, number], fov: number): SilhouetteView => ({ name, machine, frame, eye, look, fov });
+    const seat = (name: string, machine: Object3D, frame: Object3D, e: Vector3): SilhouetteView[] =>
+      (
+        [
+          ['front', [0, -0.25, -1]],
+          ['left', [-1, -0.2, 0]],
+          ['right', [1, -0.2, 0]],
+          ['rear', [0, -0.3, 1]],
+        ] as const
+      ).map(([n, d]) => V(`${name}-seat-${n}`, machine, frame, [e.x, e.y, e.z], [e.x + d[0], e.y + d[1], e.z + d[2]], 70));
+    const ld = this.haul.loader;
+    const dz = this.dozer.group;
+    const tf = this.adt.front;
+    const views: SilhouetteView[] = [
+      V('dozer-side', dz, dz, [16, 2.2, -1.5], [0, 2, -1.5], 30),
+      V('dozer-front34', dz, dz, [-10, 5, -14], [0, 2, -2], 32),
+      V('dozer-rear34', dz, dz, [10, 5, 10], [0, 2, -1], 32),
+      ...seat('dozer', dz, dz, EYE),
+      V('truck-side', this.adt.group, tf, [17, 2.2, 1.6], [0, 2, 1.6], 32),
+      V('truck-front34', this.adt.group, tf, [-8, 4, -8], [0, 2, 2], 34),
+      V('truck-rear34', this.adt.group, tf, [8, 5, 13], [0, 2, 3], 34),
+      ...seat('truck', this.adt.group, tf, ADT_EYE),
+      V('loader-side', ld.group, ld.frontFrame, [13, 2.2, 1.6], [0, 2, 1.6], 34),
+      V('loader-front34', ld.group, ld.frontFrame, [-7, 4, -7], [0, 2, 0], 34),
+    ];
+    const v = this.vehicle;
+    const shown = [dz.visible, this.adt.group.visible, ld.group.visible];
+    dz.visible = this.adt.group.visible = ld.group.visible = true;
+    // What they carry comes and goes with the work: left out, so the masks are the machines'.
+    const cargo = ['adt-load', 'adt-carryback', 'loader-load'].map((n) => this.scene.getObjectByName(n)).filter((o): o is Object3D => !!o);
+    const cargoShown = cargo.map((o) => o.visible);
+    for (const o of cargo) o.visible = false;
+    this.dozer.pins(0, 0, 0);
+    this.adt.pins(0, 0);
+    ld.pins(-0.38, 0.72);
+    try {
+      return silhouettes(this.scene, views);
+    } finally {
+      [dz.visible, this.adt.group.visible, ld.group.visible] = shown;
+      cargo.forEach((o, i) => (o.visible = cargoShown[i]));
+      this.dozer.pins(v.lift, v.tilt, v.ripper);
+      this.adt.update(this.t, 0, this.ts, this.truck.front, this.truck.rear);
+      ld.pins(ld.arm, ld.tilt, ld.yawF - ld.yawR);
+    }
   }
 
   /** Dev: each stack's turbo (exhaust.ts): fuel, boost and the soot in the puffs, 0..1. */

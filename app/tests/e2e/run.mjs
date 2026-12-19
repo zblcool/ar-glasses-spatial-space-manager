@@ -6,6 +6,7 @@
 //   --url=http://localhost:5173/   use a dev server that is already running instead of starting one
 //   VOW_HAUL_CYCLES=1              fewer loads in the haul test (default 3)
 //   VOW_TEST_GPU=1                 WebGL on the GPU instead of SwiftShader
+//   VOW_UPDATE_SILHOUETTES=1       rewrite the machines' silhouette baseline (tests/e2e/silhouettes.json) after a deliberate change
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dumpRules, haul } from './haul.mjs';

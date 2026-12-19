@@ -189,6 +189,10 @@ class Segment {
 export class Loader {
   readonly group = new Group();
   private readonly front = new Group();
+  /** The front unit's frame (front axle, hitch at +lf): for views fixed to the machine. */
+  get frontFrame(): Object3D {
+    return this.front;
+  }
   private readonly rear = new Group();
   private readonly armPivot = new Object3D();
   private readonly crank = new Object3D();
@@ -296,6 +300,7 @@ export class Loader {
     this.heap.position.set(0, -0.42, -0.72);
     this.heap.scale.set(1.5, 0.5, 0.72);
     this.heap.castShadow = this.heap.receiveShadow = true;
+    this.heap.name = 'loader-load';
     this.heap.visible = false;
     this.bucket.add(this.heap);
     this.lipAt.position.set(0, -0.45, -1.55);

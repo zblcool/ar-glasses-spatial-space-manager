@@ -2,6 +2,10 @@
 // their class (scene/mine/reference.ts), what each hides from the seat, after ISO 5006's 12 m
 // test circle (scene/mine/visibility.ts), and what the truck's mirrors show (scene/mine/mirrors.ts).
 // The pictures and tables for people are made by tests/realism/.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { frames, until } from './lib.mjs';
 
 const J = (o) => ' ' + JSON.stringify(o).slice(0, 600);
@@ -40,6 +44,91 @@ export async function realism(page, r) {
   await motion(page, r);
   await stance(page, r);
   await cylinders(page, r);
+  await silhouettes(page, r);
+}
+
+const SILHOUETTES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'silhouettes.json');
+const unpack = (m) => {
+  const bits = new Uint8Array(m.w * m.h);
+  let i = 0, cur = 0;
+  for (const t of m.rle.split(',')) {
+    const n = +t;
+    if (cur) bits.fill(1, i, i + n);
+    i += n;
+    cur ^= 1;
+  }
+  return bits;
+};
+/** Intersection over union of two masks, and the pixels gained and lost. */
+const overlap = (a, b) => {
+  const x = unpack(a), y = unpack(b);
+  let both = 0, either = 0, gained = 0, lost = 0;
+  for (let i = 0; i < x.length; i++) {
+    both += x[i] & y[i];
+    either += x[i] | y[i];
+    gained += y[i] & (x[i] ^ 1);
+    lost += x[i] & (y[i] ^ 1);
+  }
+  return { iou: either ? both / either : 1, gained, lost };
+};
+
+/**
+ * The machines' shapes against the baseline in the repo (tests/e2e/silhouettes.json): each machine
+ * alone, flat, from fixed places outside and from the seat (MineScene.silhouettes). The same model
+ * gives the same masks every run; a change to its shape shows as pixels that differ, and a view
+ * under 98.5 % overlap fails, with a picture of what changed. After a deliberate change, write a new
+ * baseline with VOW_UPDATE_SILHOUETTES=1 and look at the pictures before committing it.
+ */
+async function silhouettes(page, r) {
+  const now = await page.evaluate(() => window.__vow.mine.silhouettes());
+  const again = await page.evaluate(() => window.__vow.mine.silhouettes());
+  const steady = now.every((m, i) => m.rle === again[i].rle);
+  if (process.env.VOW_UPDATE_SILHOUETTES || !existsSync(SILHOUETTES)) {
+    writeFileSync(SILHOUETTES, JSON.stringify({ note: 'MineScene.silhouettes(); rewrite with VOW_UPDATE_SILHOUETTES=1', views: now }, null, 0) + '\n');
+    r.check(steady && now.length >= 16, `silhouette baseline written for ${now.length} views (${path.basename(SILHOUETTES)})`, J({ steady }));
+    return;
+  }
+  const base = JSON.parse(readFileSync(SILHOUETTES, 'utf8')).views;
+  const rows = [];
+  const bad = [];
+  for (const b of base) {
+    const m = now.find((x) => x.name === b.name);
+    const o = m ? overlap(b, m) : { iou: 0, gained: 0, lost: b.on };
+    rows.push(`${b.name} ${(o.iou * 100).toFixed(2)}%`);
+    if (o.iou < 0.985) {
+      bad.push({ name: b.name, ...o });
+      if (m) {
+        // What changed: white both, red lost, green new.
+        const x = unpack(b), y = unpack(m);
+        const url = await page.evaluate(([w, h, x, y]) => {
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const g = c.getContext('2d');
+          const img = g.createImageData(w, h);
+          for (let i = 0; i < w * h; i++) img.data.set(x[i] && y[i] ? [230, 230, 230, 255] : x[i] ? [230, 40, 40, 255] : y[i] ? [40, 220, 60, 255] : [15, 15, 15, 255], i * 4);
+          g.putImageData(img, 0, 0);
+          return c.toDataURL('image/png');
+        }, [b.w, b.h, Array.from(x), Array.from(y)]);
+        const file = path.join(tmpdir(), `vow-silhouette-${b.name}.png`);
+        writeFileSync(file, Buffer.from(url.split(',')[1], 'base64'));
+        bad[bad.length - 1].picture = file;
+      }
+    }
+  }
+  r.check(steady && base.length === now.length && bad.length === 0, `the machines' shapes match the baseline in all ${base.length} views (outside and from the seat; drawn twice, the same)`, J({ steady, bad, rows }));
+  // It would notice: the truck without its body.
+  const lostBody = await page.evaluate(() => {
+    const body = window.__vow.mine.scene.getObjectByName('adt-body');
+    body.visible = false;
+    try {
+      return window.__vow.mine.silhouettes().find((m) => m.name === 'truck-side');
+    } finally {
+      body.visible = true;
+    }
+  });
+  const o = overlap(base.find((m) => m.name === 'truck-side'), lostBody);
+  r.check(o.iou < 0.9, `and it notices a change: the truck without its body overlaps its baseline ${(o.iou * 100).toFixed(1)} %`, J(o));
 }
 
 /**

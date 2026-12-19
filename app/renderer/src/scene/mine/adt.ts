@@ -254,6 +254,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   const loadMat = new MeshStandardMaterial({ color: '#8d7a66', roughness: 0.96 });
   const load = new Mesh(heapGeometry(), loadMat);
   load.castShadow = load.receiveShadow = true;
+  load.name = 'adt-load';
   load.visible = false;
   load.position.set(0, BODY.floor - 0.05, HEAP_Z);
   hinge.add(load);
