@@ -9,10 +9,14 @@ const J = (o) => ' ' + JSON.stringify(o).slice(0, 600);
 export async function realism(page, r) {
   const dims = await page.evaluate(() => window.__vow.mine.dims());
   const by = Object.fromEntries(dims.map((d) => [d.key, d]));
-  for (const k of ['cabTop', 'stackTop', 'gauge', 'shoe', 'bladeWidth', 'lengthWithBlade']) {
+  for (const k of ['cabTop', 'stackTop', 'gauge', 'shoe', 'bladeWidth', 'lengthWithBlade', 'shoePitch', 'grouserHeight']) {
     const d = by[k];
-    r.check(d && d.ok, `dozer: ${d?.label ?? k} matches its class (${d?.model.toFixed(2)} m against ${d?.ref.toFixed(2)} m)`, J(d));
+    r.check(d && d.ok, `dozer: ${d?.label ?? k} matches its class (${d?.model.toFixed(3)} m against ${d?.ref.toFixed(3)} m)`, J(d));
   }
+  // The undercarriage counted: shoes, track rollers and the carrier roller, each side, as on the class's sheet.
+  const parts = await page.evaluate(() => window.__vow.mine.parts());
+  r.check(parts && parts.length === 3 && parts.every((p) => p.ok), `dozer: ${parts?.map((p) => `${p.label}: ${p.model}`).join(', ')}, as on the class's sheet`, J(parts));
+  await exterior(page, r);
   await page.evaluate(() => {
     window.__vow.mine.vehicle.lift = 0.3;
   });
@@ -32,6 +36,27 @@ export async function realism(page, r) {
   const [L, R] = [abeam(1), abeam(-1)];
   r.check(L < 5 && R < 5, `to the sides the ground is in view from ${L.toFixed(1)} m (left) and ${R.toFixed(1)} m (right)`, J({ L, R }));
   await truck(page, r);
+}
+
+/**
+ * The machine from outside: its small parts (bolts, latches, clamps) are drawn near and dropped
+ * far away, and the cab view stays within a draw-call budget (each eye's main pass; it was 417
+ * before the outside details, 425 with them).
+ */
+async function exterior(page, r) {
+  const CAB_CALLS = 450;
+  await frames(page, 4);
+  const near = await page.evaluate(() => ({ shown: window.__vow.mine.detailShown(), cost: window.__vow.mine.drawCost() }));
+  await page.evaluate(() => window.__vow.mine.view.set({ mode: 'chase', chaseDist: 90, chaseEl: 15 }));
+  await frames(page, 8);
+  const far = await page.evaluate(() => window.__vow.mine.detailShown());
+  await page.evaluate(() => window.__vow.mine.view.set({ mode: 'chase', chaseDist: 15, chaseEl: 15 }));
+  await frames(page, 8);
+  const chase = await page.evaluate(() => window.__vow.mine.detailShown());
+  await page.evaluate(() => window.__vow.mine.view.set({ mode: 'cab' }));
+  await frames(page, 6);
+  r.check(near.shown && chase && !far, `dozer: its small parts are drawn from the seat and 15 m away, and dropped from 90 m (${far ? 'still drawn' : 'dropped'})`, J({ near: near.shown, chase, far }));
+  r.check(near.cost.calls > 0 && near.cost.calls <= CAB_CALLS, `the dozer's cab view draws in ${near.cost.calls} calls an eye (budget ${CAB_CALLS}), ${(near.cost.triangles / 1000).toFixed(0)}k triangles`, J(near.cost));
 }
 
 /** The articulated truck: its sizes, the view from its seat, its mirrors. */

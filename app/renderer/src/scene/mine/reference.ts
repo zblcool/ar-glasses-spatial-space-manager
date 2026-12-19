@@ -34,9 +34,32 @@ export const DOZER_REF = {
   bladeHeight: { label: 'blade height (SU)', ref: 2.12, tol: 0.03, source: 'dealer spec sheets: SU blade height 2120 mm' },
   lengthWithBlade: { label: 'overall length with the SU blade, no ripper', ref: 7.416, tol: 0.03, source: 'spec sheet: Length with SU blade 7416 mm' },
   bladeAhead: { label: 'cutting edge ahead of the front of the tracks', ref: 7.416 - 5.324, tol: 0.15, source: 'spec sheet: length with SU blade 7416 mm less basic tractor 5324 mm' },
+  shoePitch: { label: 'track pitch (shoe to shoe)', ref: 0.26, tol: 0.03, source: 'spec sheet: Pitch 260 mm' },
+  grouserHeight: { label: 'grouser height', ref: 0.093, tol: 0.1, source: 'spec sheet: Grouser height 93 mm (extreme-service shoe)' },
 } satisfies Record<string, RefFigure>;
 
 export type DozerDims = { [K in keyof typeof DOZER_REF]: number };
+
+/** A counted part: how many the reference machine has (each side). */
+export interface RefCount {
+  label: string;
+  ref: number;
+  source: string;
+}
+
+/** The dozer's undercarriage, counted, from the same spec sheet as `DOZER_REF`. */
+export const DOZER_PART_REF = {
+  shoesPerSide: { label: 'track shoes each side', ref: 44, source: 'spec sheet: Shoes/side 44' },
+  trackRollersPerSide: { label: 'track rollers each side', ref: 8, source: 'spec sheet: Track rollers/side 8' },
+  carrierRollersPerSide: { label: 'carrier rollers each side', ref: 1, source: 'spec sheet: Carrier rollers 1 per side (optional)' },
+} satisfies Record<string, RefCount>;
+
+export type DozerParts = { [K in keyof typeof DOZER_PART_REF]: number };
+
+/** Counted parts against the reference: each has to be exactly as many. */
+export function compareParts<T extends Record<string, RefCount>>(ref: T, model: { [K in keyof T]: number }): Array<{ key: string; label: string; model: number; ref: number; ok: boolean }> {
+  return Object.entries(ref).map(([key, f]) => ({ key, label: f.label, model: model[key as keyof T], ref: f.ref, ok: model[key as keyof T] === f.ref }));
+}
 
 /**
  * A 40 t-class articulated dump truck (a 6x6 with the cab over the front axle):

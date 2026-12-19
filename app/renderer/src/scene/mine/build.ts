@@ -2,6 +2,7 @@ import {
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
+  CatmullRomCurve3,
   CylinderGeometry,
   Euler,
   ExtrudeGeometry,
@@ -11,6 +12,7 @@ import {
   Mesh,
   Quaternion,
   Shape,
+  TubeGeometry,
   Vector2,
   Vector3,
 } from 'three';
@@ -101,6 +103,50 @@ export class Builder {
     const m = new Matrix4().compose(va.clone().add(vb).multiplyScalar(0.5), q, new Vector3(1, 1, 1));
     const geo = bevel > 0 ? new RoundedBoxGeometry(w, len, d, 2, Math.min(bevel, Math.min(w, d, len) / 2 - 1e-4)) : new BoxGeometry(w, len, d);
     return this.add(mat, geo, m);
+  }
+
+  /** A bent tube through points (a hydraulic hose's run), smooth between them. */
+  tube(mat: Material, pts: V3[], radius: number, seg = 8): this {
+    const curve = new CatmullRomCurve3(pts.map((p) => new Vector3(...p)), false, 'centripetal');
+    const steps = Math.max(6, Math.round(curve.getLength() / 0.06));
+    return this.add(mat, new TubeGeometry(curve, steps, radius, seg, false));
+  }
+
+  /** A hose: the bent tube, and a crimped steel ferrule and a hex nut at each end. */
+  hose(mat: Material, steel: Material, pts: V3[], radius: number): this {
+    this.tube(mat, pts, radius);
+    for (const [a, b] of [
+      [0, 1],
+      [pts.length - 1, pts.length - 2],
+    ]) {
+      const p = new Vector3(...pts[a]);
+      const d = new Vector3(...pts[b]).sub(p).normalize();
+      const q = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), d);
+      this.add(steel, new CylinderGeometry(radius * 1.35, radius * 1.35, radius * 3.2, 10), new Matrix4().compose(p.clone().addScaledVector(d, radius * 2.2), q, new Vector3(1, 1, 1)));
+      this.add(steel, new CylinderGeometry(radius * 1.7, radius * 1.7, radius * 1.4, 6), new Matrix4().compose(p, q, new Vector3(1, 1, 1)));
+    }
+    return this;
+  }
+
+  /** A hex bolt head (or nut) at p, standing out along n, across flats d. */
+  bolt(mat: Material, p: V3, n: V3, d = 0.03): this {
+    const dir = new Vector3(...n).normalize();
+    const q = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), dir);
+    const at = new Vector3(...p).addScaledVector(dir, d * 0.3);
+    return this.add(mat, new CylinderGeometry(d * 0.577, d * 0.577, d * 0.6, 6), new Matrix4().compose(at, q, new Vector3(1, 1, 1)));
+  }
+
+  /** n bolts on a circle of radius r about c, in the plane square to n (x, y or z), the first at angle a0. */
+  boltRing(mat: Material, c: V3, axis: 'x' | 'y' | 'z', sign: number, r: number, n: number, d = 0.03, a0 = 0): this {
+    for (let i = 0; i < n; i++) {
+      const a = a0 + (i / n) * Math.PI * 2;
+      const u = Math.cos(a) * r;
+      const v = Math.sin(a) * r;
+      const p: V3 = axis === 'x' ? [c[0], c[1] + u, c[2] + v] : axis === 'y' ? [c[0] + u, c[1], c[2] + v] : [c[0] + u, c[1] + v, c[2]];
+      const nn: V3 = axis === 'x' ? [sign, 0, 0] : axis === 'y' ? [0, sign, 0] : [0, 0, sign];
+      this.bolt(mat, p, nn, d);
+    }
+    return this;
   }
 
   get empty(): boolean {

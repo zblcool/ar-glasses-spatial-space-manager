@@ -18,6 +18,7 @@ import {
   ConeGeometry,
   Vector3,
   type Camera,
+  type LOD,
   type Object3D,
   type Texture,
   type WebGLRenderer,
@@ -25,8 +26,8 @@ import {
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
 import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, buildAdt, TRUCK_DIMS, type AdtModel, type TruckState } from './adt';
-import { buildDozer, CAB_FLOOR, DOZER_DIMS, EYE, type Dozer } from './dozer';
-import { compareDims, DOZER_REF, TRUCK_REF, type DimCheck } from './reference';
+import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, type Dozer } from './dozer';
+import { compareDims, compareParts, DOZER_PART_REF, DOZER_REF, TRUCK_REF, type DimCheck } from './reference';
 import { fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
 import { Ground } from './ground';
@@ -242,6 +243,7 @@ export class MineScene {
   /** The truck's mirrors still need drawing this frame (after the first eye's view: from that eye). */
   private mirrorsDue = false;
   private readonly mirrorEye = new Vector3();
+  private readonly passCost = { calls: 0, triangles: 0 };
   /** The floating 360° panel is in front of the eyes (set by the app each frame): run the cameras every frame. */
   surroundWatched = false;
   /** ... and looked at squarely (set by the app each frame). */
@@ -598,6 +600,22 @@ export class MineScene {
   /** Dev: the machine driven, its model's sizes against the reference figures. */
   dims(): DimCheck[] {
     return this.machine === 'truck' ? compareDims(TRUCK_REF, TRUCK_DIMS) : compareDims(DOZER_REF, DOZER_DIMS);
+  }
+
+  /** Dev: the dozer's counted parts (track shoes, rollers) against the reference. */
+  parts(): Array<{ key: string; label: string; model: number; ref: number; ok: boolean }> {
+    return compareParts(DOZER_PART_REF, DOZER_PARTS);
+  }
+
+  /** Dev: whether the dozer's small parts (bolts, latches, clamps) were drawn in the last frame (they drop out far away). */
+  detailShown(): boolean {
+    const lod = this.dozer.group.getObjectByName('dozer-detail') as LOD | undefined;
+    return !!lod && lod.getCurrentLevel() === 0 && lod.levels[0].object.visible;
+  }
+
+  /** Dev: what the last main pass for one eye cost (draw calls and triangles; mirrors and the 360 cameras not counted). */
+  drawCost(): { calls: number; triangles: number } {
+    return { ...this.passCost };
   }
 
   /** Dev: the machine driven, its plan outline (rectangles x0, x1, z0, z1 in its frame), where the model gives one. */
@@ -3127,6 +3145,8 @@ export class MineScene {
     c.layers.enable(LAYER_OVERLAY);
     if (!sv.seeThrough) c.layers.enable(LAYER_MACHINE);
     renderer.render(this.scene, c);
+    this.passCost.calls = renderer.info.render.calls;
+    this.passCost.triangles = renderer.info.render.triangles;
     if (sv.seeThrough) {
       // The machine as glass over the remembered ground.
       const ac = renderer.autoClear;
