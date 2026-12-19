@@ -67,7 +67,8 @@ export async function openMine(browser, url, report, { width = 640, height = 360
   await page.waitForFunction(() => window.__vow && window.__vow.mine, null, { timeout: 240000 });
   await frames(page, 5);
   const cont = page.getByText('Continue · 繼續');
-  if (await cont.count()) await cont.click();
+  // Auto-enter can take the setup screen away between seeing the button and clicking it.
+  if (await cont.count()) await cont.click({ timeout: 5000 }).catch(() => {});
   await frames(page, 3);
   await page.evaluate(() => {
     const m = window.__vow.mine;

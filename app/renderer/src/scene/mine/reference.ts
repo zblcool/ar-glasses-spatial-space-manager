@@ -99,6 +99,22 @@ export const TRUCK_RANGE_REF = {
 
 export type TruckRanges = { [K in keyof typeof TRUCK_RANGE_REF]: number };
 
+/**
+ * Working speeds against the class (R5), in seconds. Spec sheets give the times under their
+ * makers' own test conditions, which differ a little, so these are spans, not single figures.
+ */
+export const TRUCK_WORK_REF = {
+  raiseTime: { label: 'body raise time (loaded)', lo: 10, hi: 12.5, unit: 's', source: 'spec sheets of four 39–41 t articulated trucks: 10, 12, 12 and 12.5 s' },
+  lowerTime: { label: 'body lower time', lo: 7, hi: 12, unit: 's', source: 'the same sheets: 7, 8, 10 and 12 s' },
+} satisfies Record<string, RefRange>;
+
+/** The wheel loader that loads the truck (a 20–30 t machine): its hydraulic cycle. */
+export const LOADER_WORK_REF = {
+  raiseTime: { label: 'loader raise time (bucket on the ground to full height)', lo: 6.5, hi: 9.1, unit: 's', source: 'hydraulic cycle times on the spec sheets of three loaders of the class: 6.5, 6.6 and 9.1 s' },
+  dumpTime: { label: 'loader dump time (bucket rolled back to fully tipped)', lo: 1.3, hi: 1.7, unit: 's', source: 'the same sheets: 1.3, 1.5 and 1.7 s' },
+  lowerTime: { label: 'loader lower time (empty, floating down)', lo: 1.8, hi: 4.8, unit: 's', source: 'the same sheets: 1.8, 4.6 and 4.8 s' },
+} satisfies Record<string, RefRange>;
+
 /** Figures within the class's span. */
 export function compareRanges<T extends Record<string, RefRange>>(ref: T, model: { [K in keyof T]: number }): Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }> {
   return Object.entries(ref).map(([key, f]) => {

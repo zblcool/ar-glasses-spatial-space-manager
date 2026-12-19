@@ -46,8 +46,19 @@ const BUCKET_CARRY = 0.72;
 const BUCKET_DUMP = -0.68;
 /** Tipped no further forward than this as it backs away from the truck (teeth up, clear of the side). */
 const BUCKET_CLEAR = -0.1;
-const ARM_RATE = 0.42;
-const BUCKET_RATE = 1.2;
+/**
+ * Arm speeds (rad/s): raising (loaded) slower than lowering (empty, floating down); the bucket's
+ * roll. Set so the hydraulic cycle matches the class's published times (reference.ts, LOADER_WORK_REF).
+ */
+const ARM_UP = 0.215;
+const ARM_DOWN = 0.45;
+const BUCKET_RATE = 0.95;
+/** The hydraulic cycle (s): raise from the ground to the top, dump the bucket there, lower it empty. */
+export const LOADER_CYCLE = {
+  raiseTime: (ARM_DUMP - ARM_LOW) / ARM_UP,
+  dumpTime: (BUCKET_CARRY - BUCKET_DUMP) / BUCKET_RATE,
+  lowerTime: (ARM_DUMP - ARM_LOW) / ARM_DOWN,
+};
 const V_FWD = 3.4;
 const V_REV = 2.8;
 /** How long the bucket takes to empty, and to fill at the pile (s). */
@@ -468,7 +479,7 @@ export class Loader {
         }
         break;
     }
-    this.arm += clamp(armT - this.arm, -ARM_RATE * dt, ARM_RATE * dt);
+    this.arm += clamp(armT - this.arm, -ARM_DOWN * dt, ARM_UP * dt);
     this.tilt += clamp(tiltT - this.tilt, -BUCKET_RATE * dt, BUCKET_RATE * dt);
     const hyd = Math.abs(armT - this.arm) > 0.01 || Math.abs(tiltT - this.tilt) > 0.01 ? 1 : 0;
     const rpmT = 760 + 900 * Math.min(1, Math.abs(this.v) / 3 + work * 0.7 + hyd * 0.5);

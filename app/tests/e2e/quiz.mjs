@@ -208,7 +208,8 @@ async function consoleTab(page, r) {
     await cabPage.goto(url);
     await cabPage.waitForFunction(() => window.__vow && window.__vow.mine, null, { timeout: 240000 });
     const cont = cabPage.getByText('Continue · 繼續');
-    if (await cont.count()) await cont.click();
+    // Auto-enter can take the setup screen away between seeing the button and clicking it.
+    if (await cont.count()) await cont.click({ timeout: 5000 }).catch(() => {});
     await cabPage.evaluate(() => window.__vow.mine.command({ type: 'trainee', op: 'add', name: 'Fay Ng' }));
     const con = await ctx.newPage();
     con.on('pageerror', (e) => r.check(false, `no page error in the console (${e.message.slice(0, 200)})`));

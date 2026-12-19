@@ -33,13 +33,14 @@ import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
 import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, buildAdt, TRUCK_DIMS, TRUCK_RANGES, type AdtModel, type TruckState } from './adt';
 import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, type Dozer } from './dozer';
-import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, TRUCK_RANGE_REF, TRUCK_REF, type DimCheck } from './reference';
+import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
 import { fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
 import { Ground } from './ground';
 import { DriveInput, type DriveEvent } from './input';
 import { TrackMarks } from './marks';
 import { GLARE, Kit, RETRO, SUN_MAP } from './materials';
+import { CabMount, DOZER_MOUNT, TRUCK_MOUNT } from './mount';
 import { Props } from './props';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
@@ -62,7 +63,8 @@ import { LightVehicles, type VehicleScript } from './lightvehicle';
 import { Rain } from './rain';
 import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type ScenarioAction } from './scenario';
 import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
-import { ADT, BODY_UP, Hauler } from './hauler';
+import { ADT, BODY_UP, Hauler, HOIST_TIMES } from './hauler';
+import { LOADER_CYCLE } from './loader';
 import { BAND, HaulDrill } from './haul';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
 import { Workers, type DozerPose, type WorkerEvent, type WorkerScript } from './workers';
@@ -281,6 +283,9 @@ export class MineScene {
   private readonly kit: Kit;
   /** The night sky: stars, shown on clear nights. */
   private readonly stars: Points;
+  /** Each cab on its rubber mounts: rocks with the machine's speeding up and braking, gives to jolts. */
+  private readonly dozerMount = new CabMount(DOZER_MOUNT);
+  private readonly truckMount = new CabMount(TRUCK_MOUNT);
   /** The dials and screens in the two cabs: backlit with the engine, dimmed at night. */
   private readonly backlit: { mat: MeshStandardMaterial; kind: 'dial' | 'screen'; truck: boolean }[] = [];
   private readonly sunDir: Vector3;
@@ -711,9 +716,25 @@ export class MineScene {
     return compareRanges(TRUCK_RANGE_REF, TRUCK_RANGES);
   }
 
+  /** Dev: the working speeds (the truck's hoist, the loader's hydraulic cycle) against the class's published times. */
+  workRanges(): Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }> {
+    return [...compareRanges(TRUCK_WORK_REF, HOIST_TIMES), ...compareRanges(LOADER_WORK_REF, LOADER_CYCLE)];
+  }
+
   /** Dev: what the last main pass for one eye cost (draw calls and triangles; mirrors and the 360 cameras not counted). */
   drawCost(): { calls: number; triangles: number } {
     return { ...this.passCost };
+  }
+
+  /**
+   * Dev: the cab on its mounts now: rocked back (+) or forward (degrees), the eye moved by it
+   * (m, + to the rear), up or down on a jolt (m), and the fore-aft acceleration felt (m/s^2).
+   */
+  mount(): { machine: string; pitch: number; surge: number; heave: number; accel: number } {
+    const truck = this.machine === 'truck';
+    const m = truck ? this.truckMount : this.dozerMount;
+    const r = (x: number, k = 1000) => Math.round(x * k) / k;
+    return { machine: this.machine, pitch: r((m.pitch * 180) / Math.PI, 100), surge: r(m.surge(truck ? 1.2 : EYE.y - CAB_FLOOR), 10000), heave: r(m.heave, 10000), accel: r(m.accel, 100) };
   }
 
   /** Dev: how much the cab glass reflects (1 as glass does, 0 none), to compare. */
@@ -811,6 +832,8 @@ export class MineScene {
 
   /** Dev: put the machine driven somewhere (mine frame), facing yaw (0 = -Z); the truck by its front axle. */
   teleport(x: number, z: number, yaw = 0): void {
+    this.dozerMount.reset();
+    this.truckMount.reset();
     if (this.machine === 'truck') {
       this.truck.place(x, z, yaw, this.world);
       return;
@@ -1519,6 +1542,8 @@ export class MineScene {
       return false;
     }
     this.input.stop();
+    this.dozerMount.reset();
+    this.truckMount.reset();
     if (this.machine === 'truck') {
       const k = this.truck;
       k.stopEngine();
@@ -3062,10 +3087,13 @@ export class MineScene {
     const cut = Math.min(1, Math.max(0, -v.bladeGap) / 0.08) * Math.min(1, Math.abs(v.speed) / 0.6 + v.slip);
     const jud = 0.0035 * cut;
     const e = this.eyeOverride ?? this.view.seatEye(this.eye);
+    // The cab on its mounts: back as it speeds up, forward as it brakes or shuttles, down and up on a jolt.
+    const mount = this.dozerMount;
+    mount.update(dt, v.speed, v.y);
     this.tmp.set(
       e.x + idle * Math.sin(t * 151) * Math.sin(t * 2.1) + 0.0006 * run * Math.sin(shoe * 0.5 + 1) + jud * Math.sin(t * 57 + Math.sin(t * 13)) + knock * (Math.random() - 0.5),
-      e.y + idle * 1.4 * Math.sin(t * 173 + 1) + 0.0008 * Math.sin(t * 1.7) + 0.0016 * run * Math.abs(Math.sin(shoe)) + jud * 1.3 * Math.sin(t * 71 + 2 * Math.sin(t * 9)) + knock * (Math.random() - 0.5),
-      e.z + idle * Math.sin(t * 137 + 2) + jud * 0.6 * Math.sin(t * 43 + 1) + knock * (Math.random() - 0.5),
+      e.y + idle * 1.4 * Math.sin(t * 173 + 1) + 0.0008 * Math.sin(t * 1.7) + 0.0016 * run * Math.abs(Math.sin(shoe)) + jud * 1.3 * Math.sin(t * 71 + 2 * Math.sin(t * 9)) + knock * (Math.random() - 0.5) + mount.heave,
+      e.z + idle * Math.sin(t * 137 + 2) + jud * 0.6 * Math.sin(t * 43 + 1) + knock * (Math.random() - 0.5) + mount.surge(EYE.y - CAB_FLOOR),
     );
     const s = this.subject;
     s.x = v.x;
@@ -3089,10 +3117,12 @@ export class MineScene {
     const rough = 0.0035 * run * (Math.sin(t * 7.3 + Math.sin(t * 2.1) * 2) * 0.6 + Math.sin(t * 13.7 + 1) * 0.4);
     const knock = 0.03 * k.shake;
     const e = this.eyeOverride ?? this.view.seatEye(this.eye, ADT_EYE);
+    const mount = this.truckMount;
+    mount.update(dt, k.v, k.y);
     this.tmp.set(
       e.x + idle * Math.sin(t * 151) * Math.sin(t * 2.1) + rough * 0.5 + knock * (Math.random() - 0.5),
-      e.y + idle * 1.4 * Math.sin(t * 173 + 1) + 0.0008 * Math.sin(t * 1.7) + rough + knock * (Math.random() - 0.5),
-      e.z + idle * Math.sin(t * 137 + 2) + rough * 0.3 + knock * (Math.random() - 0.5),
+      e.y + idle * 1.4 * Math.sin(t * 173 + 1) + 0.0008 * Math.sin(t * 1.7) + rough + knock * (Math.random() - 0.5) + mount.heave,
+      e.z + idle * Math.sin(t * 137 + 2) + rough * 0.3 + knock * (Math.random() - 0.5) + mount.surge(1.2),
     );
     const a = this.act;
     const s = this.subject;

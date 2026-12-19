@@ -64,6 +64,8 @@ const G = 9.81;
 const STEER_RATE = 0.42;
 const HOIST_UP = 0.105;
 const HOIST_DOWN = 0.16;
+/** The body's raise (loaded) and lower times (s), against the class (reference.ts, TRUCK_WORK_REF). */
+export const HOIST_TIMES = { raiseTime: ADT.tipMax / HOIST_UP, lowerTime: ADT.tipMax / HOIST_DOWN };
 /** Pitch and roll past which it won't go (rad); a drop this far below a wheel, this far ahead, stops it at the brink. */
 const PITCH_MAX = (24 * Math.PI) / 180;
 const ROLL_MAX = (24 * Math.PI) / 180;

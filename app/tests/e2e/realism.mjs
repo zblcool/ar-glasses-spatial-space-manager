@@ -37,6 +37,92 @@ export async function realism(page, r) {
   const [L, R] = [abeam(1), abeam(-1)];
   r.check(L < 5 && R < 5, `to the sides the ground is in view from ${L.toFixed(1)} m (left) and ${R.toFixed(1)} m (right)`, J({ L, R }));
   await truck(page, r);
+  await motion(page, r);
+}
+
+/**
+ * The machines working (R5): the cab on its rubber mounts (rocks back as the machine speeds up,
+ * forward as it shuttles, gives to a jolt and settles, small and quick), in the truck's cab
+ * driving off; and the working speeds against the class's published times.
+ */
+async function motion(page, r) {
+  const m = await page.evaluate(async () => {
+    const { CabMount, DOZER_MOUNT } = await import('/src/scene/mine/mount.ts');
+    const c = new CabMount(DOZER_MOUNT);
+    const dt = 1 / 60;
+    let v = 0;
+    let y = 10;
+    const run = (secs, fv, fy = () => y) => {
+      const out = { maxP: -1, minP: 1, maxH: -1, minH: 1 };
+      for (let t = 0; t < secs; t += dt) {
+        v = fv(t);
+        y = fy(t);
+        c.update(dt, v, y);
+        out.maxP = Math.max(out.maxP, c.pitch);
+        out.minP = Math.min(out.minP, c.pitch);
+        out.maxH = Math.max(out.maxH, c.heave);
+        out.minH = Math.min(out.minH, c.heave);
+      }
+      return { ...out, end: c.pitch, endH: c.heave };
+    };
+    const rest = run(1, () => 0);
+    const go = run(1.5, (t) => 2 * t);
+    const cruise = run(2, () => 3);
+    const shuttle = run(1, (t) => 3 - 5 * t);
+    const settle = run(2, () => -2);
+    // A rock under the track: up 8 cm and down again in 0.3 s.
+    const jolt = run(0.3, (t) => -2, (t) => 10 + 0.08 * Math.sin((Math.PI * t) / 0.3));
+    const after = run(1.2, () => -2, () => 10);
+    const jump = run(0.5, () => -2, (t) => (t < 0.1 ? 10 : 16));
+    return { rest, go, cruise, shuttle, settle, jolt, after, jump, max: [DOZER_MOUNT.maxPitch, DOZER_MOUNT.maxHeave] };
+  });
+  const deg = (x) => ((x * 180) / Math.PI).toFixed(2);
+  r.check(
+    m.rest.maxP === 0 && m.go.maxP > 0.002 && m.go.maxP <= m.max[0] && Math.abs(m.cruise.end) < 0.0005 && m.shuttle.minP < -0.004 && m.shuttle.minP >= -m.max[0] && Math.abs(m.settle.end) < 0.0005,
+    `the dozer's cab on its mounts rocks back ${deg(m.go.maxP)}° as it speeds up and forward ${deg(-m.shuttle.minP)}° in a shuttle (at most ${deg(m.max[0])}°), and settles once the speed is steady`,
+    J(m),
+  );
+  r.check(
+    m.jolt.minH < -0.002 && m.jolt.minH >= -m.max[1] && Math.abs(m.after.endH) < 0.001 && Math.abs(m.jump.maxH) < 0.003 && Math.abs(m.jump.minH) < 0.003,
+    `a jolt sinks it ${(-m.jolt.minH * 1000).toFixed(0)} mm on its mounts and it comes back (at most ${(m.max[1] * 1000).toFixed(0)} mm); a teleport is not a jolt`,
+    J({ jolt: m.jolt, after: m.after, jump: m.jump }),
+  );
+  // In the truck's cab: drive off from rest, the eye goes back a little (and the view doesn't turn).
+  const drive = await page.evaluate(() => {
+    const mine = window.__vow.mine;
+    const cam = window.__vow.camera;
+    const k = mine.truck;
+    const from = { x: k.x, z: k.z, yaw: k.yaw };
+    mine.teleport(from.x, from.z, from.yaw);
+    k.dir = 1;
+    mine.simulate(cam, 0.5);
+    const still = mine.mount();
+    let back = 0;
+    for (let i = 0; i < 30; i++) {
+      mine.drive({ throttle: 1, steer: 0, lift: 0, tilt: 0 });
+      mine.simulate(cam, 0.1);
+      back = Math.max(back, mine.mount().surge);
+    }
+    let fwd = 0;
+    for (let i = 0; i < 30; i++) {
+      mine.drive({ throttle: -1, steer: 0, lift: 0, tilt: 0 });
+      mine.simulate(cam, 0.1);
+      fwd = Math.min(fwd, mine.mount().surge);
+    }
+    mine.drive(null);
+    k.dir = 0;
+    k.v = 0;
+    mine.teleport(from.x, from.z, from.yaw);
+    mine.simulate(cam, 0.3);
+    return { still, back, fwd, machine: mine.machine };
+  });
+  r.check(
+    drive.machine === 'truck' && Math.abs(drive.still.surge) < 0.001 && drive.back > 0.003 && drive.back < 0.03 && drive.fwd < -0.003 && drive.fwd > -0.03,
+    `in the truck's cab the eye goes back ${(drive.back * 100).toFixed(1)} cm as it drives off and forward ${(-drive.fwd * 100).toFixed(1)} cm as it brakes (the head's turn stays the glasses')`,
+    J(drive),
+  );
+  const work = await page.evaluate(() => window.__vow.mine.workRanges());
+  r.check(work.length === 5 && work.every((w) => w.ok), `working speeds as the class's spec sheets: ${work.map((w) => `${w.label} ${w.model.toFixed(1)} s (${w.lo}–${w.hi})`).join('; ')}`, J(work));
 }
 
 /**
