@@ -13,27 +13,34 @@ import { boxesOverlap, IDLE, type Controls, type EngineState, type Obstacle, typ
  * middle of the bogie. Positive yaw turns left (as the dozer's).
  */
 export const ADT = {
-  /** Front axle to the hitch, and the hitch to the bogie's middle (m). */
-  lf: 3.4,
-  lr: 3.0,
-  /** The two bogie axles either side of its middle. */
-  bogie: 0.95,
-  /** Wheel centres either side of the middle; tyre radius and width (29.5R25). */
+  /**
+   * Front axle to the hitch, and the hitch to the bogie's middle (m): together the class's
+   * front-to-mid axle 4.59 m plus half the bogie. Where the hitch sits between them (not
+   * published) is set by the class's turning radius: 8.64 m to the outside of the front tyre
+   * at full lock (reference.ts).
+   */
+  lf: 2.28,
+  lr: 3.293,
+  /** The two bogie axles either side of its middle (mid to rear axle 1.966 m). */
+  bogie: 0.983,
+  /** Wheel centres either side of the middle; tyre radius and width (29.5R25: about 1.86 m across). */
   track: 1.33,
-  tyreR: 0.88,
+  tyreR: 0.93,
   tyreW: 0.74,
   /** Most the hitch turns either way. */
   phiMax: (45 * Math.PI) / 180,
   /** Body hinge (rear unit frame: y, z) and how far the body tips. */
   hingeY: 1.72,
-  hingeZ: 1.95,
+  hingeZ: 1.54,
   tipMax: (70 * Math.PI) / 180,
+  /** Where the load's middle sits (rear unit frame z): where the loader tips its bucket. */
+  loadZ: -0.45,
   /** Rated payload and the truck empty (t). */
   rated: 39,
   empty: 31,
   /** Footprints for collisions: each unit's box (centre z, half sizes). */
-  frontBox: { cz: 0.9, hx: 1.72, hz: 2.55 },
-  rearBox: { cz: -0.05, hx: 1.72, hz: 2.95 },
+  frontBox: { cz: -0.57, hx: 1.72, hz: 2.85 },
+  rearBox: { cz: -0.47, hx: 1.72, hz: 2.92 },
 };
 
 /** Body angle above which a load starts to slide out, and the body angle that counts as "up". */

@@ -37,7 +37,19 @@ import type { TruckDims } from './reference';
  * display on the right pillar. Frames as in hauler.ts.
  */
 
-/** Cab floor and roof (front unit frame): the roof's top at the class's transport height (3.76 m). */
+/**
+ * The cab, hood and frame are drawn in the cab's own coordinates (as the front unit was
+ * drawn before the axle moved): the front axle sits at AXLE in them, under the seated eye,
+ * as in the class ("the operator centrally above the front axle"). Front unit frame = cab
+ * coordinates less AXLE along z.
+ */
+const AXLE = 2.14;
+/** The hitch, in cab coordinates. */
+const HITCH = AXLE + ADT.lf;
+/** The front of the machine (the bumper's face) and the hood's nose, cab coordinates: 3.42 m ahead of the axle. */
+const MACHINE_FRONT = AXLE - 3.418;
+const NOSE = MACHINE_FRONT + 0.25;
+/** Cab floor and roof: the roof's top at the class's transport height (3.76 m). */
 export const ADT_FLOOR = 1.9;
 const F = ADT_FLOOR;
 const ROOF = F + 1.74;
@@ -47,20 +59,26 @@ const CZF_TOP = 1.18;
 const CZR = 2.86;
 const CX = 0.92;
 const zf = (y: number) => CZF + ((y - F) / (ROOF - F)) * (CZF_TOP - CZF);
-/** The seated eye (front unit frame). */
-export const ADT_EYE = new Vector3(0, F + 1.2, 2.14);
+/** The seated eye and the payload display (cab coordinates). */
+const EYE_CAB = new Vector3(0, F + 1.2, 2.14);
+const DISPLAY_CAB = new Vector3(0.56, F + 0.8, 1.42);
+const toFront = (v: Vector3) => v.clone().setZ(v.z - AXLE);
+/** The seated eye (front unit frame): over the front axle. */
+export const ADT_EYE = toFront(EYE_CAB);
 /** Where the payload display and the dash cluster are (front unit frame): what the pre-start look checks. */
-export const ADT_DISPLAY = new Vector3(0.56, F + 0.8, 1.42);
-/** Body, relative to its hinge: front wall, tail, floor and side tops. */
-const BODY = { front: -4.15, tail: 0.9, floor: 0.5, tailFloor: 0.95, side: 1.85, tailSide: 1.6, half: 1.67, inner: 1.57 };
-/** Middle of the heap in the body (relative to the hinge). */
-const HEAP_Z = -1.85;
-/** The front of the machine (the grille), front unit frame. */
-const HOOD_FRONT = -1.65;
+export const ADT_DISPLAY = toFront(DISPLAY_CAB);
+/**
+ * Body, relative to its hinge: front wall (a hand ahead of the hitch, so its canopy clears the
+ * cab at full lock), tail (the class's 1.46 m behind the rear axle), floor and side tops (the
+ * class's load-over height, 3.18 m).
+ */
+const BODY = { front: -ADT.lr - 0.1 - ADT.hingeZ, tail: 0.9, floor: 0.5, tailFloor: 0.95, side: 3.178 - ADT.hingeY, tailSide: 3.178 - ADT.hingeY - 0.25, half: 1.67, inner: 1.57 };
+/** Middle of the heap in the body (relative to the hinge): where the loader tips. */
+const HEAP_Z = ADT.loadZ - ADT.hingeZ;
 /** The front differential, under the axle: the lowest point (radius, squashed). */
-const DIFF_R = 0.33;
-const DIFF_SQUASH = 0.85;
-/** Exhaust stack top (front unit frame). */
+const DIFF_R = 0.34;
+const DIFF_SQUASH = 0.97;
+/** Exhaust stack top (cab coordinates). */
 const STACK: V3 = [0.62, ROOF + 0.35, CZR + 0.14];
 
 /**
@@ -70,31 +88,33 @@ const STACK: V3 = [0.62, ROOF + 0.35, CZR + 0.14];
  */
 export const ADT_MIRRORS: MirrorSpec[] = [-1, 1].flatMap((s) => {
   const side = s < 0 ? 'left' : 'right';
-  const flat = new Vector3(s * 1.86, F + 1.22, 0.55);
-  const convex = new Vector3(s * 1.86, F + 0.84, 0.58);
+  const flat = new Vector3(s * 1.86, F + 1.22, 0.55 - AXLE);
+  const convex = new Vector3(s * 1.86, F + 0.84, 0.58 - AXLE);
   return [
-    { name: `${side}-flat`, at: flat, normal: aimMirror(flat, ADT_EYE, new Vector3(s * 2.45, 1.0, 12)), w: 0.26, h: 0.42, widen: 1 },
-    { name: `${side}-convex`, at: convex, normal: aimMirror(convex, ADT_EYE, new Vector3(s * 2.3, 0.7, 6)), w: 0.26, h: 0.26, widen: 2.2 },
+    { name: `${side}-flat`, at: flat, normal: aimMirror(flat, ADT_EYE, new Vector3(s * 2.45, 1.0, 10)), w: 0.26, h: 0.42, widen: 1 },
+    { name: `${side}-convex`, at: convex, normal: aimMirror(convex, ADT_EYE, new Vector3(s * 2.3, 0.7, 4.5)), w: 0.26, h: 0.26, widen: 2.2 },
   ];
 });
 
 /** The model's sizes, for the comparison with the class's (reference.ts). */
 export const TRUCK_DIMS: TruckDims = {
   transportHeight: ROOF + 0.12,
-  overallLength: -HOOD_FRONT + ADT.lf + ADT.lr + ADT.hingeZ + BODY.tail,
-  frontOverhang: -HOOD_FRONT,
+  overallLength: AXLE - MACHINE_FRONT + ADT.lf + ADT.lr + ADT.hingeZ + BODY.tail,
+  frontOverhang: AXLE - MACHINE_FRONT,
   axleToMid: ADT.lf + ADT.lr - ADT.bogie,
   bogieSpacing: 2 * ADT.bogie,
   groundClearance: ADT.tyreR - DIFF_R * DIFF_SQUASH,
   track: 2 * ADT.track,
   width: 2 * BODY.half,
   loadOverHeight: ADT.hingeY + BODY.side,
-  eyeToFront: ADT_EYE.z - HOOD_FRONT,
+  eyeToFront: EYE_CAB.z - MACHINE_FRONT,
+  turningRadius: (ADT.lf * Math.cos(ADT.phiMax) + ADT.lr) / Math.sin(ADT.phiMax) + ADT.track + ADT.tyreW / 2,
 };
 
 /** Plan outline (front unit frame, the truck straight): rectangles [x0, x1, z0, z1], for drawings. */
 export const ADT_PLAN: Array<[number, number, number, number]> = [
-  [-0.92, 0.92, HOOD_FRONT, CZR],
+  [-1.25, 1.25, MACHINE_FRONT - AXLE, NOSE - AXLE],
+  [-0.92, 0.92, NOSE - AXLE, CZR - AXLE],
   [-ADT.track - ADT.tyreW / 2, -ADT.track + ADT.tyreW / 2, -ADT.tyreR, ADT.tyreR],
   [ADT.track - ADT.tyreW / 2, ADT.track + ADT.tyreW / 2, -ADT.tyreR, ADT.tyreR],
   [-BODY.half, BODY.half, ADT.lf + ADT.lr + ADT.hingeZ + BODY.front, ADT.lf + ADT.lr + ADT.hingeZ + BODY.tail],
@@ -167,12 +187,16 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   hood(fb, kit);
   cabShell(fb, glass, kit, !inside);
   if (inside) cabInterior(fb, kit);
-  front.add(fb.build('adt-front'));
+  // The cab, hood and frame, drawn round the axle (cab coordinates).
+  const cab = new Object3D();
+  cab.position.z = -AXLE;
+  front.add(cab);
+  cab.add(fb.build('adt-front'));
   const mirrors = inside ? new Mirrors(ADT_MIRRORS) : null;
   if (mirrors) front.add(mirrors.group);
   const panes = glass.build('adt-glass', false, false);
   panes.renderOrder = 2;
-  front.add(panes);
+  cab.add(panes);
 
   // Rear unit: frame, bogie; the body on its hinge.
   const rb = new Builder(1.2);
@@ -187,7 +211,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   hinge.add(bb.build('adt-body'));
   for (const s of [-1, 1]) {
     const num = new Mesh(new PlaneGeometry(0.75, 0.43), new MeshStandardMaterial({ map: numberTexture(fleet), transparent: true, roughness: 0.6, depthWrite: false }));
-    num.position.set(s * (BODY.half + 0.012), 1.25, -1.6);
+    num.position.set(s * (BODY.half + 0.012), 1.0, HEAP_Z);
     num.rotation.y = (s * Math.PI) / 2;
     num.receiveShadow = true;
     hinge.add(num);
@@ -233,7 +257,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
     const low = anchor(rear, [s * 0.78, 0.98, -2.55]);
     const high = anchor(hinge, [s * 0.78, 0.22, -3.5]);
     struts.push(new Strut(kit, group, low, high, 0.11, 3.0));
-    const fa = anchor(front, [s * 0.62, 1.12, 2.55]);
+    const fa = anchor(front, [s * 0.62, 1.12, ADT.lf - 0.85]);
     const ra = anchor(rear, [s * 0.62, 1.12, -ADT.lr + 0.75]);
     struts.push(new Strut(kit, group, fa, ra, 0.07, 0.75));
   }
@@ -251,7 +275,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   const turn = new Object3D();
   turn.add(sb.build('steering-wheel'));
   steering.add(turn);
-  front.add(steering);
+  cab.add(steering);
   const lever = (p: V3, knob: Material): Object3D => {
     const pivot = new Object3D();
     pivot.position.set(...p);
@@ -259,7 +283,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
     lb.rod(kit.darkSteel, [0, 0, 0], [0, 0.17, 0], 0.009, 6);
     lb.add(knob, new SphereGeometry(0.026, 12, 8), xf([0, 0.185, 0], [0, 0, 0], [1, 1.25, 1]));
     pivot.add(lb.build('lever'));
-    front.add(pivot);
+    cab.add(pivot);
     return pivot;
   };
   const hoistLever = lever([0.43, F + 0.66, 2.02], kit.orange);
@@ -268,29 +292,29 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   // Payload display on the right front pillar; the dash cluster behind the wheel.
   const display = inside ? new HaulDisplay() : null;
   if (display) {
-    const look = (at: Vector3) => new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(ADT_EYE, at, new Vector3(0, 1, 0)));
-    const dq = look(ADT_DISPLAY);
+    const look = (at: Vector3) => new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(EYE_CAB, at, new Vector3(0, 1, 0)));
+    const dq = look(DISPLAY_CAB);
     const bezel = new Mesh(new BoxGeometry(0.31, 0.22, 0.045), kit.plastic);
-    bezel.position.copy(ADT_DISPLAY).add(new Vector3(0, 0, -0.025).applyQuaternion(dq));
+    bezel.position.copy(DISPLAY_CAB).add(new Vector3(0, 0, -0.025).applyQuaternion(dq));
     bezel.quaternion.copy(dq);
     const screen = new Mesh(new PlaneGeometry(0.27, 0.178), display.material);
-    screen.position.copy(ADT_DISPLAY);
+    screen.position.copy(DISPLAY_CAB);
     screen.quaternion.copy(dq);
     screen.userData.overlay = true;
     const arm = new Builder(1);
-    arm.rod(kit.darkSteel, [ADT_DISPLAY.x, ADT_DISPLAY.y - 0.09, ADT_DISPLAY.z - 0.04], [0.8, F + 0.78, zf(F + 0.78) + 0.06], 0.018);
-    front.add(bezel, screen, arm.build('display-arm'));
+    arm.rod(kit.darkSteel, [DISPLAY_CAB.x, DISPLAY_CAB.y - 0.09, DISPLAY_CAB.z - 0.04], [0.8, F + 0.78, zf(F + 0.78) + 0.06], 0.018);
+    cab.add(bezel, screen, arm.build('display-arm'));
     const clusterAt = new Vector3(0, F + 0.69, 1.42);
     const clusterTex = clusterTexture();
     const cluster = new Mesh(new PlaneGeometry(0.4, 0.14), new MeshStandardMaterial({ map: clusterTex, emissive: '#ffffff', emissiveMap: clusterTex, emissiveIntensity: 0.35, roughness: 0.35 }));
     cluster.position.copy(clusterAt);
     cluster.quaternion.copy(look(clusterAt));
     cluster.userData.overlay = true;
-    front.add(cluster);
+    cab.add(cluster);
     const sticker = new Mesh(new PlaneGeometry(0.09, 0.14), new MeshStandardMaterial({ map: stickerTexture(), roughness: 0.5 }));
     sticker.position.set(-0.84, F + 1.05, zf(F + 1.05) + 0.14);
     sticker.rotation.y = Math.PI / 2 - 0.35;
-    front.add(sticker);
+    cab.add(sticker);
   }
 
   // Payload lamps on the cab roof, both sides: green (loading), amber (nearly there), red (full: stop loading).
@@ -299,11 +323,11 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
     const lb = new Builder(1);
     lb.box(kit.black, [0.08, 0.1, 0.32], [s * 0.95, ROOF + 0.17, CZR - 0.25], [0, 0, 0], 0.01);
     const lampsGroup = lb.build('payload-lamp-housing');
-    front.add(lampsGroup);
+    cab.add(lampsGroup);
     lamps.forEach((m, i) => {
       const lamp = new Mesh(new SphereGeometry(0.035, 10, 6), m);
       lamp.position.set(s * 0.995, ROOF + 0.17, CZR - 0.36 + i * 0.11);
-      front.add(lamp);
+      cab.add(lamp);
     });
   }
   // Exhaust rain cap.
@@ -312,7 +336,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   const cap = new Mesh(new CylinderGeometry(0.085, 0.085, 0.012, 18), kit.darkSteel);
   cap.position.set(0, 0, -0.075);
   capPivot.add(cap);
-  front.add(capPivot);
+  cab.add(capPivot);
 
   group.traverse((o) => {
     if ((o as Mesh).isMesh && !(o.parent?.name === 'adt-glass')) {
@@ -329,7 +353,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
     group,
     front,
     rear,
-    exhaust: new Vector3(STACK[0], STACK[1] + 0.05, STACK[2]),
+    exhaust: new Vector3(STACK[0], STACK[1] + 0.05, STACK[2] - AXLE),
     mirrors,
     update(t, dt, st, fm, rm) {
       front.matrix.copy(fm);
@@ -373,19 +397,22 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
 
 function frontFrame(b: Builder, k: Kit): void {
   // Main rails, from the bumper to the hitch.
-  for (const s of [-1, 1]) b.box(k.darkSteel, [0.22, 0.42, 4.6], [s * 0.5, 1.12, 0.75]);
-  b.box(k.darkSteel, [2.5, 0.36, 0.3], [0, 0.95, -1.72], [0, 0, 0], 0.04);
-  b.box(k.yellow, [2.5, 0.08, 0.3], [0, 1.17, -1.72]);
-  b.cyl(k.darkSteel, 0.09, 0.09, 0.3, [0, 0.95, -1.92], [Math.PI / 2, 0, 0], 12);
-  // Front axle housing and the differential.
-  b.cyl(k.darkSteel, 0.17, 0.17, 1.9, [0, ADT.tyreR, 0], [0, 0, Math.PI / 2], 14);
-  b.add(k.darkSteel, new SphereGeometry(DIFF_R, 16, 10), xf([0, ADT.tyreR, 0.05], [0, 0, 0], [1, DIFF_SQUASH, 1.05]));
+  const r0 = MACHINE_FRONT + 0.25;
+  const r1 = HITCH - 0.3;
+  for (const s of [-1, 1]) b.box(k.darkSteel, [0.22, 0.42, r1 - r0], [s * 0.5, 1.12, (r0 + r1) / 2]);
+  // The bumper: the front of the machine.
+  b.box(k.darkSteel, [2.5, 0.36, 0.3], [0, 0.95, MACHINE_FRONT + 0.15], [0, 0, 0], 0.04);
+  b.box(k.yellow, [2.5, 0.08, 0.3], [0, 1.17, MACHINE_FRONT + 0.15]);
+  b.cyl(k.darkSteel, 0.09, 0.09, 0.12, [0, 0.95, MACHINE_FRONT + 0.06], [Math.PI / 2, 0, 0], 12);
+  // Front axle housing and the differential, under the cab.
+  b.cyl(k.darkSteel, 0.17, 0.17, 1.9, [0, ADT.tyreR, AXLE], [0, 0, Math.PI / 2], 14);
+  b.add(k.darkSteel, new SphereGeometry(DIFF_R, 16, 10), xf([0, ADT.tyreR, AXLE + 0.05], [0, 0, 0], [1, DIFF_SQUASH, 1.05]));
   // Suspension struts down to the axle.
-  for (const s of [-1, 1]) b.rod(k.chrome, [s * 0.62, ADT.tyreR + 0.1, -0.15], [s * 0.62, 1.35, -0.2], 0.07, 10);
+  for (const s of [-1, 1]) b.rod(k.chrome, [s * 0.62, ADT.tyreR + 0.1, AXLE - 0.15], [s * 0.62, 1.4, AXLE - 0.2], 0.07, 10);
   // Hitch yoke behind the cab, with its vertical pin.
-  b.box(k.darkSteel, [1.15, 0.72, 0.75], [0, 1.22, 3.0], [0, 0, 0], 0.04);
-  for (const y of [0.92, 1.52]) b.box(k.darkSteel, [0.78, 0.12, 0.6], [0, y, 3.35]);
-  b.cyl(k.chrome, 0.1, 0.1, 0.78, [0, 1.22, ADT.lf]);
+  b.box(k.darkSteel, [1.15, 0.72, 0.75], [0, 1.22, HITCH - 0.4], [0, 0, 0], 0.04);
+  for (const y of [0.92, 1.52]) b.box(k.darkSteel, [0.78, 0.12, 0.6], [0, y, HITCH - 0.05]);
+  b.cyl(k.chrome, 0.1, 0.1, 0.78, [0, 1.22, HITCH]);
   // Hydraulic tank and tool box on the platform behind the cab.
   b.box(k.yellow, [0.6, 0.62, 0.42], [0.6, F - 0.32, 3.05], [0, 0, 0], 0.04);
   b.box(k.darkSteel, [0.55, 0.4, 0.4], [-0.62, F - 0.42, 3.05], [0, 0, 0], 0.03);
@@ -398,9 +425,9 @@ function hood(b: Builder, k: Kit): void {
     k.yellow,
     prismX(
       [
-        [-1.58, 1.22],
-        [-1.62, 1.92],
-        [-1.46, 2.1],
+        [NOSE + 0.04, 1.22],
+        [NOSE, 1.92],
+        [NOSE + 0.16, 2.1],
         [0.6, 2.36],
         [CZF + 0.02, 2.4],
         [CZF + 0.02, 1.3],
@@ -410,38 +437,47 @@ function hood(b: Builder, k: Kit): void {
       0.05,
     ),
   );
-  b.box(k.grille, [1.42, 0.55, 0.06], [0, 1.62, HOOD_FRONT + 0.03], [0.04, 0, 0]);
-  b.box(k.black, [1.5, 0.08, 0.08], [0, 1.93, -1.6]);
+  b.box(k.grille, [1.42, 0.55, 0.06], [0, 1.62, NOSE + 0.03], [0.04, 0, 0]);
+  b.box(k.black, [1.5, 0.08, 0.08], [0, 1.93, NOSE + 0.05]);
   // Vents along the top, louvres on the sides.
-  for (let i = 0; i < 5; i++) b.box(k.grille, [0.9, 0.012, 0.09], [0, 2.19 + i * 0.032, -0.85 + i * 0.25], [-0.125, 0, 0]);
-  for (const s of [-1, 1]) {
-    for (let i = 0; i < 6; i++) b.box(k.black, [0.012, 0.04, 0.36], [s * 0.905, 1.55 + i * 0.09, -0.4]);
-    // Headlights at the front corners, and the turn lamps.
-    b.box(k.black, [0.32, 0.18, 0.1], [s * 0.66, 2.0, -1.55], [0, 0, 0], 0.02);
-    b.box(k.lens, [0.26, 0.12, 0.012], [s * 0.66, 2.0, -1.61]);
-    b.box(k.amber, [0.1, 0.07, 0.04], [s * 0.86, 1.86, -1.6]);
+  const slope = (2.36 - 2.1) / (0.6 - NOSE - 0.16);
+  for (let i = 0; i < 5; i++) {
+    const z = NOSE + 0.45 + i * 0.22;
+    b.box(k.grille, [0.9, 0.012, 0.09], [0, 2.1 + (z - NOSE - 0.16) * slope + 0.012, z], [-Math.atan(slope), 0, 0]);
   }
-  // Front fenders over the wheels, with mud flaps behind.
   for (const s of [-1, 1]) {
-    const shell = new CylinderGeometry(1.03, 1.03, 0.88, 28, 1, true, 0.22 * Math.PI, 0.7 * Math.PI).rotateZ(Math.PI / 2);
-    b.add(k.yellow, shell, xf([s * ADT.track, ADT.tyreR, 0]));
-    b.add(k.yellow, shell.clone().scale(1, 0.995, 0.995), xf([s * ADT.track, ADT.tyreR, 0], [0, Math.PI, 0]));
-    b.box(k.rubber, [0.8, 0.55, 0.03], [s * ADT.track, 0.55, 1.0]);
-    b.box(k.yellow, [0.06, 0.32, 2.0], [s * (ADT.track - 0.46), 1.55, 0], [0, 0, 0], 0.02);
+    for (let i = 0; i < 6; i++) b.box(k.black, [0.012, 0.04, 0.36], [s * 0.905, 1.55 + i * 0.09, NOSE + 0.9]);
+    // Headlights at the front corners, and the turn lamps.
+    b.box(k.black, [0.32, 0.18, 0.1], [s * 0.66, 2.0, NOSE + 0.07], [0, 0, 0], 0.02);
+    b.box(k.lens, [0.26, 0.12, 0.012], [s * 0.66, 2.0, NOSE + 0.01]);
+    b.box(k.amber, [0.1, 0.07, 0.04], [s * 0.86, 1.86, NOSE + 0.02]);
+  }
+  // Front fenders over the wheels (beside the cab), with mud flaps behind.
+  const fr = ADT.tyreR + 0.15;
+  for (const s of [-1, 1]) {
+    const shell = new CylinderGeometry(fr, fr, 0.88, 28, 1, true, 0.22 * Math.PI, 0.7 * Math.PI).rotateZ(Math.PI / 2);
+    b.add(k.yellow, shell, xf([s * ADT.track, ADT.tyreR, AXLE]));
+    b.add(k.yellow, shell.clone().scale(1, 0.995, 0.995), xf([s * ADT.track, ADT.tyreR, AXLE], [0, Math.PI, 0]));
+    b.box(k.rubber, [0.8, 0.55, 0.03], [s * ADT.track, 0.55, AXLE + fr - 0.02]);
+    b.box(k.yellow, [0.06, 0.32, 2.0], [s * (ADT.track - 0.46), 1.6, AXLE], [0, 0, 0], 0.02);
   }
   // Air precleaner low on the hood's left, under the line of sight.
-  b.cyl(k.black, 0.1, 0.1, 0.14, [-0.55, 2.37, 0.2], [0, 0, 0], 16);
-  b.cyl(k.darkGlass, 0.11, 0.09, 0.1, [-0.55, 2.49, 0.2], [0, 0, 0], 16);
+  const hoodAt = (z: number) => 2.1 + (z - NOSE - 0.16) * slope;
+  b.cyl(k.black, 0.1, 0.1, 0.14, [-0.55, hoodAt(0.2) + 0.06, 0.2], [0, 0, 0], 16);
+  b.cyl(k.darkGlass, 0.11, 0.09, 0.1, [-0.55, hoodAt(0.2) + 0.18, 0.2], [0, 0, 0], 16);
   // Exhaust stack behind the cab on the right, clear of the windscreen.
   b.cyl(k.darkSteel, 0.075, 0.075, STACK[1] - F, [STACK[0], F + (STACK[1] - F) / 2, STACK[2]], [0, 0, 0], 14);
   b.cyl(k.steel, 0.1, 0.1, 0.55, [STACK[0], F + 0.6, STACK[2]], [0, 0, 0], 14);
   b.box(k.darkSteel, [0.06, 0.06, 0.2], [STACK[0], ROOF - 0.3, STACK[2] - 0.1]);
-  // Steps and handrail up the left side to the door.
-  for (let i = 0; i < 4; i++) b.box(k.tread, [0.36, 0.04, 0.3], [-1.2, 0.55 + i * 0.38, 2.05 + i * 0.05]);
-  b.beam(k.yellow, [-1.38, 0.5, 2.1], [-1.38, F, 2.2], 0.05, 0.08);
-  b.beam(k.yellow, [-1.02, 0.5, 2.1], [-1.02, F, 2.2], 0.05, 0.08);
-  b.rod(k.yellow, [-1.42, 0.9, 2.45], [-1.42, F + 1.0, 2.6], 0.02, 8);
-  b.box(k.tread, [0.42, 0.05, 1.0], [-1.18, F - 0.03, 2.15]);
+  // Steps up the left side behind the front wheel, a handrail, the walkway over the fender to the door.
+  const sz = AXLE + fr + 0.2;
+  for (let i = 0; i < 4; i++) b.box(k.tread, [0.36, 0.04, 0.3], [-1.2, 0.55 + i * 0.38, sz + i * 0.05]);
+  b.beam(k.yellow, [-1.38, 0.5, sz + 0.05], [-1.38, F, sz + 0.15], 0.05, 0.08);
+  b.beam(k.yellow, [-1.02, 0.5, sz + 0.05], [-1.02, F, sz + 0.15], 0.05, 0.08);
+  b.rod(k.yellow, [-1.42, 0.9, sz + 0.35], [-1.42, F + 1.0, sz + 0.45], 0.02, 8);
+  const walk0 = 2.1;
+  const walk1 = sz + 0.35;
+  b.box(k.tread, [0.42, 0.05, walk1 - walk0], [-1.18, ADT.tyreR + fr + 0.04, (walk0 + walk1) / 2]);
 }
 
 /** The cab: posts, roof, panels, glass all round, mirrors, lights. */
@@ -494,7 +530,9 @@ function cabShell(b: Builder, glass: Builder, k: Kit, plainMirrors: boolean): vo
   // Mirrors: housings on arms off the front posts, out past the body's sides (the glass: mirrors.ts).
   const basis = new Matrix4();
   const back = new Vector3();
-  for (const m of ADT_MIRRORS) {
+  // (The mirrors are given in the front unit's frame: here in the cab's.)
+  const mirrorsHere = ADT_MIRRORS.map((m) => ({ ...m, at: m.at.clone().setZ(m.at.z + AXLE) }));
+  for (const m of mirrorsHere) {
     mirrorBasis(m, basis);
     const rot = new Euler().setFromRotationMatrix(basis);
     back.copy(m.normal).multiplyScalar(-0.026).add(m.at);
@@ -511,7 +549,7 @@ function cabShell(b: Builder, glass: Builder, k: Kit, plainMirrors: boolean): vo
   }
   // The two housings joined behind their glass.
   for (const s of [-1, 1]) {
-    const [hi, lo] = ADT_MIRRORS.filter((m) => Math.sign(m.at.x) === s).sort((a, c) => c.at.y - a.at.y);
+    const [hi, lo] = mirrorsHere.filter((m) => Math.sign(m.at.x) === s).sort((a, c) => c.at.y - a.at.y);
     const p = hi.at.clone().addScaledVector(hi.normal, -0.05);
     const q = lo.at.clone().addScaledVector(lo.normal, -0.05);
     b.rod(k.black, [p.x, p.y, p.z], [q.x, q.y, q.z], 0.014, 6);
@@ -578,8 +616,8 @@ function rearFrame(b: Builder, k: Kit): void {
   b.cyl(k.darkSteel, 0.34, 0.34, 0.42, [0, 1.22, -ADT.lr]);
   b.cyl(k.darkSteel, 0.24, 0.24, 0.8, [0, 1.22, -ADT.lr + 0.45], [Math.PI / 2, 0, 0], 16);
   // Body rests on pads at the front of the frame.
-  for (const s of [-1, 1]) b.box(k.rubber, [0.26, 0.1, 0.3], [s * 0.52, 1.78, -2.0]);
-  for (const s of [-1, 1]) b.box(k.darkSteel, [0.24, 0.32, 0.3], [s * 0.52, 1.58, -2.0]);
+  for (const s of [-1, 1]) b.box(k.rubber, [0.26, 0.1, 0.3], [s * 0.52, ADT.hingeY + BODY.floor - 0.43, ADT.hingeZ + BODY.front + 0.9]);
+  for (const s of [-1, 1]) b.box(k.darkSteel, [0.24, 0.32, 0.3], [s * 0.52, 1.58, ADT.hingeZ + BODY.front + 0.9]);
   // Bogie: walking beams inside the wheels, axle housings across.
   for (const s of [-1, 1]) {
     b.box(k.darkSteel, [0.18, 0.36, 2.5], [s * 0.82, ADT.tyreR, 0], [0, 0, 0], 0.04);
@@ -591,10 +629,11 @@ function rearFrame(b: Builder, k: Kit): void {
   }
   // Mud guards along the bogie, mud flaps behind.
   for (const s of [-1, 1]) {
-    b.box(k.yellow, [0.86, 0.04, 3.1], [s * ADT.track, 1.86, 0]);
-    b.box(k.yellow, [0.04, 0.24, 3.1], [s * (ADT.track + 0.43), 1.75, 0]);
-    b.box(k.rubber, [0.8, 0.6, 0.03], [s * ADT.track, 1.1, 1.75]);
-    for (const z of [-0.95, 0.95]) b.beam(k.darkSteel, [s * 0.65, 1.3, z * 0.8], [s * 1.0, 1.84, z * 1.2], 0.06, 0.06);
+    const top = 2 * ADT.tyreR + 0.08;
+    b.box(k.yellow, [0.86, 0.04, 3.3], [s * ADT.track, top, 0]);
+    b.box(k.yellow, [0.04, 0.24, 3.3], [s * (ADT.track + 0.43), top - 0.11, 0]);
+    b.box(k.rubber, [0.8, 0.6, 0.03], [s * ADT.track, 1.1, ADT.bogie + ADT.tyreR + 0.06]);
+    for (const z of [-0.95, 0.95]) b.beam(k.darkSteel, [s * 0.65, 1.3, z * 0.8], [s * 1.0, top - 0.02, z * 1.2], 0.06, 0.06);
   }
   // Tail lamps and reflectors on the back of the frame.
   for (const s of [-1, 1]) {
@@ -647,7 +686,7 @@ function body(b: Builder, k: Kit): void {
     );
     // Top rail and the ribs outside the side.
     b.beam(k.yellow, [s * (B.half - 0.02), B.side + 0.02, B.front + 0.05], [s * (B.half - 0.02), B.tailSide + 0.02, B.tail - 0.02], 0.16, 0.18, 0.02);
-    for (const z of [-3.4, -2.4, -1.4, -0.4]) {
+    for (const z of [-4.3, -3.3, -2.3, -1.3, -0.4]) {
       const top = B.side + ((z - B.front) / (B.tail - B.front)) * (B.tailSide - B.side);
       const bot = z < -0.9 ? B.floor - 0.1 : B.floor + ((z + 0.9) / (B.tail + 0.9)) * (B.tailFloor - B.floor) - 0.1;
       b.box(k.yellow, [0.1, top - bot, 0.18], [s * (B.half + 0.05), (top + bot) / 2, z]);
@@ -655,13 +694,14 @@ function body(b: Builder, k: Kit): void {
     // Rock guard along the top of the side, over the tail.
     b.beam(k.wornSteel, [s * (B.half - 0.1), B.tailSide - 0.05, B.tail - 0.3], [s * (B.half - 0.1), B.tailFloor + 0.05, B.tail - 0.02], 0.08, 0.08);
   }
-  // Headboard with a short canopy over the hitch, stiffened outside.
-  b.box(k.yellow, [2 * B.half, 2.08 - (B.floor - 0.12), 0.12], [0, (2.08 + B.floor - 0.12) / 2, B.front - 0.06]);
-  b.box(k.yellow, [2 * B.half + 0.1, 0.1, 0.55], [0, 2.1, B.front - 0.22], [0.12, 0, 0], 0.02);
-  for (const x of [-1.1, 0, 1.1]) b.box(k.yellow, [0.14, 1.6, 0.12], [x, 1.1, B.front - 0.18]);
+  // Headboard with a short canopy over the hitch (short enough to clear the cab at full lock), stiffened outside.
+  const head = B.side + 0.25;
+  b.box(k.yellow, [2 * B.half, head - (B.floor - 0.12), 0.12], [0, (head + B.floor - 0.12) / 2, B.front - 0.06]);
+  b.box(k.yellow, [2 * B.half + 0.1, 0.1, 0.24], [0, head + 0.02, B.front - 0.09], [0.12, 0, 0], 0.02);
+  for (const x of [-1.1, 0, 1.1]) b.box(k.yellow, [0.14, head - B.floor, 0.12], [x, (head + B.floor) / 2 - 0.05, B.front - 0.18]);
   // Underframe: two rails that sit on the frame's pads, a cross member for the hoist pins, the hinge lugs.
   for (const s of [-1, 1]) {
-    b.box(k.darkSteel, [0.22, 0.28, 4.3], [s * 0.52, B.floor - 0.24, -1.9]);
+    b.box(k.darkSteel, [0.22, 0.28, -B.front - 0.5], [s * 0.52, B.floor - 0.24, (B.front + 0.4) / 2 + 0.05]);
     b.box(k.darkSteel, [0.12, 0.42, 0.4], [s * 0.66, 0.1, 0]);
     b.box(k.darkSteel, [0.26, 0.3, 0.3], [s * 0.78, B.floor - 0.28, -3.5]);
   }
@@ -669,8 +709,8 @@ function body(b: Builder, k: Kit): void {
   b.box(k.darkSteel, [2 * B.inner, 0.2, 0.2], [0, B.floor - 0.2, -0.95]);
   // Wear plates on the floor, the lower sides and the headboard: scraped bare, dull with fines.
   b.box(k.liner, [2 * B.inner - 0.02, 0.012, B.tail - B.front - 1.0], [0, B.floor + 0.007, (B.front - 0.9) / 2 + 0.45]);
-  b.box(k.liner, [2 * B.inner - 0.04, 0.9, 0.012], [0, B.floor + 0.45, B.front + 0.007]);
-  for (const s of [-1, 1]) b.box(k.liner, [0.012, 0.75, 3.1], [s * (B.inner - 0.007), B.floor + 0.375, -2.55]);
+  b.box(k.liner, [2 * B.inner - 0.04, B.side - B.floor - 0.1, 0.012], [0, (B.side + B.floor - 0.1) / 2, B.front + 0.007]);
+  for (const s of [-1, 1]) b.box(k.liner, [0.012, B.side - B.floor - 0.2, -B.front - 1.4], [s * (B.inner - 0.007), (B.side + B.floor - 0.2) / 2, (B.front - 0.9) / 2 + 0.25]);
 }
 
 /** A lumpy heap of loose rock and earth, base on the body floor, about the body's middle. */

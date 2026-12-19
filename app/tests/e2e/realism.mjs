@@ -41,8 +41,7 @@ async function truck(page, r) {
   await frames(page, 6);
   const dims = await page.evaluate(() => window.__vow.mine.dims());
   const by = Object.fromEntries(dims.map((d) => [d.key, d]));
-  // (The proportions along the truck, the axles and the body's height, are R2's second part: not checked yet.)
-  for (const k of ['transportHeight', 'bogieSpacing', 'groundClearance', 'track', 'width']) {
+  for (const k of ['transportHeight', 'overallLength', 'frontOverhang', 'axleToMid', 'bogieSpacing', 'groundClearance', 'track', 'width', 'loadOverHeight', 'eyeToFront', 'turningRadius']) {
     const d = by[k];
     r.check(d && d.ok, `truck: ${d?.label ?? k} matches its class (${d?.model.toFixed(2)} m against ${d?.ref.toFixed(2)} m)`, J(d));
   }
@@ -53,7 +52,9 @@ async function truck(page, r) {
   const abeam = (sgn) => Math.min(...Array.from({ length: 21 }, (_, i) => f.nearest[at(sgn * (70 + i * 2))]));
   const [L, R] = [abeam(1), abeam(-1)];
   const rear = f.sectors.ground.find((s) => s.name === 'rear');
-  r.check(ahead && L < 5 && R < 5 && rear.masked > 12, `truck: a person 12 m ahead in view over the hood; the ground beside the cab from ${L.toFixed(1)} / ${R.toFixed(1)} m; behind, the body in the way (${rear.masked.toFixed(0)} m of the circle)`, J({ L, R, rear }));
+  // Abeam the front tyres and their fenders stand beside the cab (the axle is under the seat), so the
+  // ground beside it shows from a little further out than from the dozer.
+  r.check(ahead && L < 6 && R < 6 && rear.masked > 12, `truck: a person 12 m ahead in view over the hood; the ground beside the cab from ${L.toFixed(1)} / ${R.toFixed(1)} m; behind, the body in the way (${rear.masked.toFixed(0)} m of the circle)`, J({ L, R, rear }));
   // Mirrors: from the seat each flat glass shows the truck's own rear unit down its side and the road
   // behind it; each convex glass the ground beside the truck and the bogie's tyres.
   const mv = await page.evaluate(() => window.__vow.mine.mirrorView());

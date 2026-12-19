@@ -403,7 +403,7 @@ export class HaulDrill {
 
   /** The loader's waiting pose beside the spot, for a truck standing on it as marked. */
   private nominalReady(): Pose2 {
-    return this.readyFor(SPOT.x + 6.4 + 0.1, SPOT.z, W);
+    return this.readyFor(SPOT.x + ADT.lf + ADT.lr + ADT.loadZ, SPOT.z, W);
   }
 
   /** The loader's hinge when tipping into a body at (bx, bz) heading yaw (from the truck's left), and where it waits. */
@@ -420,8 +420,8 @@ export class HaulDrill {
 
   /** Point the loader at a truck standing on the spot. */
   private aimAt(k: Hauler): void {
-    const bx = k.rx + Math.sin(k.yawR) * 0.1;
-    const bz = k.rz + Math.cos(k.yawR) * 0.1;
+    const bx = k.rx + Math.sin(k.yawR) * ADT.loadZ;
+    const bz = k.rz + Math.cos(k.yawR) * ADT.loadZ;
     this.loader.dumpAt = this.dumpPose(bx, bz, k.yawR);
     this.loader.ready = this.readyFor(bx, bz, k.yawR);
   }

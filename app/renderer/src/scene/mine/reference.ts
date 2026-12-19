@@ -55,6 +55,7 @@ export const TRUCK_REF = {
   width: { label: 'width over the body', ref: 3.45, tol: 0.04, source: 'two 40 t-class trucks: overall width 3403 and 3450 mm' },
   loadOverHeight: { label: 'load-over height (top of the body sides)', ref: 3.178, tol: 0.05, source: 'dealer sheet of the same truck: load-over height 3178 mm' },
   eyeToFront: { label: 'seated eye to the front of the machine', ref: 3.418, tol: 0.08, source: 'the operator sits centrally above the front axle (maker\'s description of a 39 t truck), so about the front overhang' },
+  turningRadius: { label: 'turning radius (outside of the front tyre, full lock)', ref: 8.636, tol: 0.03, source: 'maker\'s product page: SAE turning radius 340 in (8636 mm), 29.5R25 tyres' },
 } satisfies Record<string, RefFigure>;
 
 export type TruckDims = { [K in keyof typeof TRUCK_REF]: number };
