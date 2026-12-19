@@ -39,6 +39,27 @@ export const DOZER_REF = {
 export type DozerDims = { [K in keyof typeof DOZER_REF]: number };
 
 /**
+ * A 40 t-class articulated dump truck (a 6x6 with the cab over the front axle):
+ * figures from one machine's published technical specifications (a 41 t-class
+ * truck, sheet AEXQ3096-03, all "approximate"), and for the width and the eye
+ * from others in the class. Lengths are between axle centres or to the ends.
+ */
+export const TRUCK_REF = {
+  transportHeight: { label: 'height to the top of the cab (transport position)', ref: 3.762, tol: 0.03, source: 'spec sheet AEXQ3096-03: Height transport position 3762 mm (others in the class: 3599, 3735 mm)' },
+  overallLength: { label: 'overall length', ref: 11.432, tol: 0.03, source: 'spec sheet AEXQ3096-03: Overall length 11 432 mm' },
+  frontOverhang: { label: 'front axle centre to the front of the machine', ref: 3.418, tol: 0.06, source: 'spec sheet AEXQ3096-03: Front axle center to machine front 3418 mm' },
+  axleToMid: { label: 'front axle to the bogie\'s front (mid) axle', ref: 4.59, tol: 0.04, source: 'spec sheet AEXQ3096-03: Mid axle to front axle centers 4590 mm' },
+  bogieSpacing: { label: 'bogie: mid axle to rear axle', ref: 1.966, tol: 0.05, source: 'spec sheet AEXQ3096-03: Mid axle to rear axle center 1966 mm' },
+  groundClearance: { label: 'ground clearance', ref: 0.59, tol: 0.06, source: 'spec sheet AEXQ3096-03: Ground clearance 590 mm' },
+  track: { label: 'track (tyre centres, 29.5R25)', ref: 2.687, tol: 0.03, source: 'dealer sheet of the same truck: track width 2687 mm (another 41 t truck: 2680 mm)' },
+  width: { label: 'width over the body', ref: 3.45, tol: 0.04, source: 'two 40 t-class trucks: overall width 3403 and 3450 mm' },
+  loadOverHeight: { label: 'load-over height (top of the body sides)', ref: 3.178, tol: 0.05, source: 'dealer sheet of the same truck: load-over height 3178 mm' },
+  eyeToFront: { label: 'seated eye to the front of the machine', ref: 3.418, tol: 0.08, source: 'the operator sits centrally above the front axle (maker\'s description of a 39 t truck), so about the front overhang' },
+} satisfies Record<string, RefFigure>;
+
+export type TruckDims = { [K in keyof typeof TRUCK_REF]: number };
+
+/**
  * The seated operator's eye relative to the seat index point (SIP), as the
  * operator's-field-of-view test of ISO 5006 sets its lamps: 680 mm above it
  * and 20 mm ahead of it (as described in NIOSH's account of the method).

@@ -18,14 +18,15 @@ import {
   ConeGeometry,
   Vector3,
   type Camera,
+  type Object3D,
   type Texture,
   type WebGLRenderer,
 } from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
-import { ADT_DISPLAY, ADT_EYE, buildAdt, type AdtModel, type TruckState } from './adt';
+import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, buildAdt, TRUCK_DIMS, type AdtModel, type TruckState } from './adt';
 import { buildDozer, CAB_FLOOR, DOZER_DIMS, EYE, type Dozer } from './dozer';
-import { compareDims, DOZER_REF, type DimCheck } from './reference';
+import { compareDims, DOZER_REF, TRUCK_REF, type DimCheck } from './reference';
 import { fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
 import { Ground } from './ground';
@@ -238,6 +239,9 @@ export class MineScene {
   private readonly surroundState: SurroundState;
   /** The cameras still need their turn this frame (after the first eye's view). */
   private surroundDue = false;
+  /** The truck's mirrors still need drawing this frame (after the first eye's view: from that eye). */
+  private mirrorsDue = false;
+  private readonly mirrorEye = new Vector3();
   /** The floating 360° panel is in front of the eyes (set by the app each frame): run the cameras every frame. */
   surroundWatched = false;
   /** ... and looked at squarely (set by the app each frame). */
@@ -584,15 +588,39 @@ export class MineScene {
     this.eyeOverride = p ? new Vector3(p.x, p.y, p.z) : null;
   }
 
-  /** Dev: what the dozer hides from the seat where it is (after ISO 5006's 12 m test circle), a bearing every `step` degrees. */
+  /** Dev: what the machine driven hides from the seat where it is (after ISO 5006's 12 m test circle), a bearing every `step` degrees. */
   visibility(step = 2): FieldOfView {
+    if (this.machine === 'truck') return fieldOfView(this.adt.group, this.view.seatEye(new Vector3(), ADT_EYE), step, this.truck.front);
     this.dozer.group.matrix.copy(this.vehicle.matrix);
     return fieldOfView(this.dozer.group, this.view.seatEye(new Vector3()), step);
   }
 
-  /** Dev: the dozer model's sizes against the reference figures. */
+  /** Dev: the machine driven, its model's sizes against the reference figures. */
   dims(): DimCheck[] {
-    return compareDims(DOZER_REF, DOZER_DIMS);
+    return this.machine === 'truck' ? compareDims(TRUCK_REF, TRUCK_DIMS) : compareDims(DOZER_REF, DOZER_DIMS);
+  }
+
+  /** Dev: the machine driven, its plan outline (rectangles x0, x1, z0, z1 in its frame), where the model gives one. */
+  plan(): Array<[number, number, number, number]> | null {
+    return this.machine === 'truck' ? ADT_PLAN : null;
+  }
+
+  /** Dev: the truck's mirrors: pictures drawn so far, and what each shows from the seat (shares of its glass). */
+  mirrorView(): { drawn: number; glasses: Array<{ name: string; widen: number; seen: Record<string, number> }> } | null {
+    const m = this.adt.mirrors;
+    if (!m) return null;
+    const kind = (o: Object3D): string => {
+      for (let p: Object3D | null = o; p; p = p.parent) {
+        if (p.name === 'adt-wheel-rear') return 'rear wheels';
+        if (p.name === 'adt-wheel-front') return 'front wheels';
+        if (p.name === 'adt-tipper') return 'body';
+        if (p.name === 'adt-rear') return 'rear frame';
+        if (p.name === 'adt-front') return 'own cab';
+      }
+      return 'other';
+    };
+    this.adt.group.updateMatrixWorld(true);
+    return { drawn: m.drawn, glasses: m.probe(this.view.seatEye(new Vector3(), ADT_EYE), this.truck.front, [this.adt.group], kind) };
   }
 
   /** Dev: set the view (mode, seat, zoom, ...). */
@@ -1571,6 +1599,7 @@ export class MineScene {
     head.updateMatrixWorld();
     this.hear(head, dt);
     this.renderer.shadowMap.needsUpdate = true;
+    this.mirrorsDue = truckNow && this.view.mode === 'cab' && !this.replay;
   }
 
   /** Where the machine driven is this frame (the truck: halfway along it, its worse roll). */
@@ -3108,6 +3137,11 @@ export class MineScene {
       this.scene.overrideMaterial = null;
       renderer.autoClear = ac;
     }
+    if (this.mirrorsDue) {
+      // Once a frame, after the first eye: the truck's mirrors in view, from that eye.
+      this.mirrorsDue = false;
+      this.adt.mirrors?.render(renderer, this.scene, c, this.mirrorEye.setFromMatrixPosition(c.matrixWorld), this.truck.front, MIRROR_LAYERS, far);
+    }
     if (this.surroundDue) {
       // Once a frame, after the first eye (its shadows are reused): the 360 cameras.
       this.surroundDue = false;
@@ -3130,6 +3164,9 @@ export class MineScene {
     renderer.toneMappingExposure = ex;
   }
 }
+
+/** What the truck's mirrors show: the world and the machines (not the screens and overlays). */
+const MIRROR_LAYERS = (1 << 0) | (1 << LAYER_MACHINE);
 
 /** Obstacles named as machines (hazard rings, the console's map). */
 const MACHINES = /truck|excavator|loader|dozer/i;

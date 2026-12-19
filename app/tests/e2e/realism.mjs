@@ -1,7 +1,8 @@
-// How real the machines are: the dozer's sizes against published figures for its class
-// (scene/mine/reference.ts), and what it hides from the seat, after ISO 5006's 12 m test circle
-// (scene/mine/visibility.ts). The pictures and tables for people are made by tests/realism/.
-import { frames } from './lib.mjs';
+// How real the machines are: the dozer's and the truck's sizes against published figures for
+// their class (scene/mine/reference.ts), what each hides from the seat, after ISO 5006's 12 m
+// test circle (scene/mine/visibility.ts), and what the truck's mirrors show (scene/mine/mirrors.ts).
+// The pictures and tables for people are made by tests/realism/.
+import { frames, until } from './lib.mjs';
 
 const J = (o) => ' ' + JSON.stringify(o).slice(0, 600);
 
@@ -30,4 +31,51 @@ export async function realism(page, r) {
   const abeam = (sgn) => Math.min(...Array.from({ length: 21 }, (_, i) => f.nearest[at(sgn * (70 + i * 2))]));
   const [L, R] = [abeam(1), abeam(-1)];
   r.check(L < 5 && R < 5, `to the sides the ground is in view from ${L.toFixed(1)} m (left) and ${R.toFixed(1)} m (right)`, J({ L, R }));
+  await truck(page, r);
+}
+
+/** The articulated truck: its sizes, the view from its seat, its mirrors. */
+async function truck(page, r) {
+  await page.evaluate(() => window.__vow.mine.switchMachine('truck', true));
+  await until(page, () => window.__vow.mine.machine === 'truck');
+  await frames(page, 6);
+  const dims = await page.evaluate(() => window.__vow.mine.dims());
+  const by = Object.fromEntries(dims.map((d) => [d.key, d]));
+  // (The proportions along the truck, the axles and the body's height, are R2's second part: not checked yet.)
+  for (const k of ['transportHeight', 'bogieSpacing', 'groundClearance', 'track', 'width']) {
+    const d = by[k];
+    r.check(d && d.ok, `truck: ${d?.label ?? k} matches its class (${d?.model.toFixed(2)} m against ${d?.ref.toFixed(2)} m)`, J(d));
+  }
+  const f = await page.evaluate(() => window.__vow.mine.visibility(2));
+  const at = (deg) => Math.round((((deg % 360) + 360) % 360) / f.step);
+  r.check(f.eye[1] > 2.95 && f.eye[1] < 3.25, `truck: the seated eye is ${f.eye[1].toFixed(2)} m over the ground`, J(f.eye));
+  const ahead = [-4, -2, 0, 2, 4].every((d) => !f.head[at(d)]);
+  const abeam = (sgn) => Math.min(...Array.from({ length: 21 }, (_, i) => f.nearest[at(sgn * (70 + i * 2))]));
+  const [L, R] = [abeam(1), abeam(-1)];
+  const rear = f.sectors.ground.find((s) => s.name === 'rear');
+  r.check(ahead && L < 5 && R < 5 && rear.masked > 12, `truck: a person 12 m ahead in view over the hood; the ground beside the cab from ${L.toFixed(1)} / ${R.toFixed(1)} m; behind, the body in the way (${rear.masked.toFixed(0)} m of the circle)`, J({ L, R, rear }));
+  // Mirrors: from the seat each flat glass shows the truck's own rear unit down its side and the road
+  // behind it; each convex glass the ground beside the truck and the bogie's tyres.
+  const mv = await page.evaluate(() => window.__vow.mine.mirrorView());
+  const share = (g, ...keys) => keys.reduce((a, k) => a + (g.seen[k] ?? 0), 0);
+  const flat = mv.glasses.filter((g) => g.widen === 1);
+  const convex = mv.glasses.filter((g) => g.widen > 1);
+  r.check(
+    flat.length === 2 && flat.every((g) => share(g, 'body', 'rear wheels', 'rear frame') > 0.15 && share(g, 'world') > 0.2),
+    'truck: each flat mirror shows the body and the rear wheels down its side, and the road behind',
+    J(flat),
+  );
+  r.check(convex.length === 2 && convex.every((g) => share(g, 'rear wheels', 'body') > 0.05 && share(g, 'world') > 0.3), "truck: each convex mirror shows the ground beside the truck and the bogie's tyres", J(convex));
+  // The glasses are drawn live (only while in view): look at the left ones, then away.
+  const before = mv.drawn;
+  await page.evaluate(() => Object.assign(window.__vow.mock, { yaw: 47, pitch: -4 }));
+  await frames(page, 10);
+  const looked = await page.evaluate(() => window.__vow.mine.mirrorView().drawn);
+  await page.evaluate(() => Object.assign(window.__vow.mock, { yaw: 180, pitch: 0 }));
+  await frames(page, 6);
+  const a = await page.evaluate(() => window.__vow.mine.mirrorView().drawn);
+  await frames(page, 10);
+  const b = await page.evaluate(() => window.__vow.mine.mirrorView().drawn);
+  r.check(looked - before >= 6 && b === a, `truck: the mirrors are drawn live while looked at (${looked - before} pictures in 10 frames, one glass a frame in turn) and not at all when out of sight`, J({ before, looked, a, b }));
+  await page.evaluate(() => Object.assign(window.__vow.mock, { yaw: 0, pitch: 0 }));
 }

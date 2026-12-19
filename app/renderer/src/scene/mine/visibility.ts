@@ -1,4 +1,4 @@
-import { type Intersection, Mesh, type Object3D, Raycaster, Vector3 } from 'three';
+import { type Intersection, type Matrix4, Mesh, type Object3D, Raycaster, Vector3 } from 'three';
 import { EYE_SPACING, maskings, sectorSummary, VTC_RADIUS, type Masking } from './reference';
 
 /**
@@ -38,13 +38,14 @@ function blocks(o: Object3D): boolean {
   return !mats.every((m) => m.transparent && m.opacity < 0.5 && !m.map);
 }
 
-export function fieldOfView(machine: Object3D, eye: Vector3, step = 1): FieldOfView {
+/** `frame`: the machine's frame, when it isn't the object's own (the truck: its front unit's). */
+export function fieldOfView(machine: Object3D, eye: Vector3, step = 1, frame?: Matrix4): FieldOfView {
   machine.updateMatrixWorld(true);
   const meshes: Object3D[] = [];
   machine.traverseVisible((o) => {
     if (blocks(o)) meshes.push(o);
   });
-  const m = machine.matrixWorld;
+  const m = frame ?? machine.matrixWorld;
   const ray = new Raycaster();
   // The machine is drawn on its own layers (cab, overlay screens): test them all.
   ray.layers.enableAll();

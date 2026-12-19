@@ -32,6 +32,11 @@ export const SEAT = [
   ['seat-dash', -15, -42],
   ['seat-right-console', -70, -50],
 ];
+/** The truck: each side's mirrors, looked at straight (the middle of the picture, cut out). */
+const MIRRORS = [
+  ['seat-left-mirrors', 47, -4],
+  ['seat-right-mirrors', -47, -4],
+];
 /** Outside, the chase camera: name, orbit round the machine (degrees, 0 = from behind, + = round its left), distance, elevation. */
 export const OUTSIDE = [
   ['out-rear-3q', -35, 16, 14],
@@ -62,6 +67,12 @@ for (const [name, y, p] of SEAT) {
   if (!wanted(name)) continue;
   await look(y, p);
   await page.screenshot({ path: `${out}/${name}.jpg`, type: 'jpeg', quality: 82 });
+  console.log('shot', name);
+}
+for (const [name, y, p] of machine === 'truck' ? MIRRORS : []) {
+  if (!wanted(name)) continue;
+  await look(y, p);
+  await page.screenshot({ path: `${out}/${name}.jpg`, type: 'jpeg', quality: 88, clip: { x: 640 - 170, y: 360 - 190, width: 340, height: 380 } });
   console.log('shot', name);
 }
 for (const [name, az, d, el] of OUTSIDE) {
