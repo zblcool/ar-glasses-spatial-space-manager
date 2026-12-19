@@ -53,7 +53,7 @@
   false,
   false,
   false,
-  false,
+  true,
   false,
   false,
   false,
@@ -139,7 +139,7 @@
   false,
   false,
   false,
-  false,
+  true,
   false,
   false,
   false,
@@ -192,19 +192,6 @@
   false,
   false,
   false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
   true,
   false,
   false,
@@ -218,39 +205,6 @@
   false,
   false,
   false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  true,
   true,
   true,
   false,
@@ -281,15 +235,7 @@
   false,
   false,
   false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
-  false,
+  true,
   false,
   false,
   false,
@@ -351,6 +297,60 @@
   false,
   false,
   false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  true,
+  true,
+  true,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  true,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  false,
+  true,
   true,
   false,
   false,
@@ -376,9 +376,19 @@
    "width": 1.2566370614359172
   },
   {
+   "from": -94,
+   "to": -92,
+   "width": 0.4188790204786391
+  },
+  {
    "from": -38,
    "to": 40,
    "width": 16.336281798666924
+  },
+  {
+   "from": 94,
+   "to": 96,
+   "width": 0.4188790204786391
   },
   {
    "from": 124,
@@ -393,9 +403,14 @@
    "width": 1.2566370614359172
   },
   {
-   "from": -34,
-   "to": -32,
+   "from": -94,
+   "to": -92,
    "width": 0.4188790204786391
+  },
+  {
+   "from": -36,
+   "to": -32,
+   "width": 0.8377580409572782
   },
   {
    "from": -8,
@@ -403,8 +418,18 @@
    "width": 0.4188790204786391
   },
   {
+   "from": 8,
+   "to": 10,
+   "width": 0.4188790204786391
+  },
+  {
    "from": 34,
-   "to": 36,
+   "to": 38,
+   "width": 0.8377580409572782
+  },
+  {
+   "from": 94,
+   "to": 96,
    "width": 0.4188790204786391
   },
   {
@@ -422,7 +447,7 @@
    },
    {
     "name": "left",
-    "masked": 1.2566370614359172,
+    "masked": 1.6755160819145565,
     "widest": 1.2566370614359172
    },
    {
@@ -432,19 +457,19 @@
    },
    {
     "name": "right",
-    "masked": 1.2566370614359172,
+    "masked": 1.6755160819145565,
     "widest": 1.2566370614359172
    }
   ],
   "head": [
    {
     "name": "front",
-    "masked": 1.2566370614359172,
-    "widest": 0.4188790204786391
+    "masked": 2.5132741228718345,
+    "widest": 0.8377580409572782
    },
    {
     "name": "left",
-    "masked": 1.2566370614359172,
+    "masked": 1.6755160819145565,
     "widest": 1.2566370614359172
    },
    {
@@ -454,7 +479,7 @@
    },
    {
     "name": "right",
-    "masked": 1.2566370614359172,
+    "masked": 1.6755160819145565,
     "widest": 1.2566370614359172
    }
   ]
@@ -506,8 +531,8 @@
   3.4,
   3.4,
   3.4,
-  3.4,
-  4.8,
+  4.3,
+  12,
   3.5,
   3.5,
   3.5,
@@ -593,7 +618,7 @@
   4.5,
   4.5,
   4.5,
-  4.8,
+  12,
   4.5,
   3.4,
   3.5,
@@ -654,9 +679,9 @@
   {
    "key": "stackTop",
    "label": "height to the top of the exhaust stack",
-   "model": 4.346220735785954,
+   "model": 4.3505128205128205,
    "ref": 4.356,
-   "off": -0.00224501015014833,
+   "off": -0.0012596830778648371,
    "ok": true,
    "source": "spec sheet: Height (top of stack) 4356 mm (incl. grousers)"
   },
@@ -681,10 +706,10 @@
   {
    "key": "trackOnGround",
    "label": "length of track on ground",
-   "model": 3.67,
+   "model": 3.88,
    "ref": 3.88,
-   "off": -0.054123711340206215,
-   "ok": false,
+   "off": 0,
+   "ok": true,
    "source": "spec sheet: Length – track on ground 3880 mm"
   },
   {
@@ -708,28 +733,28 @@
   {
    "key": "bladeHeight",
    "label": "blade height (SU)",
-   "model": 1.95,
+   "model": 2.12,
    "ref": 2.12,
-   "off": -0.08018867924528306,
-   "ok": false,
+   "off": 0,
+   "ok": true,
    "source": "dealer spec sheets: SU blade height 2120 mm"
   },
   {
    "key": "lengthWithBlade",
    "label": "overall length with the SU blade, no ripper",
-   "model": 7.585,
+   "model": 7.255,
    "ref": 7.416,
-   "off": 0.022788565264293403,
+   "off": -0.021709816612729305,
    "ok": true,
    "source": "spec sheet: Length with SU blade 7416 mm"
   },
   {
    "key": "bladeAhead",
    "label": "cutting edge ahead of the front of the tracks",
-   "model": 2.74,
+   "model": 2.2,
    "ref": 2.0920000000000005,
-   "off": 0.3097514340344165,
-   "ok": false,
+   "off": 0.0516252390057359,
+   "ok": true,
    "source": "spec sheet: length with SU blade 7416 mm less basic tractor 5324 mm"
   }
  ]

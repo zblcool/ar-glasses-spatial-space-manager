@@ -55,7 +55,7 @@ const ring = `M${C - 12 * S},${C} A${12 * S},${12 * S} 0 1 0 ${C + 12 * S},${C} 
 // The machine's outline (plan, machine frame: x right, z back), drawn round the eye.
 const OUTLINES = {
   // Tracks and the blade at carry height.
-  dozer: [[[-1.63, -2.6], [1.63, -2.6], [1.63, 2.25], [-1.63, 2.25]], [[-2.45, -5.34], [2.45, -5.34], [2.45, -4.6], [-2.45, -4.6]]],
+  dozer: [[[-1.63, -2.8], [1.63, -2.8], [1.63, 2.25], [-1.63, 2.25]], [[-2.45, -5.0], [2.45, -5.0], [2.45, -4.27], [-2.45, -4.27]]],
 };
 const toSvg = ([x, z]) => [C + (x - fov.eye[0]) * S, C + (z - fov.eye[2]) * S];
 const outline = (OUTLINES[machine] ?? [])

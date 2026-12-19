@@ -1,7 +1,7 @@
 // Fixed camera positions for checking how real the machines look: the same views every time, so a
 // change to a cab or a model can be compared before and after (docs/realism/).
 //
-//   node tests/realism/shots.mjs --url=http://localhost:5180/ --machine=dozer --out=../docs/realism/dozer/current
+//   node tests/realism/shots.mjs --url=http://localhost:5180/ --machine=dozer --out=../docs/realism/dozer/current [--only=seat-front,out-side]
 //
 // The views from the seat are taken with the seat where it starts and the head turned by the
 // mock head (yaw left +, pitch up +, degrees); the outside ones from the chase camera, orbited.
@@ -16,6 +16,9 @@ const url = arg('url', 'http://localhost:5180/');
 const machine = arg('machine', 'dozer');
 const out = resolve(arg('out', `../docs/realism/${machine}/current`));
 mkdirSync(out, { recursive: true });
+/** --only=seat-front,out-side: just these views (a quick look). */
+const only = arg('only', '').split(',').filter(Boolean);
+const wanted = (name) => !only.length || only.includes(name);
 
 /** From the seat: name, head yaw, head pitch. */
 export const SEAT = [
@@ -56,11 +59,13 @@ const look = async (yaw, pitch) => {
 await page.evaluate(() => window.__vow.mine.view.set({ mode: 'cab' }));
 await frames(page, 20);
 for (const [name, y, p] of SEAT) {
+  if (!wanted(name)) continue;
   await look(y, p);
   await page.screenshot({ path: `${out}/${name}.jpg`, type: 'jpeg', quality: 82 });
   console.log('shot', name);
 }
 for (const [name, az, d, el] of OUTSIDE) {
+  if (!wanted(name)) continue;
   await page.evaluate(([az, d, el]) => {
     const v = window.__vow.mine.view;
     v.set({ mode: 'chase', chaseDist: d, chaseEl: el });
