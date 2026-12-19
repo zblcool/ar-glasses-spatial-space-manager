@@ -1,6 +1,7 @@
 import { BoxGeometry, CylinderGeometry, Group, Mesh, MeshStandardMaterial, Object3D, PlaneGeometry, DoubleSide } from 'three';
 import type { Hazard } from './guidance';
 import { footprintDistance, sideOf, type Obstacle } from './vehicle';
+import { sunMapped } from './materials';
 import type { DozerPose } from './workers';
 
 /**
@@ -30,9 +31,9 @@ const CRUISE = 6;
 /** It stops when the machine is this close ahead of its bonnet (m). */
 const GIVE_WAY = 5;
 
-const paint = new MeshStandardMaterial({ color: '#eef0f0', roughness: 0.45, metalness: 0.2 });
+const paint = sunMapped(new MeshStandardMaterial({ color: '#eef0f0', roughness: 0.45, metalness: 0.2 }));
 const glass = new MeshStandardMaterial({ color: '#1c2430', roughness: 0.15, metalness: 0.6 });
-const tyre = new MeshStandardMaterial({ color: '#191919', roughness: 0.9 });
+const tyre = sunMapped(new MeshStandardMaterial({ color: '#191919', roughness: 0.9 }));
 const bar = new MeshStandardMaterial({ color: '#3a3d40', roughness: 0.6, metalness: 0.5 });
 const amber = new MeshStandardMaterial({ color: '#ffae22', emissive: '#ff9500', emissiveIntensity: 1.4, roughness: 0.3 });
 const flagMat = new MeshStandardMaterial({ color: '#ff5a00', emissive: '#ff4000', emissiveIntensity: 0.5, roughness: 0.7, side: DoubleSide });

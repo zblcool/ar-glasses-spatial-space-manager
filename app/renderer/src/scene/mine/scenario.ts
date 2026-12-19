@@ -32,6 +32,7 @@ export type ScenarioAction =
   | { do: 'fault'; what: Fault; on: boolean }
   | { do: 'weather'; weather: Weather }
   | { do: 'night'; on: boolean }
+  | { do: 'dusk'; on: boolean }
   | { do: 'message'; text: string };
 
 export interface ScenarioEvent {
@@ -49,6 +50,8 @@ export interface Scenario {
   machine: 'dozer' | 'truck' | null;
   weather: Weather;
   night: boolean;
+  /** The sun low and warm (night wins if both are set). */
+  dusk: boolean;
   /** The proximity (person / vehicle detection) system on. */
   detection: boolean;
   events: ScenarioEvent[];
@@ -58,7 +61,7 @@ export const LONGEST = 3600;
 
 /** A blank scenario: clear daylight, detection on, nothing happening. */
 export function blank(name = 'New scenario'): Scenario {
-  return { v: SCENARIO_VERSION, name, notes: '', machine: null, weather: 'clear', night: false, detection: true, events: [] };
+  return { v: SCENARIO_VERSION, name, notes: '', machine: null, weather: 'clear', night: false, dusk: false, detection: true, events: [] };
 }
 
 /** One line for an event, for lists and toasts. */
@@ -76,6 +79,8 @@ export function describe(a: ScenarioAction): string {
       return a.weather === 'clear' ? 'Weather clears' : `Weather: ${a.weather}`;
     case 'night':
       return a.on ? 'Night falls' : 'Daylight';
+    case 'dusk':
+      return a.on ? 'Dusk: the sun goes low' : 'Daylight';
     case 'message':
       return `Message: “${a.text}”`;
   }
@@ -111,6 +116,7 @@ export function parse(input: unknown): { scenario: Scenario | null; problems: st
   if (WEATHERS.includes(r.weather as Weather)) s.weather = r.weather as Weather;
   else if (r.weather != null) problems.push(`weather "${String(r.weather)}" unknown`);
   s.night = r.night === true;
+  s.dusk = r.dusk === true && !s.night;
   s.detection = r.detection !== false;
   const evs = Array.isArray(r.events) ? r.events : [];
   if (r.events != null && !Array.isArray(r.events)) problems.push('events is not a list');
@@ -143,6 +149,8 @@ function event(e: unknown): ScenarioEvent | string {
       return WEATHERS.includes(a.weather as Weather) ? { at: t, act: { do: 'weather', weather: a.weather as Weather } } : `weather "${String(a.weather)}" unknown`;
     case 'night':
       return { at: t, act: { do: 'night', on: a.on !== false } };
+    case 'dusk':
+      return { at: t, act: { do: 'dusk', on: a.on !== false } };
     case 'message':
       return typeof a.text === 'string' && a.text.trim() ? { at: t, act: { do: 'message', text: a.text.trim().slice(0, 200) } } : 'a message with no text';
     default:
@@ -194,6 +202,7 @@ export const SAMPLES: Scenario[] = [
     machine: 'dozer',
     weather: 'rain',
     night: false,
+    dusk: false,
     detection: true,
     events: [
       { at: 0, act: { do: 'message', text: 'Rain on the bench: ground is slippery, keep your speed down' } },
@@ -209,6 +218,7 @@ export const SAMPLES: Scenario[] = [
     machine: 'truck',
     weather: 'clear',
     night: true,
+    dusk: false,
     detection: true,
     events: [
       { at: 0, act: { do: 'message', text: 'Night shift: lights on (F) before you move' } },
@@ -225,6 +235,7 @@ export const SAMPLES: Scenario[] = [
     machine: 'truck',
     weather: 'clear',
     night: false,
+    dusk: false,
     detection: true,
     events: [
       { at: 90, act: { do: 'fault', what: 'brakes', on: true } },

@@ -2,6 +2,10 @@ import {
   BufferAttribute,
   BufferGeometry,
   CircleGeometry,
+  DataTexture,
+  LinearFilter,
+  RedFormat,
+  UnsignedByteType,
   Color,
   Group,
   Mesh,
@@ -15,6 +19,7 @@ import { clamp01, lerp, Simplex, smoothstep } from './noise';
 import { CLAY, COMPACTED, ROCK, SAND, SOIL, SOILS } from './soil';
 import type { SiteSurface } from './site/surface';
 import { inYard } from './training';
+import { SUN_MAP } from './materials';
 
 /**
  * The open pit. Everything is in the dozer's frame: the dozer stands at the
@@ -376,6 +381,28 @@ export class Terrain {
     return this.site ? this.site.inside(x, z, 40) : this.toPolar(x, z)[0] < this.rimRho + beyondRim;
   }
 
+  /**
+   * Move the sun (dusk and back): bake its shadows over the ground again and
+   * into every mesh's vertices. Ground.resun does the tiles near the machine.
+   */
+  resun(dir: Vector3): void {
+    if (dir.equals(this.sunDir)) return;
+    this.sunDir.copy(dir);
+    const sun = new SunBaker(this, dir);
+    this.sun = sun;
+    sun.toMap();
+    for (const ch of [...(this.coarse?.chunks ?? []), ...this.outerChunks]) {
+      const pos = ch.geo.getAttribute('position');
+      const vis = ch.geo.getAttribute('sunVis') as BufferAttribute;
+      for (let i = 0; i < pos.count; i++) vis.setX(i, sun.visibility(pos.getX(i), pos.getY(i), pos.getZ(i)));
+      vis.needsUpdate = true;
+    }
+    if (this.coarse) {
+      const g = this.coarse.grid;
+      for (let v = 0; v < g.vis.length; v++) g.vis[v] = sun.visibility(g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]);
+    }
+  }
+
   /** Put an imported site in place of the pit (or the pit back, with null) and rebuild the meshes. */
   setSite(site: SiteSurface | null): void {
     this.site = site;
@@ -583,6 +610,7 @@ export class Terrain {
     this.outerChunks = [];
     const sunVis = new SunBaker(this, this.sunDir);
     this.sun = sunVis;
+    sunVis.toMap();
 
     // Pit mesh rings: dense on benches near the dozer and at every toe, crest and berm.
     const rings = new Set<number>();
@@ -975,6 +1003,34 @@ export class SunBaker {
     const a = this.hgt[k] + (this.hgt[k + 1] - this.hgt[k]) * tx;
     const b = this.hgt[k + this.w] + (this.hgt[k + this.w + 1] - this.hgt[k + this.w]) * tx;
     return a + (b - a) * tz;
+  }
+
+  /**
+   * The sun 1.6 m over the ground, every 4 m, into SUN_MAP for the machines
+   * and props (they are lit by the same baked shadows as the ground).
+   */
+  toMap(): void {
+    const step = 2;
+    const w = Math.ceil(this.w / step);
+    const h = Math.ceil(this.h / step);
+    const data = new Uint8Array(w * h);
+    const cell = this.cell * step;
+    for (let j = 0; j < h; j++) {
+      for (let i = 0; i < w; i++) {
+        const x = this.x0 + i * cell;
+        const z = this.z0 + j * cell;
+        data[j * w + i] = Math.round(255 * this.visibility(x, this.at(x, z) + 1.6, z));
+      }
+    }
+    const tex = new DataTexture(data, w, h, RedFormat, UnsignedByteType);
+    tex.unpackAlignment = 1; // one byte a texel: rows aren't padded to 4
+    tex.magFilter = tex.minFilter = LinearFilter;
+    tex.needsUpdate = true;
+    const old = SUN_MAP.tex.value;
+    SUN_MAP.tex.value = tex;
+    if (old instanceof DataTexture && old.image.width > 1) old.dispose();
+    // Texel centres on the samples: the box starts half a cell before the first.
+    SUN_MAP.box.value.set(this.x0 - cell / 2, this.z0 - cell / 2, 1 / (w * cell), 1 / (h * cell));
   }
 
   visibility(x: number, y: number, z: number): number {

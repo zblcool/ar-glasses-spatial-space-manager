@@ -1,7 +1,7 @@
 // Fixed camera positions for checking how real the machines look: the same views every time, so a
 // change to a cab or a model can be compared before and after (docs/realism/).
 //
-//   node tests/realism/shots.mjs --url=http://localhost:5180/ --machine=dozer --out=../docs/realism/dozer/current [--only=seat-front,out-side]
+//   node tests/realism/shots.mjs --url=http://localhost:5180/ --machine=dozer --out=../docs/realism/dozer/current [--only=seat-front,out-side] [--light=dusk|night]
 //
 // The views from the seat are taken with the seat where it starts and the head turned by the
 // mock head (yaw left +, pitch up +, degrees); the outside ones from the chase camera, orbited.
@@ -19,6 +19,8 @@ mkdirSync(out, { recursive: true });
 /** --only=seat-front,out-side: just these views (a quick look). */
 const only = arg('only', '').split(',').filter(Boolean);
 const wanted = (name) => !only.length || only.includes(name);
+/** --light=dusk or night: the same views at that time of day (day by default). */
+const light = arg('light', 'day');
 
 /** From the seat: name, head yaw, head pitch. */
 export const SEAT = [
@@ -57,6 +59,10 @@ await page.addStyleTag({ content: '#debug, #status, #toast, #help { display: non
 await press(page, 'h');
 await press(page, 'Shift+H');
 await press(page, 'o');
+if (light !== 'day') {
+  await page.evaluate((l) => window.__vow.mine.command({ type: 'weather', dusk: l === 'dusk', night: l === 'night' }), light);
+  await frames(page, 10);
+}
 const look = async (yaw, pitch) => {
   await page.evaluate(([y, p]) => Object.assign(window.__vow.mock, { yaw: y, pitch: p }), [yaw, pitch]);
   await frames(page, 12);

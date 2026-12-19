@@ -23,7 +23,7 @@ import {
 import { Builder, prismX, quad, xf, type V3 } from './build';
 import { canvasTex, clusterTexture, DETAIL_FAR, numberTexture, stickerTexture } from './dozer';
 import { ADT } from './hauler';
-import type { Kit } from './materials';
+import { sunMapped, type Kit } from './materials';
 import { Simplex } from './noise';
 import { Strut } from './vehicles';
 import { aimMirror, mirrorBasis, Mirrors, type MirrorSpec } from './mirrors';
@@ -850,7 +850,7 @@ function sidewallMaterial(size: string, r: number): MeshStandardMaterial {
     arc('RADIAL · TUBELESS · L-3 · ★★', px(0.79 * r), 40, false);
     arc('MINE USE ONLY', px(0.705 * r), 26, true);
   });
-  const mat = new MeshStandardMaterial({ map: tex, bumpMap: tex, bumpScale: 1.5, roughness: 0.9 });
+  const mat = sunMapped(new MeshStandardMaterial({ map: tex, bumpMap: tex, bumpScale: 1.5, roughness: 0.9 }));
   mat.name = 'tyre-sidewall';
   SIDEWALLS.set(size, mat);
   return mat;

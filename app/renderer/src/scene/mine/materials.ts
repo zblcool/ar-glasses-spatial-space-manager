@@ -1,5 +1,60 @@
-import { Color, DoubleSide, MeshStandardMaterial, type Texture } from 'three';
+import { Color, DataTexture, DoubleSide, LinearFilter, MeshStandardMaterial, RedFormat, ShaderChunk, UnsignedByteType, Vector4, type Texture } from 'three';
 import { fabricTexture, glassTexture, grilleTexture, matTexture, paintWear, treadPlate, tyreTexture } from './textures';
+
+/**
+ * The terrain's baked sun shadows as a map for everything else (machines,
+ * props): visibility of the sun 1.6 m above the ground, over the pit. Without
+ * it a machine in a bench's shadow would stand in full sun (most of all at
+ * dusk). The terrain fills it (terrain.ts); outside the box, full sun.
+ */
+export const SUN_MAP = {
+  tex: { value: whitePixel() },
+  /** x0, z0, 1 / width, 1 / depth (metres). */
+  box: { value: new Vector4(0, 0, 0, 0) },
+};
+
+function whitePixel(): DataTexture {
+  const t = new DataTexture(new Uint8Array([255]), 1, 1, RedFormat, UnsignedByteType);
+  t.unpackAlignment = 1;
+  t.magFilter = t.minFilter = LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** Sunlight on this material dimmed by SUN_MAP where it stands (keeps any onBeforeCompile it has). */
+export function sunMapped<T extends MeshStandardMaterial>(mat: T): T {
+  const prev = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = (sh, r) => {
+    prev.call(mat, sh, r);
+    sh.uniforms.tSunMap = SUN_MAP.tex;
+    sh.uniforms.uSunMap = SUN_MAP.box;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vSunXZ;').replace(
+      '#include <project_vertex>',
+      `#include <project_vertex>
+      {
+        vec4 sw = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          sw = instanceMatrix * sw;
+        #endif
+        vSunXZ = (modelMatrix * sw).xz;
+      }`,
+    );
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vSunXZ;\nuniform sampler2D tSunMap;\nuniform vec4 uSunMap;')
+      .replace(
+        '#include <lights_fragment_begin>',
+        `float sunHere = 1.0;
+        {
+          vec2 st = (vSunXZ - uSunMap.xy) * uSunMap.zw;
+          if (uSunMap.z > 0.0 && all(greaterThan(st, vec2(0.0))) && all(lessThan(st, vec2(1.0)))) sunHere = texture2D(tSunMap, st).r;
+        }
+        ${ShaderChunk.lights_fragment_begin.replace('getDirectionalLightInfo( directionalLight, directLight );', 'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= sunHere;')}`,
+      );
+  };
+  mat.customProgramCacheKey = () => `${prevKey.call(mat)}:sunmap`;
+  return mat;
+}
 
 /** Cheap 3D value noise shared by the injected shader snippets. */
 export const GLSL_NOISE = /* glsl */ `
@@ -18,6 +73,12 @@ export interface DirtOptions {
   /** Overall strength, 0..1. */
   amount?: number;
   color?: string;
+  /**
+   * Paint worn through at the parts' edges: chips of primer, and bare steel
+   * where it's worst. Needs the `edge` attribute the Builder writes for
+   * materials marked `userData.edgeWear`; parts without it don't wear.
+   */
+  wear?: number;
 }
 
 /**
@@ -31,12 +92,15 @@ export function dirty<T extends MeshStandardMaterial>(mat: T, o: DirtOptions = {
   const amount = (o.amount ?? 0.85).toFixed(3);
   const c = new Color(o.color ?? '#7a6550');
   const col = `vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)})`;
+  const wear = (o.wear ?? 0).toFixed(3);
+  if (o.wear) mat.userData.edgeWear = true;
   mat.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vDirtP;\nvarying vec3 vDirtN;')
+      .replace('#include <common>', `#include <common>\nvarying vec3 vDirtP;\nvarying vec3 vDirtN;${o.wear ? '\nattribute vec4 edge;\nvarying vec4 vEdge;' : ''}`)
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
+        ${o.wear ? 'vEdge = edge;' : ''}
         {
           vec4 dp = vec4(transformed, 1.0);
           vec3 dn = objectNormal;
@@ -49,10 +113,34 @@ export function dirty<T extends MeshStandardMaterial>(mat: T, o: DirtOptions = {
         }`,
       );
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vDirtP;\nvarying vec3 vDirtN;\n${GLSL_NOISE}\nfloat dirtMix = 0.0;`)
+      .replace(
+        '#include <common>',
+        `#include <common>\nvarying vec3 vDirtP;\nvarying vec3 vDirtN;\n${GLSL_NOISE}\nfloat dirtMix = 0.0;\nfloat wearMix = 0.0;\nfloat wearBare = 0.0;${o.wear ? '\nvarying vec4 vEdge;' : ''}`,
+      )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
+        ${
+          o.wear
+            ? `{
+          // Metres to the nearest edge of this face (none for parts without the attribute).
+          vec2 ec = min(vEdge.xy, vEdge.zw - vEdge.xy);
+          float ed = (vEdge.z > 0.001 && vEdge.w > 0.001) ? min(ec.x, ec.y) : 9.0;
+          float wn = mnNoise(vDirtP * 13.0) * 0.6 + mnNoise(vDirtP * 37.0) * 0.4;
+          // Worn in patches along an edge (where it gets knocked), not all the way round.
+          float wPatch = smoothstep(0.42, 0.66, mnNoise(vDirtP * 3.1 + 7.0));
+          // A ragged band a few centimetres wide, never more than a quarter of a thin part's face.
+          float wide = min(0.012 + wn * 0.05, 0.22 * min(vEdge.z, vEdge.w));
+          float band = 1.0 - smoothstep(0.0, wide, ed);
+          float chip = band * wPatch * (0.45 + wn * 0.9) * ${wear};
+          wearMix = smoothstep(0.35, 0.6, chip);
+          wearBare = smoothstep(0.7, 0.95, chip);
+          // Grey primer, then steel rubbed bright.
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.19, 0.17), wearMix);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.41, 0.39), wearBare);
+        }`
+            : ''
+        }
         {
           float n1 = mnNoise(vDirtP * 1.7);
           float n2 = mnNoise(vDirtP * 6.1);
@@ -64,10 +152,13 @@ export function dirty<T extends MeshStandardMaterial>(mat: T, o: DirtOptions = {
           diffuseColor.rgb = mix(diffuseColor.rgb, ${col} * (0.75 + 0.5 * n2), dirtMix);
         }`,
       )
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.97, dirtMix);')
-      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor *= 1.0 - dirtMix;');
+      .replace(
+        '#include <roughnessmap_fragment>',
+        '#include <roughnessmap_fragment>\nroughnessFactor = mix(mix(mix(roughnessFactor, 0.8, wearMix), 0.38, wearBare), 0.97, dirtMix);',
+      )
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = mix(mix(metalnessFactor, 0.0, wearMix), 0.9, wearBare) * (1.0 - dirtMix);');
   };
-  mat.customProgramCacheKey = () => `dirt:${top}:${dust}:${amount}:${col}`;
+  mat.customProgramCacheKey = () => `dirt:${top}:${dust}:${amount}:${col}:${wear}`;
   return mat;
 }
 
@@ -118,11 +209,12 @@ export class Kit {
 
     const paint = (color: string, dirt: DirtOptions) =>
       dirty(new MeshStandardMaterial({ color, map: wear.map, roughnessMap: wear.rough, metalnessMap: wear.rough, roughness: 1, metalness: 1 }), dirt);
-    this.yellow = paint('#e3a412', { top: 1.6, dust: 0.55 });
+    // Machines worked hard: the paint is through at the edges. The cab's inside (yellowClean) isn't.
+    this.yellow = paint('#e3a412', { top: 1.6, dust: 0.55, wear: 1 });
     this.yellowClean = paint('#e3a412', { top: 0, dust: 0.25, amount: 0.6 });
-    this.truckYellow = paint('#d9a521', { top: 2.6, dust: 0.6 });
-    this.white = paint('#e8e6df', { top: 0.9, dust: 0.5 });
-    this.black = paint('#1d1d1c', { top: 1.4, dust: 0.6 });
+    this.truckYellow = paint('#d9a521', { top: 2.6, dust: 0.6, wear: 1 });
+    this.white = paint('#e8e6df', { top: 0.9, dust: 0.5, wear: 0.7 });
+    this.black = paint('#1d1d1c', { top: 1.4, dust: 0.6, wear: 0.8 });
     this.darkSteel = dirty(new MeshStandardMaterial({ color: '#3a3936', metalness: 0.6, roughness: 0.6 }), { top: 1.6, dust: 0.6 });
     this.steel = dirty(new MeshStandardMaterial({ color: '#77736c', metalness: 0.85, roughness: 0.45 }), { top: 1.0, dust: 0.4 });
     // Grousers and cutting edges: polished by the dirt.
@@ -162,6 +254,11 @@ export class Kit {
     this.concrete = dirty(new MeshStandardMaterial({ color: '#9b958a', roughness: 0.95 }), { top: 2, dust: 0.6 });
     this.rust = dirty(new MeshStandardMaterial({ color: '#7a4a2a', metalness: 0.4, roughness: 0.8 }), { top: 2, dust: 0.5 });
     // Name each material after its field: handy in the inspector and in merged-mesh names.
-    for (const [key, value] of Object.entries(this)) if (value instanceof MeshStandardMaterial) value.name = key;
+    // Every one is in the pit's shadows when its machine is.
+    for (const [key, value] of Object.entries(this)) {
+      if (!(value instanceof MeshStandardMaterial)) continue;
+      value.name = key;
+      sunMapped(value);
+    }
   }
 }

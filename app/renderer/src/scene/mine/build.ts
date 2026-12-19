@@ -65,6 +65,7 @@ export class Builder {
     for (const name of Object.keys(g.attributes)) if (name !== 'position' && name !== 'normal' && name !== 'uv') g.deleteAttribute(name);
     if (!g.getAttribute('normal')) g.computeVertexNormals();
     if (!g.getAttribute('uv')) g.setAttribute('uv', new BufferAttribute(new Float32Array(g.getAttribute('position').count * 2), 2));
+    faceEdges(g);
     if (m) g.applyMatrix4(m);
     if (this.frame) g.applyMatrix4(this.frame);
     if (!keepUV) boxProject(g, this.uvScale);
@@ -158,6 +159,8 @@ export class Builder {
     const group = new Group();
     group.name = name;
     for (const [mat, geos] of this.byMat) {
+      // Only paint wears at its edges: the others don't carry the attribute.
+      if (!mat.userData.edgeWear) for (const g of geos) g.deleteAttribute('edge');
       const merged = mergeGeometries(geos, false);
       if (!merged) continue;
       merged.computeBoundingSphere();
@@ -171,6 +174,36 @@ export class Builder {
     this.byMat.clear();
     return group;
   }
+}
+
+/**
+ * Where each point of a part's face is on that face, for paint worn at the
+ * edges: per vertex, its two coordinates across the face (metres from the
+ * part's own bounding box, on the two axes other than the one the face
+ * mostly looks along) and the box's size on those axes. A box's face is that
+ * rectangle exactly; a prism's sides and a cylinder's ends come close enough.
+ * Done in the part's own frame, before it is placed.
+ */
+function faceEdges(g: BufferGeometry): void {
+  const pos = g.getAttribute('position');
+  const nor = g.getAttribute('normal');
+  g.computeBoundingBox();
+  const b = g.boundingBox!;
+  const lo = [b.min.x, b.min.y, b.min.z];
+  const size = [b.max.x - b.min.x, b.max.y - b.min.y, b.max.z - b.min.z];
+  const out = new Float32Array(pos.count * 4);
+  for (let i = 0; i < pos.count; i++) {
+    const n = [Math.abs(nor.getX(i)), Math.abs(nor.getY(i)), Math.abs(nor.getZ(i))];
+    const a = n[0] >= n[1] && n[0] >= n[2] ? 0 : n[1] >= n[2] ? 1 : 2;
+    const u = a === 0 ? 1 : 0;
+    const v = a === 2 ? 1 : 2;
+    const p = [pos.getX(i), pos.getY(i), pos.getZ(i)];
+    out[i * 4] = p[u] - lo[u];
+    out[i * 4 + 1] = p[v] - lo[v];
+    out[i * 4 + 2] = size[u];
+    out[i * 4 + 3] = size[v];
+  }
+  g.setAttribute('edge', new BufferAttribute(out, 4));
 }
 
 /**

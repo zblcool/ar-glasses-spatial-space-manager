@@ -17,6 +17,7 @@ export async function realism(page, r) {
   const parts = await page.evaluate(() => window.__vow.mine.parts());
   r.check(parts && parts.length === 3 && parts.every((p) => p.ok), `dozer: ${parts?.map((p) => `${p.label}: ${p.model}`).join(', ')}, as on the class's sheet`, J(parts));
   await exterior(page, r);
+  await lighting(page, r);
   await page.evaluate(() => {
     window.__vow.mine.vehicle.lift = 0.3;
   });
@@ -57,6 +58,46 @@ async function exterior(page, r) {
   await frames(page, 6);
   r.check(near.shown && chase && !far, `dozer: its small parts are drawn from the seat and 15 m away, and dropped from 70 m (${far ? 'still drawn' : 'dropped'})`, J({ near: near.shown, chase, far }));
   r.check(near.cost.calls > 0 && near.cost.calls <= CAB_CALLS, `the dozer's cab view draws in ${near.cost.calls} calls an eye (budget ${CAB_CALLS}), ${(near.cost.triangles / 1000).toFixed(0)}k triangles`, J(near.cost));
+}
+
+/**
+ * Materials and light (R4): the paint wears at its edges and the machines take the pit's baked sun
+ * shadows; dusk puts the sun low (its shadows baked again) and night or day after it put it back; a
+ * scenario file can start at dusk or bring it on.
+ */
+async function lighting(page, r) {
+  const day = await page.evaluate(() => window.__vow.mine.lighting());
+  const attr = await page.evaluate(() => {
+    const out = {};
+    window.__vow.mine.scene.traverse((o) => {
+      const n = o.material?.name;
+      if ((n === 'yellow' || n === 'chrome') && !(n in out)) out[n] = !!o.geometry?.attributes?.edge;
+    });
+    return out;
+  });
+  r.check(day.worn >= 3 && attr.yellow && attr.chrome === false && day.sunMapped >= 20, `paint wears at the edges (${day.worn} paints, chrome doesn't), and ${day.sunMapped} machine materials take the pit's baked sun`, J({ day, attr }));
+  const t0 = Date.now();
+  await page.evaluate(() => window.__vow.mine.command({ type: 'weather', dusk: true }));
+  const ms = Date.now() - t0;
+  await frames(page, 4);
+  const dusk = await page.evaluate(() => window.__vow.mine.lighting());
+  r.check(
+    dusk.time === 'dusk' && dusk.sunElevation === 7 && dusk.sun < day.sun / 2 && day.sunAtMachine === 1 && dusk.sunAtMachine === 0 && ms < 5000,
+    `dusk: the sun ${dusk.sunElevation}° up and weaker; the dozer, in sun by day, is in the bench's shadow (baked again in ${ms} ms)`,
+    J({ day, dusk, ms }),
+  );
+  await page.evaluate(() => window.__vow.mine.command({ type: 'weather', night: true }));
+  const night = await page.evaluate(() => window.__vow.mine.lighting());
+  await page.evaluate(() => window.__vow.mine.command({ type: 'weather', night: false }));
+  const back = await page.evaluate(() => window.__vow.mine.lighting());
+  r.check(night.time === 'night' && night.sunElevation === 36 && back.time === 'day' && back.sunAtMachine === 1, 'night falling ends dusk (the moon high), and daylight after it puts the sun back', J({ night, back }));
+  const sc = await page.evaluate(async () => {
+    const S = await import('/src/scene/mine/scenario.ts');
+    const a = S.parse({ name: 'Late shift', dusk: true, events: [{ at: 60, act: { do: 'dusk', on: false } }, { at: 90, act: { do: 'night', on: true } }] });
+    const b = S.parse({ name: 'Both', dusk: true, night: true, events: [] });
+    return { dusk: a.scenario.dusk, events: a.scenario.events.map((e) => S.describe(e.act)), problems: a.problems, both: [b.scenario.night, b.scenario.dusk] };
+  });
+  r.check(sc.dusk && sc.problems.length === 0 && sc.events[0] === 'Daylight' && sc.both[0] && !sc.both[1], 'a scenario starts at dusk or brings it on; night wins over dusk', J(sc));
 }
 
 /**

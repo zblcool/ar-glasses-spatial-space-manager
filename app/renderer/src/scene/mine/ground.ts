@@ -691,6 +691,22 @@ export class Ground {
 
   private built = false;
 
+  /** The sun moved (dusk and back): its baked shadows again in every tile, and the patch remade from them. */
+  resun(): void {
+    const sun = this.terrain.sun;
+    for (const [key, t] of this.tiles) {
+      const ti = Math.floor(key / 65536) - 32768;
+      const tj = (key % 65536) - 32768;
+      for (let b = 0; b < TS; b++) {
+        for (let a = 0; a < TS; a++) {
+          const k = b * TS + a;
+          t.vis[k] = sun.visibility((ti * TS + a) * CELL, t.base[k], (tj * TS + b) * CELL);
+        }
+      }
+    }
+    this.built = false;
+  }
+
   /** Forget every tile (the terrain under them changed): they are made again from it as needed. */
   reset(): void {
     this.tiles.clear();

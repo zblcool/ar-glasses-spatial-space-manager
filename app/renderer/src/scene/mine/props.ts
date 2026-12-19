@@ -19,7 +19,7 @@ import {
 } from 'three';
 import { Builder, xf } from './build';
 import type { Blade, Ground } from './ground';
-import type { Kit } from './materials';
+import { sunMapped, type Kit } from './materials';
 import { rng, Simplex } from './noise';
 import { DOZER_CREST, PAD, RHO_D, type Terrain } from './terrain';
 import { overlaps, type Obstacle } from './vehicle';
@@ -79,7 +79,7 @@ export class Props {
   ) {
     const group = this.group;
     group.name = 'props';
-    const dirt = new MeshStandardMaterial({ color: '#b08860', map: gravel, roughness: 1, envMapIntensity: 0.6 });
+    const dirt = sunMapped(new MeshStandardMaterial({ color: '#b08860', map: gravel, roughness: 1, envMapIntensity: 0.6 }));
 
     this.heap();
 
@@ -218,7 +218,7 @@ export class Props {
   /** Boulders: one instanced mesh per shape, each rock movable. */
   private makeRocks(t: Terrain, rockTex: Texture): void {
     const r = rng(404);
-    const mat = new MeshStandardMaterial({ vertexColors: true, map: rockTex, roughness: 0.92 });
+    const mat = sunMapped(new MeshStandardMaterial({ vertexColors: true, map: rockTex, roughness: 0.92 }));
     const geos = [boulder(1), boulder(2)];
     const list: Array<Omit<Rock, 'mesh' | 'i'>> = [];
     const add = (x: number, z: number, s: number) => {

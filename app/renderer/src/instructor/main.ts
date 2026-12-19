@@ -149,6 +149,7 @@ document.querySelector('#app')!.innerHTML = `
         <button id="fog" class="toggle">Fog</button>
         <button id="rain" class="toggle">Rain (slippery)</button>
         <button id="dust" class="toggle">Dust</button>
+        <button id="dusk" class="toggle">Dusk</button>
         <button id="night" class="toggle">Night</button>
         <button id="detect" class="toggle">Proximity detection</button>
       </div>
@@ -171,6 +172,7 @@ document.querySelector('#app')!.innerHTML = `
       <div class="row wrap sconds">
         <label>Machine <select id="smach"><option value="">as it is</option><option value="dozer">Dozer</option><option value="truck">Truck</option></select></label>
         <label>Weather <select id="sweather"></select></label>
+        <label><input id="sdusk" type="checkbox" /> Dusk</label>
         <label><input id="snight" type="checkbox" /> Night</label>
         <label><input id="sdetect" type="checkbox" checked /> Proximity detection</label>
       </div>
@@ -537,6 +539,7 @@ function panels(): void {
   $('#fog').classList.toggle('on', s.weather.fog);
   $('#rain').classList.toggle('on', s.weather.rain);
   $('#dust').classList.toggle('on', s.weather.dust);
+  $('#dusk').classList.toggle('on', !!s.weather.dusk);
   $('#night').classList.toggle('on', s.weather.night);
   scenarioLive(s);
   $('#detect').classList.toggle('on', s.detection);
@@ -886,6 +889,7 @@ $('#brk').onclick = () => send({ type: 'fault', what: 'brakes', on: !snap?.fault
 $('#fog').onclick = () => send({ type: 'weather', fog: !snap?.weather.fog });
 $('#rain').onclick = () => send({ type: 'weather', rain: !snap?.weather.rain });
 $('#dust').onclick = () => send({ type: 'weather', dust: !snap?.weather.dust });
+$('#dusk').onclick = () => send({ type: 'weather', dusk: !snap?.weather.dusk });
 $('#night').onclick = () => send({ type: 'weather', night: !snap?.weather.night });
 $('#detect').onclick = () => send({ type: 'detection', on: !snap?.detection });
 const sendMsg = () => {
@@ -944,6 +948,8 @@ const ACTIONS: Array<[string, string]> = [
   ['clear', 'Clear the people and vehicles'],
   ...Object.entries(FAULTS).flatMap(([k, v]): Array<[string, string]> => [[`fault:${k}:1`, `${v} on`], [`fault:${k}:0`, `${v} fixed`]]),
   ...WEATHERS.map((w): [string, string] => [`weather:${w}`, w === 'clear' ? 'Weather clears' : `Weather: ${w}`]),
+  ['dusk:1', 'Dusk: the sun goes low'],
+  ['dusk:0', 'Daylight again'],
   ['night:1', 'Night falls'],
   ['night:0', 'Daylight'],
   ['message', 'Message to the cab…'],
@@ -964,6 +970,8 @@ function action(v: string, text: string): ScenarioAction | null {
       return { do: 'weather', weather: a as 'clear' };
     case 'night':
       return { do: 'night', on: a === '1' };
+    case 'dusk':
+      return { do: 'dusk', on: a === '1' };
     case 'message':
       return text.trim() ? { do: 'message', text: text.trim() } : null;
   }
@@ -977,6 +985,7 @@ function renderDraft(): void {
   ($('#smach') as HTMLSelectElement).value = draft.machine ?? '';
   ($('#sweather') as HTMLSelectElement).value = draft.weather;
   ($('#snight') as HTMLInputElement).checked = draft.night;
+  ($('#sdusk') as HTMLInputElement).checked = draft.dusk;
   ($('#sdetect') as HTMLInputElement).checked = draft.detection;
   $('#sevents').innerHTML = draft.events.length
     ? draft.events.map((e, i) => `<li><b>${mmss(e.at)}</b><span>${esc(describe(e.act))}</span><button class="small quiet" data-sx="${i}" title="Take it out">×</button></li>`).join('')
@@ -1022,7 +1031,15 @@ $('#sname').addEventListener('input', () => (draft.name = ($('#sname') as HTMLIn
 $('#snotes').addEventListener('input', () => (draft.notes = ($('#snotes') as HTMLTextAreaElement).value));
 $('#smach').addEventListener('change', () => (draft.machine = (($('#smach') as HTMLSelectElement).value || null) as Scenario['machine']));
 $('#sweather').addEventListener('change', () => (draft.weather = ($('#sweather') as HTMLSelectElement).value as Scenario['weather']));
-$('#snight').addEventListener('change', () => (draft.night = ($('#snight') as HTMLInputElement).checked));
+$('#snight').addEventListener('change', () => {
+  draft.night = ($('#snight') as HTMLInputElement).checked;
+  // One time of day.
+  if (draft.night) ($('#sdusk') as HTMLInputElement).checked = draft.dusk = false;
+});
+$('#sdusk').addEventListener('change', () => {
+  draft.dusk = ($('#sdusk') as HTMLInputElement).checked;
+  if (draft.dusk) ($('#snight') as HTMLInputElement).checked = draft.night = false;
+});
 $('#sdetect').addEventListener('change', () => (draft.detection = ($('#sdetect') as HTMLInputElement).checked));
 $('#sadd').onclick = () => {
   const at = Number(($('#sat') as HTMLInputElement).value);

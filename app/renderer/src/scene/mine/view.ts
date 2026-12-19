@@ -171,6 +171,11 @@ export class ViewRig {
     this.tableScene.add(this.skirt, this.board, this.sun, new HemisphereLight('#c9d6e6', '#5a4a3a', 1.7));
   }
 
+  /** The sand table's sun with the mine's (dusk moves it). */
+  sunAt(dir: Vector3): void {
+    this.sun.position.copy(dir);
+  }
+
   get mode(): ViewMode {
     return this.prefs.mode;
   }

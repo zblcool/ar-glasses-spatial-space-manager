@@ -7,6 +7,8 @@ import {
   FogExp2,
   Matrix4,
   Mesh,
+  type Material,
+  type MeshStandardMaterial,
   MeshBasicMaterial,
   PCFShadowMap,
   PerspectiveCamera,
@@ -33,7 +35,7 @@ import { DUST_COLOUR, Dust } from './dust';
 import { Ground } from './ground';
 import { DriveInput, type DriveEvent } from './input';
 import { TrackMarks } from './marks';
-import { Kit } from './materials';
+import { Kit, SUN_MAP } from './materials';
 import { Props } from './props';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
@@ -66,6 +68,24 @@ import { ViewRig, type ViewPrefs, type ViewSubject } from './view';
 /** Sun: from behind and to the left of the dozer's start, mid-morning. */
 const SUN_ELEVATION = 36;
 const SUN_AZIMUTH = 38; // degrees from straight behind (+Z) toward the left (-X)
+// At dusk: low (7° up) and further round, so it rakes across the benches and the machines' sides.
+const DUSK_ELEVATION = 7;
+const DUSK_AZIMUTH = 64;
+
+function sunVector(azimuth: number, elevation: number): Vector3 {
+  const az = (azimuth * Math.PI) / 180;
+  const el = (elevation * Math.PI) / 180;
+  return new Vector3(-Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+}
+
+/** The sky's haze: clear and blue by day; thicker and redder with the sun low. */
+const SKY_DAY = { turbidity: 6.5, rayleigh: 1.4, mieCoefficient: 0.0055, mieDirectionalG: 0.84 };
+const SKY_DUSK = { turbidity: 9, rayleigh: 2.6, mieCoefficient: 0.009, mieDirectionalG: 0.9 };
+/**
+ * The dusk sky as light: the same sky without most of its haze. Seen, the glow round a low sun is
+ * right; as light from every side it is far too bright and paints the machines orange even in shadow.
+ */
+const SKY_DUSK_LIGHT = { turbidity: 2, rayleigh: 1.2, mieCoefficient: 0.0015, mieDirectionalG: 0.7 };
 const EXPOSURE = 0.62;
 /** Shadow map size (the box round the dozer, or the sand table, is the view's). */
 const SHADOW_MAP = 4096;
@@ -123,7 +143,7 @@ export type InstructorCommand =
   | { type: 'worker'; script: WorkerScript }
   | { type: 'clearWorkers' }
   | { type: 'fault'; what: Fault; on: boolean }
-  | { type: 'weather'; fog?: boolean; night?: boolean; rain?: boolean; dust?: boolean }
+  | { type: 'weather'; fog?: boolean; night?: boolean; dusk?: boolean; rain?: boolean; dust?: boolean }
   /** A light vehicle (a pickup) sent in on a script round the machine. */
   | { type: 'vehicle'; script: VehicleScript }
   /** Run a scenario (scenario.ts: checked here), or stop the one running. */
@@ -193,7 +213,7 @@ export interface MineSnapshot {
   view: string;
   belt: boolean;
   lights: boolean;
-  weather: { fog: boolean; night: boolean; rain: boolean; dust: boolean };
+  weather: { fog: boolean; night: boolean; dusk: boolean; rain: boolean; dust: boolean };
   faults: { hydraulic: boolean; overheat: boolean; brakes: boolean };
   detection: boolean;
   workers: Array<{ x: number; z: number; state: string; level: number; name: string }>;
@@ -351,7 +371,7 @@ export class MineScene {
   lastRecord: RunRecord | null = null;
   belt = false;
   lights = false;
-  readonly weather = { fog: false, night: false, rain: false, dust: false };
+  readonly weather = { fog: false, night: false, dusk: false, rain: false, dust: false };
   /** The site's pickups, sent in by the instructor or a scenario. */
   readonly lightVehicles = new LightVehicles();
   private readonly rain = new Rain();
@@ -383,10 +403,8 @@ export class MineScene {
     // Shadows are rendered once per frame (in update), not once per eye.
     renderer.shadowMap.autoUpdate = false;
 
-    const az = (SUN_AZIMUTH * Math.PI) / 180;
-    const el = (SUN_ELEVATION * Math.PI) / 180;
-    const sunDir = new Vector3(-Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
-    this.sunDir = sunDir;
+    const sunDir = sunVector(SUN_AZIMUTH, SUN_ELEVATION);
+    this.sunDir = sunDir.clone();
 
     // Sky with drifting clouds; it follows the eye so it stays at infinity.
     this.sky = new Sky();
@@ -395,10 +413,7 @@ export class MineScene {
     // skips its (costly, cloudy) shader wherever something hides it.
     this.sky.renderOrder = 1000;
     const u = this.sky.material.uniforms;
-    u.turbidity.value = 6.5;
-    u.rayleigh.value = 1.4;
-    u.mieCoefficient.value = 0.0055;
-    u.mieDirectionalG.value = 0.84;
+    for (const [k, v] of Object.entries(SKY_DAY)) u[k].value = v;
     u.sunPosition.value.copy(sunDir);
     u.cloudCoverage.value = 0.34;
     u.cloudDensity.value = 0.5;
@@ -532,6 +547,8 @@ export class MineScene {
     ground.update(0, 0);
 
     this.environment(sunDir);
+    // Sky light fills the shadows; kept low so the sun reads as a clear, hard morning light.
+    this.scene.environmentIntensity = 0.5;
     this.placeCamera(new Vector3(), 0);
   }
 
@@ -559,7 +576,7 @@ export class MineScene {
   }
 
   /** Image-based light from the same sky (no sun disc) over a dirt-coloured ground. */
-  private environment(sunDir: Vector3): void {
+  private environment(sunDir: Vector3, dusk = false): void {
     const envScene = new Scene();
     const sky = new Sky();
     sky.scale.setScalar(80);
@@ -568,6 +585,7 @@ export class MineScene {
       const src = this.sky.material.uniforms[key].value;
       u[key].value = src?.clone ? src.clone() : src;
     }
+    if (dusk) for (const [k, v] of Object.entries(SKY_DUSK_LIGHT)) u[k].value = v;
     u.sunPosition.value.copy(sunDir);
     u.showSunDisc.value = 0;
     envScene.add(sky);
@@ -578,9 +596,32 @@ export class MineScene {
     const pmrem = new PMREMGenerator(this.renderer);
     const env = pmrem.fromScene(envScene, 0.02, 0.1, 200).texture;
     pmrem.dispose();
+    sky.material.dispose();
+    sky.geometry.dispose();
+    ground.geometry.dispose();
+    (ground.material as MeshBasicMaterial).dispose();
+    this.scene.environment?.dispose();
     this.scene.environment = env;
-    // Sky light fills the shadows; kept low so the sun reads as a clear, hard morning light.
-    this.scene.environmentIntensity = 0.5;
+  }
+
+  /**
+   * Where the sun is: high by day and at night (the moon, then), low and warm
+   * at dusk. Moving it bakes the pit's shadows again (a fraction of a second)
+   * and remakes the sky's light from the new sky.
+   */
+  private placeSun(dusk: boolean): void {
+    const dir = dusk ? sunVector(DUSK_AZIMUTH, DUSK_ELEVATION) : sunVector(SUN_AZIMUTH, SUN_ELEVATION);
+    if (dir.distanceTo(this.sunDir) < 1e-6) return;
+    this.sunDir.copy(dir);
+    const u = this.sky.material.uniforms;
+    for (const [k, v] of Object.entries(dusk ? SKY_DUSK : SKY_DAY)) u[k].value = v;
+    u.sunPosition.value.copy(dir);
+    this.terrain.resun(dir);
+    this.ground.resun();
+    this.view.sunAt(dir);
+    this.environment(dir, dusk);
+    this.shadowHalf = 0;
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   // ---- dev hooks (tests) -----------------------------------------------------
@@ -621,6 +662,47 @@ export class MineScene {
   /** Dev: what the last main pass for one eye cost (draw calls and triangles; mirrors and the 360 cameras not counted). */
   drawCost(): { calls: number; triangles: number } {
     return { ...this.passCost };
+  }
+
+  /**
+   * Dev: the light now. `time` of day, the sun's height (degrees), its and the
+   * sky's strength, how much sun reaches the machine driven through the pit's
+   * baked shadows (0..1, as its materials get it), and how many machine
+   * materials wear at the edges and take that baked sun.
+   */
+  lighting(): { time: 'day' | 'dusk' | 'night'; sunElevation: number; sun: number; sky: number; sunAtMachine: number; worn: number; sunMapped: number; map: number[] } {
+    const w = this.weather;
+    const m = this.machine === 'truck' ? this.truck.front : this.vehicle.matrix;
+    const p = new Vector3().setFromMatrixPosition(m);
+    const g = this.ground.height(p.x, p.z);
+    let worn = 0;
+    let mapped = 0;
+    const seen = new Set<Material>();
+    for (const root of [this.dozer.group, this.adt.group]) {
+      root.traverse((o) => {
+        const mat = (o as Mesh).material as Material | undefined;
+        if (!mat || Array.isArray(mat) || seen.has(mat)) return;
+        seen.add(mat);
+        if (mat.userData.edgeWear) worn++;
+        if ((mat as MeshStandardMaterial).customProgramCacheKey?.().endsWith(':sunmap')) mapped++;
+      });
+    }
+    return {
+      time: w.night ? 'night' : w.dusk ? 'dusk' : 'day',
+      sunElevation: Math.round((Math.asin(this.sunDir.y) * 180) / Math.PI * 10) / 10,
+      sun: Math.round(this.sun.intensity * 100) / 100,
+      sky: Math.round(this.scene.environmentIntensity * 1000) / 1000,
+      sunAtMachine: Math.round(this.terrain.sun.visibility(p.x, g + 1.6, p.z) * 100) / 100,
+      worn,
+      sunMapped: mapped,
+      map: (() => {
+        const im = SUN_MAP.tex.value.image as { width: number; height: number; data: Uint8Array };
+        const b = SUN_MAP.box.value;
+        const i = Math.floor((p.x - b.x) * b.z * im.width);
+        const j = Math.floor((p.z - b.y) * b.w * im.height);
+        return [im.width, im.height, im.data[j * im.width + i] ?? -1];
+      })(),
+    };
   }
 
   /** Dev: the machine driven, its plan outline (rectangles x0, x1, z0, z1 in its frame), where the model gives one. */
@@ -1927,7 +2009,7 @@ export class MineScene {
     o.belt = this.belt;
     o.horn = this.hornHeld;
     o.lights = this.lights;
-    o.dark = this.murky || this.weather.night;
+    o.dark = this.dim;
     o.edge = this.edges.nearest;
     let person = Infinity;
     for (const w of this.workers.list) if (w.state !== 'down') person = Math.min(person, Math.hypot(w.x - a.x, w.z - a.z));
@@ -2093,7 +2175,7 @@ export class MineScene {
     }
     if (a.active && a.phase === 'prestart') {
       title = 'PRE-START CHECKS';
-      for (const k of a.checks) if (!k.optional || this.murky || this.weather.night) lines.push({ text: k.label, done: k.done });
+      for (const k of a.checks) if (!k.optional || this.dim) lines.push({ text: k.label, done: k.done });
     } else if (truck && this.haul.active) {
       const hc = this.haul.card(k);
       title = hc.title;
@@ -2153,7 +2235,7 @@ export class MineScene {
       const tr = this.trainees.current;
       if (tr) a.operator = tr.name;
       this.runCourse = this.course;
-      a.start(this.t, this.obs, this.murky || this.weather.night);
+      a.start(this.t, this.obs, this.dim);
       if (this.scenario) a.note(this.obs, `Scenario: ${this.scenario.scenario.name} (${mmss(this.scenario.time)} in)`);
       this.onToast('Assessed run: do the pre-start checks (card ahead), then work safely · G: end');
     }
@@ -2351,7 +2433,7 @@ export class MineScene {
     const truck = this.machine === 'truck';
     const m = truck ? this.truck.front : this.vehicle.matrix;
     const on = this.lights && (truck ? this.truck.engine : this.vehicle.engine) !== 'off';
-    const dark = this.weather.night ? 1 : this.weather.fog || this.weather.dust ? 0.5 : this.weather.rain ? 0.4 : 0.25;
+    const dark = this.weather.night ? 1 : this.weather.fog || this.weather.dust ? 0.5 : this.weather.dusk ? 0.55 : this.weather.rain ? 0.4 : 0.25;
     for (const l of this.spots) {
       l.visible = on;
       if (!on) continue;
@@ -2434,27 +2516,42 @@ export class MineScene {
   }
 
   /** Fog, rain, dust and night: what the operator can see, and the light there is. */
-  setWeather(w: { fog?: boolean; night?: boolean; rain?: boolean; dust?: boolean }): void {
+  setWeather(w: { fog?: boolean; night?: boolean; dusk?: boolean; rain?: boolean; dust?: boolean }): void {
     if (w.fog !== undefined) this.weather.fog = w.fog;
     if (w.night !== undefined) this.weather.night = w.night;
+    if (w.dusk !== undefined) this.weather.dusk = w.dusk;
+    // One time of day: night falling ends dusk, dusk ends the night.
+    if (w.night) this.weather.dusk = false;
+    else if (w.dusk) this.weather.night = false;
     if (w.rain !== undefined) this.weather.rain = w.rain;
     if (w.dust !== undefined) this.weather.dust = w.dust;
-    const { fog, night, rain, dust } = this.weather;
+    const { fog, night, dusk, rain, dust } = this.weather;
     const murk = this.murky;
+    this.placeSun(dusk);
     const f = this.scene.fog as FogExp2;
-    f.density = fog ? 0.016 : dust ? 0.0095 : rain ? 0.004 : night ? 0.0012 : 0.00042;
-    f.color.set(night && murk ? (dust ? '#16120d' : '#101317') : fog ? '#bdbbb6' : dust ? '#b59b78' : rain ? '#8f949a' : night ? '#06080c' : '#bfb6a8');
+    f.density = fog ? 0.016 : dust ? 0.0095 : rain ? 0.004 : night ? 0.0012 : dusk ? 0.0007 : 0.00042;
+    f.color.set(
+      night && murk ? (dust ? '#16120d' : '#101317') : fog ? (dusk ? '#8d8078' : '#bdbbb6') : dust ? (dusk ? '#9a7556' : '#b59b78') : rain ? (dusk ? '#6c6a6c' : '#8f949a') : night ? '#06080c' : dusk ? '#c79a7c' : '#bfb6a8',
+    );
     this.sky.visible = !murk && !night;
     this.scene.background = murk || night ? f.color.clone() : null;
-    this.sun.intensity = night ? 0.06 : fog ? 1.3 : rain ? 1.6 : dust ? 2.6 : 4.3;
-    this.sun.color.set(night ? '#9fb4ff' : dust ? '#ffd2a0' : '#ffe4c2');
-    this.scene.environmentIntensity = night ? 0.025 : fog ? 0.75 : rain ? 0.6 : dust ? 0.65 : 0.5;
+    // At dusk the sun is weaker and redder through more air. The sky's own light is cut hard: the
+    // low sun makes its horizon glow, and as reflected light that washes the paint out pale.
+    const k = dusk ? 0.45 : 1;
+    this.sun.intensity = (night ? 0.06 : fog ? 1.3 : rain ? 1.6 : dust ? 2.6 : 4.3) * k;
+    this.sun.color.set(night ? '#9fb4ff' : dusk ? (murk ? '#ffb27a' : '#ff8f4a') : dust ? '#ffd2a0' : '#ffe4c2');
+    this.scene.environmentIntensity = (night ? 0.025 : fog ? 0.75 : rain ? 0.6 : dust ? 0.65 : 0.5) * (dusk ? 1.1 : 1);
+  }
+
+  /** Light low enough that headlights and the dark-only checks count: night, dusk, fog, rain, dust. */
+  private get dim(): boolean {
+    return this.murky || this.weather.night || this.weather.dusk;
   }
 
   /** The conditions in a few words ('' for clear daylight). */
   private conditions(): string {
     const w = this.weather;
-    return [w.night ? 'night' : '', w.fog ? 'fog' : '', w.rain ? 'rain' : '', w.dust ? 'dust' : ''].filter(Boolean).join(' and ');
+    return [w.night ? 'night' : w.dusk ? 'dusk' : '', w.fog ? 'fog' : '', w.rain ? 'rain' : '', w.dust ? 'dust' : ''].filter(Boolean).join(' and ');
   }
 
   /** Run a scenario: its conditions now, its events on its own clock. */
@@ -2473,7 +2570,7 @@ export class MineScene {
     this.lightVehicles.clear();
     for (const m of [this.vehicle, this.truck]) m.hydraulicFault = m.overheat = m.brakeFade = false;
     this.workers.detection = sc.detection;
-    this.setWeather({ fog: sc.weather === 'fog', rain: sc.weather === 'rain', dust: sc.weather === 'dust', night: sc.night });
+    this.setWeather({ fog: sc.weather === 'fog', rain: sc.weather === 'rain', dust: sc.weather === 'dust', night: sc.night, dusk: sc.dusk && !sc.night });
     // Raining from the start: the ground is wet already.
     this.wet = sc.weather === 'rain' ? 1 : 0;
     this.scenario = new ScenarioRun(sc);
@@ -2511,6 +2608,9 @@ export class MineScene {
         break;
       case 'night':
         this.command({ type: 'weather', night: a.on });
+        break;
+      case 'dusk':
+        this.command({ type: 'weather', dusk: a.on });
         break;
       case 'message':
         this.command({ type: 'message', text: a.text });
