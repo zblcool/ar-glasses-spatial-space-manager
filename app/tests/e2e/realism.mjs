@@ -41,13 +41,13 @@ export async function realism(page, r) {
 /**
  * The machine from outside: its small parts (bolts, latches, clamps) are drawn near and dropped
  * far away, and the cab view stays within a draw-call budget (each eye's main pass; it was 417
- * before the outside details, 425 with them).
+ * before the outside details, 428 with them and the truck's and loader's).
  */
 async function exterior(page, r) {
   const CAB_CALLS = 450;
   await frames(page, 4);
   const near = await page.evaluate(() => ({ shown: window.__vow.mine.detailShown(), cost: window.__vow.mine.drawCost() }));
-  await page.evaluate(() => window.__vow.mine.view.set({ mode: 'chase', chaseDist: 90, chaseEl: 15 }));
+  await page.evaluate(() => window.__vow.mine.view.set({ mode: 'chase', chaseDist: 70, chaseEl: 15 }));
   await frames(page, 8);
   const far = await page.evaluate(() => window.__vow.mine.detailShown());
   await page.evaluate(() => window.__vow.mine.view.set({ mode: 'chase', chaseDist: 15, chaseEl: 15 }));
@@ -55,8 +55,26 @@ async function exterior(page, r) {
   const chase = await page.evaluate(() => window.__vow.mine.detailShown());
   await page.evaluate(() => window.__vow.mine.view.set({ mode: 'cab' }));
   await frames(page, 6);
-  r.check(near.shown && chase && !far, `dozer: its small parts are drawn from the seat and 15 m away, and dropped from 90 m (${far ? 'still drawn' : 'dropped'})`, J({ near: near.shown, chase, far }));
+  r.check(near.shown && chase && !far, `dozer: its small parts are drawn from the seat and 15 m away, and dropped from 70 m (${far ? 'still drawn' : 'dropped'})`, J({ near: near.shown, chase, far }));
   r.check(near.cost.calls > 0 && near.cost.calls <= CAB_CALLS, `the dozer's cab view draws in ${near.cost.calls} calls an eye (budget ${CAB_CALLS}), ${(near.cost.triangles / 1000).toFixed(0)}k triangles`, J(near.cost));
+}
+
+/**
+ * The truck from outside: its small parts (bolts, pin caps) drawn near and dropped far away, and
+ * its cab view within a draw-call budget (381 before the outside details, 384 with them; the
+ * mirrors' pictures are not counted).
+ */
+async function truckExterior(page, r) {
+  const CAB_CALLS = 410;
+  await frames(page, 4);
+  const near = await page.evaluate(() => ({ shown: window.__vow.mine.detailShown(), cost: window.__vow.mine.drawCost() }));
+  await page.evaluate(() => window.__vow.mine.view.set({ mode: 'chase', chaseDist: 70, chaseEl: 15 }));
+  await frames(page, 8);
+  const far = await page.evaluate(() => window.__vow.mine.detailShown());
+  await page.evaluate(() => window.__vow.mine.view.set({ mode: 'cab' }));
+  await frames(page, 6);
+  r.check(near.shown && !far, `truck: its small parts are drawn from the seat and dropped from 70 m (${far ? 'still drawn' : 'dropped'})`, J({ near: near.shown, far }));
+  r.check(near.cost.calls > 0 && near.cost.calls <= CAB_CALLS, `the truck's cab view draws in ${near.cost.calls} calls an eye (budget ${CAB_CALLS}), ${(near.cost.triangles / 1000).toFixed(0)}k triangles`, J(near.cost));
 }
 
 /** The articulated truck: its sizes, the view from its seat, its mirrors. */
@@ -70,6 +88,10 @@ async function truck(page, r) {
     const d = by[k];
     r.check(d && d.ok, `truck: ${d?.label ?? k} matches its class (${d?.model.toFixed(2)} m against ${d?.ref.toFixed(2)} m)`, J(d));
   }
+  // The body tips as far as the class's (a span of published figures, not one value).
+  const ranges = await page.evaluate(() => window.__vow.mine.ranges());
+  r.check(ranges.length > 0 && ranges.every((x) => x.ok), `truck: ${ranges.map((x) => `${x.label} ${x.model.toFixed(0)}${x.unit} (class ${x.lo}–${x.hi}${x.unit})`).join(', ')}`, J(ranges));
+  await truckExterior(page, r);
   const f = await page.evaluate(() => window.__vow.mine.visibility(2));
   const at = (deg) => Math.round((((deg % 360) + 360) % 360) / f.step);
   r.check(f.eye[1] > 2.95 && f.eye[1] < 3.25, `truck: the seated eye is ${f.eye[1].toFixed(2)} m over the ground`, J(f.eye));

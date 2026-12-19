@@ -25,9 +25,9 @@ import {
 } from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
-import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, buildAdt, TRUCK_DIMS, type AdtModel, type TruckState } from './adt';
+import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, buildAdt, TRUCK_DIMS, TRUCK_RANGES, type AdtModel, type TruckState } from './adt';
 import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, type Dozer } from './dozer';
-import { compareDims, compareParts, DOZER_PART_REF, DOZER_REF, TRUCK_REF, type DimCheck } from './reference';
+import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, TRUCK_RANGE_REF, TRUCK_REF, type DimCheck } from './reference';
 import { fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
 import { Ground } from './ground';
@@ -607,10 +607,15 @@ export class MineScene {
     return compareParts(DOZER_PART_REF, DOZER_PARTS);
   }
 
-  /** Dev: whether the dozer's small parts (bolts, latches, clamps) were drawn in the last frame (they drop out far away). */
+  /** Dev: whether the driven machine's small parts (bolts, latches, clamps) were drawn in the last frame (they drop out far away). */
   detailShown(): boolean {
-    const lod = this.dozer.group.getObjectByName('dozer-detail') as LOD | undefined;
+    const lod = (this.machine === 'truck' ? this.adt.group.getObjectByName('adt-detail-front') : this.dozer.group.getObjectByName('dozer-detail')) as LOD | undefined;
     return !!lod && lod.getCurrentLevel() === 0 && lod.levels[0].object.visible;
+  }
+
+  /** Dev: the truck's figures that its class spans (the body's tipping angle), against the reference. */
+  ranges(): Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }> {
+    return compareRanges(TRUCK_RANGE_REF, TRUCK_RANGES);
   }
 
   /** Dev: what the last main pass for one eye cost (draw calls and triangles; mirrors and the 360 cameras not counted). */

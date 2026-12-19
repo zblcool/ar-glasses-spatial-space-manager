@@ -83,6 +83,30 @@ export const TRUCK_REF = {
 
 export type TruckDims = { [K in keyof typeof TRUCK_REF]: number };
 
+/** A figure the class spans, rather than one value: the model has to fall within it. */
+export interface RefRange {
+  label: string;
+  lo: number;
+  hi: number;
+  unit: string;
+  source: string;
+}
+
+/** The truck's body, against the 40 t class. (How fast it rises is R5's, with the other working speeds.) */
+export const TRUCK_RANGE_REF = {
+  dumpAngle: { label: 'body tipping angle', lo: 66, hi: 72, unit: '°', source: 'published specs of 38–41 t trucks: dump angle 66°, 70°, 72°' },
+} satisfies Record<string, RefRange>;
+
+export type TruckRanges = { [K in keyof typeof TRUCK_RANGE_REF]: number };
+
+/** Figures within the class's span. */
+export function compareRanges<T extends Record<string, RefRange>>(ref: T, model: { [K in keyof T]: number }): Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }> {
+  return Object.entries(ref).map(([key, f]) => {
+    const m = model[key as keyof T];
+    return { key, label: f.label, model: m, lo: f.lo, hi: f.hi, unit: f.unit, ok: m >= f.lo && m <= f.hi };
+  });
+}
+
 /**
  * The seated operator's eye relative to the seat index point (SIP), as the
  * operator's-field-of-view test of ISO 5006 sets its lamps: 680 mm above it

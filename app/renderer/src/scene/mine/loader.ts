@@ -237,7 +237,7 @@ export class Loader {
     this.bucket.add(this.lipAt);
 
     // Wheels.
-    const parts = tyreParts(kit, LOADER.tyreR, LOADER.tyreW);
+    const parts = tyreParts(kit, LOADER.tyreR, LOADER.tyreW, '26.5R25');
     const wheel = (parent: Object3D, x: number): Object3D => {
       const pivot = new Object3D();
       pivot.position.set(x, LOADER.tyreR, 0);
@@ -644,8 +644,19 @@ function frontUnit(b: Builder, k: Kit): void {
   }
   b.box(k.yellow, [1.7, 0.45, 0.22], [0, 1.0, -0.72], [0, 0, 0], 0.04);
   b.box(k.darkSteel, [1.4, 0.3, 1.9], [0, 0.82, 0.6]);
-  // Hitch.
+  // Hitch: the front frame's upper and lower plates over the rear frame's eyes, the pins' caps bolted on.
   b.cyl(k.darkSteel, 0.2, 0.2, 0.7, [0, 1.0, 1.8], [0, 0, 0], 14);
+  for (const [y, sy] of [[1.4, 1], [0.62, -1]] as const) {
+    b.box(k.yellow, [0.9, 0.08, 0.6], [0, y, 1.65]);
+    b.cyl(k.darkSteel, 0.13, 0.13, 0.04, [0, y + sy * 0.06, 1.8], [0, 0, 0], 16);
+    b.boltRing(k.darkSteel, [0, y + sy * 0.08, 1.8], 'y', sy, 0.09, 6, 0.026);
+  }
+  // Hoses: to each lift cylinder's base, and down to the tilt cylinder, from the frame's valve block.
+  b.box(k.darkSteel, [0.4, 0.22, 0.3], [0, 1.45, 0.9]);
+  for (const s of [-1, 1]) {
+    for (const dx of [0, 0.05]) b.hose(k.hose, k.darkSteel, [[s * (0.15 + dx), 1.5, 0.78], [s * (0.4 + dx), 1.35, 0.35], [s * (0.55 + dx), 1.08, 0.0], [s * (0.56 + dx), 1.0, -0.12]], 0.02);
+  }
+  for (const dx of [-0.04, 0.04]) b.hose(k.hose, k.darkSteel, [[dx, 1.58, 0.82], [dx, 1.85, 0.65], [dx + 0.08, 1.85, 0.42]], 0.02);
   // Axle and differential.
   b.cyl(k.darkSteel, 0.17, 0.17, 2.0, [0, R, 0], [0, 0, Math.PI / 2], 14);
   b.add(k.darkSteel, new SphereGeometry(0.36, 16, 10), xf([0, R, 0.05], [0, 0, 0], [1, 0.85, 1.05]));
@@ -696,12 +707,19 @@ function bucket(b: Builder, k: Kit): void {
   }
   const side: Array<[number, number]> = [...shell, [-1.55, -0.45]];
   for (const s of [-1, 1]) b.add(k.yellow, prismX(side.slice(0, -1), s * (W / 2) - 0.04, s * (W / 2) + 0.04));
-  // Cutting edge and teeth.
+  // Cutting edge, bolted on; teeth on welded adapters, each tip pinned; segments between the teeth.
   b.box(k.bladeSteel, [W, 0.06, 0.22], [0, -0.47, -1.48]);
   for (let i = 0; i < 9; i++) {
     const x = -W / 2 + 0.2 + (i * (W - 0.4)) / 8;
-    b.add(k.bladeSteel, new CylinderGeometry(0.03, 0.09, 0.32, 6).rotateX(-Math.PI / 2), xf([x, -0.46, -1.7]));
+    b.box(k.darkSteel, [0.12, 0.1, 0.3], [x, -0.46, -1.52], [0, 0, 0], 0.02);
+    b.add(k.bladeSteel, new CylinderGeometry(0.03, 0.08, 0.26, 6).rotateX(-Math.PI / 2), xf([x, -0.46, -1.78]));
+    b.cyl(k.darkSteel, 0.018, 0.018, 0.13, [x, -0.46, -1.62], [0, 0, Math.PI / 2], 6);
+    if (i < 8) b.box(k.wornSteel, [(W - 0.4) / 8 - 0.14, 0.04, 0.1], [x + (W - 0.4) / 16, -0.47, -1.62]);
   }
+  for (let x = -W / 2 + 0.3; x < W / 2 - 0.2; x += 0.3) b.bolt(k.darkSteel, [x, -0.44, -1.42], [0, 1, 0], 0.035);
+  // Wear strips under the floor, and side cutters on the bottom corners.
+  for (const x of [-0.9, -0.3, 0.3, 0.9]) b.beam(k.wornSteel, [x, -0.56, -1.4], [x, -0.56, -0.25], 0.1, 0.03);
+  for (const s of [-1, 1]) b.beam(k.wornSteel, [s * (W / 2 + 0.05), -0.4, -1.5], [s * (W / 2 + 0.05), -0.48, -0.3], 0.03, 0.2);
   // Pin bosses (arms) and the link boss on the back.
   for (const s of [-1, 1]) b.box(k.darkSteel, [0.18, 0.4, 0.34], [s * 0.6, 0, 0.1], [0, 0, 0], 0.03);
   b.box(k.darkSteel, [0.24, 0.3, 0.3], [0, 0.72, 0.12], [0, 0, 0], 0.03);
@@ -731,6 +749,20 @@ function rearUnit(b: Builder, glass: Builder, k: Kit): void {
   for (let i = 0; i < 4; i++) b.box(k.darkSteel, [0.36, 0.04, 0.2], [-1.15, 0.5 + i * 0.36, -1.05]);
   b.rod(k.darkSteel, [-1.33, 0.4, -1.15], [-1.33, 1.75, -1.15], 0.02);
   b.rod(k.darkSteel, [-0.97, 0.4, -1.15], [-0.97, 1.75, -1.15], 0.02);
+  // Grab handles up the ladder, the platform's handrail round the cab's back corner and along the hood.
+  b.rod(k.yellow, [-1.38, 1.6, -1.22], [-1.38, 2.75, -1.22], 0.02, 8);
+  for (const s of [-1, 1]) {
+    for (const z of [0.1, 1.0, 1.8]) b.rod(k.yellow, [s * 0.92, 1.55, z], [s * 0.92, 2.55, z], 0.02, 8);
+    b.rod(k.yellow, [s * 0.92, 2.55, 0.1], [s * 0.92, 2.55, 1.8], 0.02, 8);
+    b.rod(k.yellow, [s * 0.92, 2.05, 0.1], [s * 0.92, 2.05, 1.8], 0.016, 8);
+    // Work lights on the counterweight's corners.
+    b.box(k.darkSteel, [0.16, 0.12, 0.1], [s * 0.9, 1.66, 2.45]);
+    b.box(k.lens, [0.13, 0.09, 0.01], [s * 0.9, 1.66, 2.505]);
+  }
+  // Fuel filler on the left, its cap; the grille's frame.
+  b.cyl(k.darkSteel, 0.06, 0.06, 0.12, [-0.75, 1.6, 1.5], [0, 0, 0], 12);
+  b.cyl(k.black, 0.075, 0.075, 0.04, [-0.75, 1.68, 1.5], [0, 0, 0], 14);
+  for (const y of [1.5, 2.14]) b.box(k.yellow, [1.16, 0.05, 0.05], [0, y, 2.13]);
   // Exhaust stack and the precleaner on the hood.
   b.cyl(k.darkSteel, 0.075, 0.075, 0.75, [0.42, 2.85, 1.05], [0, 0, 0], 12);
   b.cyl(k.darkSteel, 0.12, 0.12, 0.36, [-0.42, 2.66, 0.35], [0, 0, 0], 14);

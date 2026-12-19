@@ -6,6 +6,7 @@ import {
   DoubleSide,
   Euler,
   Group,
+  LOD,
   Matrix4,
   Mesh,
   MeshStandardMaterial,
@@ -20,13 +21,13 @@ import {
   type Material,
 } from 'three';
 import { Builder, prismX, quad, xf, type V3 } from './build';
-import { clusterTexture, numberTexture, stickerTexture } from './dozer';
+import { canvasTex, clusterTexture, DETAIL_FAR, numberTexture, stickerTexture } from './dozer';
 import { ADT } from './hauler';
 import type { Kit } from './materials';
 import { Simplex } from './noise';
 import { Strut } from './vehicles';
 import { aimMirror, mirrorBasis, Mirrors, type MirrorSpec } from './mirrors';
-import type { TruckDims } from './reference';
+import type { TruckDims, TruckRanges } from './reference';
 
 /**
  * The articulated dump truck's model (generic 40 t class, no make): the front
@@ -111,6 +112,11 @@ export const TRUCK_DIMS: TruckDims = {
   turningRadius: (ADT.lf * Math.cos(ADT.phiMax) + ADT.lr) / Math.sin(ADT.phiMax) + ADT.track + ADT.tyreW / 2,
 };
 
+/** The model's figures the class spans (reference.ts). */
+export const TRUCK_RANGES: TruckRanges = {
+  dumpAngle: (ADT.tipMax * 180) / Math.PI,
+};
+
 /** Plan outline (front unit frame, the truck straight): rectangles [x0, x1, z0, z1], for drawings. */
 export const ADT_PLAN: Array<[number, number, number, number]> = [
   [-1.25, 1.25, MACHINE_FRONT - AXLE, NOSE - AXLE],
@@ -168,6 +174,15 @@ export interface AdtModel {
   update(t: number, dt: number, st: TruckState, front: Matrix4, rear: Matrix4): void;
 }
 
+/** A builder's small parts as a level that is dropped from DETAIL_FAR away. */
+function detailLevel(d: Builder, name: string): LOD {
+  const lod = new LOD();
+  lod.name = name;
+  lod.addLevel(d.build(`${name}-near`, false, true), 0);
+  lod.addLevel(new Object3D(), DETAIL_FAR);
+  return lod;
+}
+
 /** `inside`: the cab's interior and screens too (only the truck driven needs them; an AI truck is seen from outside). */
 export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   const group = new Group();
@@ -183,7 +198,10 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   // Front unit: frame, hood, fenders, cab.
   const fb = new Builder(1.2);
   const glass = new Builder(1);
-  frontFrame(fb, kit);
+  // Small parts (bolts, caps, pins), each unit's own: drawn near, dropped from DETAIL_FAR away, no shadows of their own.
+  const fd = new Builder(1);
+  const rd = new Builder(1);
+  frontFrame(fb, fd, kit);
   hood(fb, kit);
   cabShell(fb, glass, kit, !inside);
   if (inside) cabInterior(fb, kit);
@@ -191,7 +209,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   const cab = new Object3D();
   cab.position.z = -AXLE;
   front.add(cab);
-  cab.add(fb.build('adt-front'));
+  cab.add(fb.build('adt-front'), detailLevel(fd, 'adt-detail-front'));
   const mirrors = inside ? new Mirrors(ADT_MIRRORS) : null;
   if (mirrors) front.add(mirrors.group);
   const panes = glass.build('adt-glass', false, false);
@@ -200,8 +218,8 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
 
   // Rear unit: frame, bogie; the body on its hinge.
   const rb = new Builder(1.2);
-  rearFrame(rb, kit);
-  rear.add(rb.build('adt-rear'));
+  rearFrame(rb, rd, kit);
+  rear.add(rb.build('adt-rear'), detailLevel(rd, 'adt-detail-rear'));
   const hinge = new Object3D();
   hinge.name = 'adt-tipper';
   hinge.position.set(0, ADT.hingeY, ADT.hingeZ);
@@ -339,7 +357,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   cab.add(capPivot);
 
   group.traverse((o) => {
-    if ((o as Mesh).isMesh && !(o.parent?.name === 'adt-glass')) {
+    if ((o as Mesh).isMesh && !(o.parent?.name === 'adt-glass') && !o.parent?.name.startsWith('adt-detail')) {
       const m = o as Mesh;
       if (!m.material || !(m.material as Material & { transparent?: boolean }).transparent) m.castShadow = true;
       m.receiveShadow = true;
@@ -395,7 +413,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
 
 // ---- front unit ------------------------------------------------------------
 
-function frontFrame(b: Builder, k: Kit): void {
+function frontFrame(b: Builder, d: Builder, k: Kit): void {
   // Main rails, from the bumper to the hitch.
   const r0 = MACHINE_FRONT + 0.25;
   const r1 = HITCH - 0.3;
@@ -409,10 +427,32 @@ function frontFrame(b: Builder, k: Kit): void {
   b.add(k.darkSteel, new SphereGeometry(DIFF_R, 16, 10), xf([0, ADT.tyreR, AXLE + 0.05], [0, 0, 0], [1, DIFF_SQUASH, 1.05]));
   // Suspension struts down to the axle.
   for (const s of [-1, 1]) b.rod(k.chrome, [s * 0.62, ADT.tyreR + 0.1, AXLE - 0.15], [s * 0.62, 1.4, AXLE - 0.2], 0.07, 10);
-  // Hitch yoke behind the cab, with its vertical pin.
+  // The front axle's oscillating A-frame (its ball joint on the frame ahead of the axle) and the lateral tie rod behind it.
+  for (const s of [-1, 1]) b.beam(k.darkSteel, [s * 0.55, ADT.tyreR + 0.02, AXLE], [s * 0.08, 0.98, AXLE - 1.15], 0.12, 0.14, 0.02);
+  b.add(k.darkSteel, new SphereGeometry(0.13, 12, 8), xf([0, 0.98, AXLE - 1.2]));
+  b.rod(k.darkSteel, [-0.6, 0.82, AXLE + 0.32], [0.5, 0.84, AXLE + 0.32], 0.045, 10);
+  b.box(k.darkSteel, [0.14, 0.12, 0.16], [0.5, 0.86, AXLE + 0.32]);
+  for (const x of [-0.6, 0.5]) d.cyl(k.darkSteel, 0.07, 0.07, 0.12, [x, x < 0 ? 0.82 : 0.84, AXLE + 0.32], [Math.PI / 2, 0, 0], 10);
+  // Strut tops on their towers, with bolted caps.
+  for (const s of [-1, 1]) {
+    b.box(k.darkSteel, [0.3, 0.16, 0.3], [s * 0.62, 1.45, AXLE - 0.2]);
+    d.boltRing(k.steel, [s * 0.62, 1.53, AXLE - 0.2], 'y', 1, 0.1, 4, 0.03, Math.PI / 4);
+  }
+  // Hitch yoke behind the cab, with its vertical pin: upper and lower bearings, their caps bolted down.
   b.box(k.darkSteel, [1.15, 0.72, 0.75], [0, 1.22, HITCH - 0.4], [0, 0, 0], 0.04);
   for (const y of [0.92, 1.52]) b.box(k.darkSteel, [0.78, 0.12, 0.6], [0, y, HITCH - 0.05]);
   b.cyl(k.chrome, 0.1, 0.1, 0.78, [0, 1.22, HITCH]);
+  for (const [y, sy] of [[1.6, 1], [0.84, -1]] as const) {
+    b.cyl(k.darkSteel, 0.16, 0.16, 0.05, [0, y, HITCH], [0, 0, 0], 18);
+    d.boltRing(k.steel, [0, y + sy * 0.025, HITCH], 'y', sy, 0.115, 6, 0.03);
+    d.cyl(k.steel, 0.012, 0.012, 0.05, [0.05, y + sy * 0.045, HITCH + 0.05], [0, 0, 0], 6);
+  }
+  // Steering cylinders' anchors on the yoke (clevis plates either side of each eye), their hoses out of the frame.
+  for (const s of [-1, 1]) {
+    for (const dy of [-0.09, 0.09]) b.box(k.darkSteel, [0.22, 0.03, 0.24], [s * 0.6, 1.12 + dy, HITCH - 0.85]);
+    d.cyl(k.steel, 0.035, 0.035, 0.24, [s * 0.6, 1.12, HITCH - 0.85], [0, 0, 0], 8);
+    for (const dz of [0, 0.06]) b.hose(k.hose, k.chrome, [[s * 0.42, 1.36, HITCH - 1.3 + dz], [s * 0.52, 1.32, HITCH - 1.05 + dz], [s * 0.6, 1.22, HITCH - 0.8 + dz]], 0.018);
+  }
   // Hydraulic tank and tool box on the platform behind the cab.
   b.box(k.yellow, [0.6, 0.62, 0.42], [0.6, F - 0.32, 3.05], [0, 0, 0], 0.04);
   b.box(k.darkSteel, [0.55, 0.4, 0.4], [-0.62, F - 0.42, 3.05], [0, 0, 0], 0.03);
@@ -607,21 +647,42 @@ function cabInterior(b: Builder, k: Kit): void {
 
 // ---- rear unit ---------------------------------------------------------------
 
-function rearFrame(b: Builder, k: Kit): void {
+function rearFrame(b: Builder, d: Builder, k: Kit): void {
   // Rails from the hitch ring back past the bogie.
   for (const s of [-1, 1]) b.box(k.darkSteel, [0.24, 0.46, 5.0], [s * 0.52, 1.2, -0.42]);
   b.box(k.darkSteel, [1.3, 0.4, 0.4], [0, 1.2, -2.35]);
   b.box(k.darkSteel, [1.3, 0.35, 0.3], [0, 1.25, 2.05]);
-  // The hitch ring and its neck (the oscillation tube).
+  // The hitch ring (on the yoke's vertical pin) and its neck, the oscillation tube, which turns in a
+  // bearing housing bolted to the front of the rear frame: the two units roll against each other
+  // about it, so all six wheels keep to rough ground.
   b.cyl(k.darkSteel, 0.34, 0.34, 0.42, [0, 1.22, -ADT.lr]);
-  b.cyl(k.darkSteel, 0.24, 0.24, 0.8, [0, 1.22, -ADT.lr + 0.45], [Math.PI / 2, 0, 0], 16);
+  b.cyl(k.darkSteel, 0.24, 0.24, 0.5, [0, 1.22, -ADT.lr + 0.42], [Math.PI / 2, 0, 0], 16);
+  b.cyl(k.darkSteel, 0.47, 0.47, 0.05, [0, 1.22, -ADT.lr + 0.69], [Math.PI / 2, 0, 0], 28);
+  b.cyl(k.darkSteel, 0.4, 0.4, 0.34, [0, 1.22, -ADT.lr + 0.88], [Math.PI / 2, 0, 0], 28);
+  d.boltRing(k.steel, [0, 1.22, -ADT.lr + 0.665], 'z', -1, 0.42, 16, 0.035);
+  d.cyl(k.darkSteel, 0.08, 0.08, 0.04, [0, 1.22, -ADT.lr + 0.64], [Math.PI / 2, 0, 0], 12);
+  // Hoist cylinders' trunnion brackets on the rails, and their hoses down from the frame.
+  for (const s of [-1, 1]) {
+    for (const dz of [-0.17, 0.17]) b.box(k.darkSteel, [0.3, 0.3, 0.05], [s * 0.72, 0.98, -2.55 + dz]);
+    b.cyl(k.chrome, 0.06, 0.06, 0.42, [s * 0.72, 0.98, -2.55], [0, 0, Math.PI / 2], 10);
+    for (const dx of [0, 0.06]) b.hose(k.hose, k.chrome, [[s * (0.5 + dx), 1.45, -2.1], [s * (0.6 + dx), 1.4, -2.3], [s * (0.72 + dx), 1.22, -2.42]], 0.022);
+    // Steering cylinders' eyes on the rear frame.
+    for (const dy of [-0.09, 0.09]) b.box(k.darkSteel, [0.2, 0.03, 0.24], [s * 0.62, 1.12 + dy, -ADT.lr + 0.75]);
+  }
   // Body rests on pads at the front of the frame.
   for (const s of [-1, 1]) b.box(k.rubber, [0.26, 0.1, 0.3], [s * 0.52, ADT.hingeY + BODY.floor - 0.43, ADT.hingeZ + BODY.front + 0.9]);
   for (const s of [-1, 1]) b.box(k.darkSteel, [0.24, 0.32, 0.3], [s * 0.52, 1.58, ADT.hingeZ + BODY.front + 0.9]);
-  // Bogie: walking beams inside the wheels, axle housings across.
+  // Bogie: walking beams inside the wheels on their pivots (bolted caps), axle housings across, each with its tie rod.
   for (const s of [-1, 1]) {
     b.box(k.darkSteel, [0.18, 0.36, 2.5], [s * 0.82, ADT.tyreR, 0], [0, 0, 0], 0.04);
     b.cyl(k.darkSteel, 0.22, 0.22, 0.3, [s * 0.66, ADT.tyreR + 0.05, 0], [0, 0, Math.PI / 2], 16);
+    b.cyl(k.darkSteel, 0.15, 0.15, 0.04, [s * 0.93, ADT.tyreR + 0.05, 0], [0, 0, Math.PI / 2], 16);
+    d.boltRing(k.steel, [s * 0.95, ADT.tyreR + 0.05, 0], 'x', s, 0.1, 6, 0.03);
+  }
+  for (const z of [-ADT.bogie, ADT.bogie]) {
+    const tz = z + 0.3 * Math.sign(z);
+    b.rod(k.darkSteel, [-0.6, 0.83, tz], [0.52, 0.88, tz], 0.04, 8);
+    b.box(k.darkSteel, [0.14, 0.14, 0.14], [0.52, 0.92, tz]);
   }
   for (const z of [-ADT.bogie, ADT.bogie]) {
     b.cyl(k.darkSteel, 0.16, 0.16, 1.9, [0, ADT.tyreR, z], [0, 0, Math.PI / 2], 14);
@@ -693,12 +754,19 @@ function body(b: Builder, k: Kit): void {
     }
     // Rock guard along the top of the side, over the tail.
     b.beam(k.wornSteel, [s * (B.half - 0.1), B.tailSide - 0.05, B.tail - 0.3], [s * (B.half - 0.1), B.tailFloor + 0.05, B.tail - 0.02], 0.08, 0.08);
+    // A rib along the bottom of the side, and the body's prop (the safety strut, stowed) on the left.
+    b.beam(k.yellow, [s * (B.half + 0.04), B.floor - 0.02, B.front + 0.1], [s * (B.half + 0.04), B.floor - 0.02, -0.9], 0.08, 0.14, 0.01);
+    b.beam(k.yellow, [s * (B.half + 0.04), B.floor - 0.02, -0.9], [s * (B.half + 0.04), B.tailFloor - 0.04, B.tail - 0.05], 0.08, 0.14, 0.01);
+    // Spill plates: the side's top edge turned out a little over the tail, where the load slides off.
+    b.box(k.yellow, [0.12, 0.02, 0.9], [s * (B.half + 0.04), B.tailSide + 0.11, B.tail - 0.5], [0, 0, s * -0.5]);
   }
+  b.box(k.darkSteel, [0.08, 0.08, 0.9], [-0.35, B.floor - 0.34, -2.3]);
   // Headboard with a short canopy over the hitch (short enough to clear the cab at full lock), stiffened outside.
   const head = B.side + 0.25;
   b.box(k.yellow, [2 * B.half, head - (B.floor - 0.12), 0.12], [0, (head + B.floor - 0.12) / 2, B.front - 0.06]);
   b.box(k.yellow, [2 * B.half + 0.1, 0.1, 0.24], [0, head + 0.02, B.front - 0.09], [0.12, 0, 0], 0.02);
   for (const x of [-1.1, 0, 1.1]) b.box(k.yellow, [0.14, head - B.floor, 0.12], [x, (head + B.floor) / 2 - 0.05, B.front - 0.18]);
+  for (const y of [B.floor + 0.9, B.floor + 1.8]) b.box(k.yellow, [2 * B.half - 0.1, 0.1, 0.1], [0, y, B.front - 0.17]);
   // Underframe: two rails that sit on the frame's pads, a cross member for the hoist pins, the hinge lugs.
   for (const s of [-1, 1]) {
     b.box(k.darkSteel, [0.22, 0.28, -B.front - 0.5], [s * 0.52, B.floor - 0.24, (B.front + 0.4) / 2 + 0.05]);
@@ -731,11 +799,68 @@ function heapGeometry(): BufferGeometry {
   return g;
 }
 
-/** One tyre (lugged tread, sidewalls, rim, hub), axle along x, centred on the origin; a geometry per material. */
-export function tyreParts(k: Kit, r = ADT.tyreR, w = ADT.tyreW): Array<{ geo: BufferGeometry; mat: Material }> {
+/**
+ * The sidewall: dark rubber with the size and the generic markings moulded in
+ * (no maker's name), the size over the top and the construction under the
+ * bottom, as on an earthmover tyre. One texture per size, shared by every
+ * wheel; it maps onto the sidewall disc (UVs 0..1 across its radius).
+ */
+const SIDEWALLS = new Map<string, MeshStandardMaterial>();
+function sidewallMaterial(size: string, r: number): MeshStandardMaterial {
+  const known = SIDEWALLS.get(size);
+  if (known) return known;
+  const N = 1024;
+  const tex = canvasTex(N, N, (g) => {
+    g.fillStyle = '#1b1b1b';
+    g.fillRect(0, 0, N, N);
+    const c = N / 2;
+    const px = (m: number) => (m / r) * c;
+    // Moulded rings: the bead seat and the line where the tread's shoulder starts.
+    g.strokeStyle = '#262626';
+    for (const [rr, lw] of [
+      [0.64 * r, 10],
+      [0.94 * r, 6],
+    ] as const) {
+      g.lineWidth = lw;
+      g.beginPath();
+      g.arc(c, c, px(rr), 0, Math.PI * 2);
+      g.stroke();
+    }
+    g.fillStyle = '#4a4a48';
+    g.textAlign = 'center';
+    g.textBaseline = 'alphabetic';
+    /** Letters round an arc: over the top (reading clockwise) or under the bottom (reading left to right, upright). */
+    const arc = (text: string, rad: number, size: number, top: boolean) => {
+      g.font = `700 ${size}px system-ui, sans-serif`;
+      const widths = [...text].map((ch) => g.measureText(ch).width + size * 0.06);
+      const total = widths.reduce((a, b) => a + b, 0);
+      let at = -total / 2;
+      for (let i = 0; i < widths.length; i++) {
+        const mid = at + widths[i] / 2;
+        at += widths[i];
+        const a = top ? mid / rad : Math.PI - mid / rad;
+        g.save();
+        g.translate(c + Math.sin(a) * rad, c - Math.cos(a) * rad);
+        g.rotate(top ? a : a - Math.PI);
+        g.fillText([...text][i], 0, top ? 0 : size * 0.75);
+        g.restore();
+      }
+    };
+    arc(size, px(0.79 * r), 74, true);
+    arc('RADIAL · TUBELESS · L-3 · ★★', px(0.79 * r), 40, false);
+    arc('MINE USE ONLY', px(0.705 * r), 26, true);
+  });
+  const mat = new MeshStandardMaterial({ map: tex, bumpMap: tex, bumpScale: 1.5, roughness: 0.9 });
+  mat.name = 'tyre-sidewall';
+  SIDEWALLS.set(size, mat);
+  return mat;
+}
+
+/** One tyre (lugged tread, sidewalls with their markings, rim, hub), axle along x, centred on the origin; a geometry per material. */
+export function tyreParts(k: Kit, r = ADT.tyreR, w = ADT.tyreW, size = '29.5R25'): Array<{ geo: BufferGeometry; mat: Material }> {
   const b = new Builder(1);
   b.add(k.tyre, new CylinderGeometry(r - 0.04, r - 0.04, w, 48, 1, true).rotateZ(Math.PI / 2), undefined, true);
-  // Chunky lugs in a chevron, staggered left and right.
+  // Chunky lugs in a chevron, staggered left and right, running over the shoulders.
   const n = 26;
   for (let i = 0; i < n; i++) {
     const a = (i / n) * Math.PI * 2;
@@ -743,15 +868,26 @@ export function tyreParts(k: Kit, r = ADT.tyreR, w = ADT.tyreW): Array<{ geo: Bu
       const m = new Matrix4().makeRotationX(a + (s > 0 ? Math.PI / n : 0));
       m.multiply(xf([s * w * 0.24, r - 0.035, 0], [0, s * 0.42, 0]));
       b.add(k.tyre, new BoxGeometry(w * 0.48, 0.085, 0.15), m);
+      // The lug's shoulder block, wrapping down onto the sidewall.
+      const sh = new Matrix4().makeRotationX(a + (s > 0 ? Math.PI / n : 0));
+      sh.multiply(xf([s * (w / 2 - 0.02), r - 0.1, 0.02]));
+      b.add(k.tyre, new BoxGeometry(0.06, 0.12, 0.13), sh);
     }
   }
+  // Sidewalls with their markings; the bead's bulge in the same material (a plain patch of the texture).
+  const wall = sidewallMaterial(size, r - 0.03);
   for (const s of [-1, 1]) {
-    b.add(k.rubber, new CircleGeometry(r - 0.03, 40), xf([(s * w) / 2, 0, 0], [0, (s * Math.PI) / 2, 0]));
-    b.add(k.rubber, new TorusGeometry(r - 0.1, 0.07, 6, 40), xf([(s * w) / 2 - s * 0.02, 0, 0], [0, Math.PI / 2, 0]));
+    b.add(wall, new CircleGeometry(r - 0.03, 40), xf([(s * w) / 2, 0, 0], [0, (s * Math.PI) / 2, 0]), true);
+    const bead = new TorusGeometry(r - 0.1, 0.07, 6, 40);
+    const uv = bead.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.02, 0.02);
+    b.add(wall, bead, xf([(s * w) / 2 - s * 0.02, 0, 0], [0, Math.PI / 2, 0]), true);
   }
-  // Rim and hub on the outer face (-x), wheel nuts round it.
+  // Rim and hub on the outer face (-x): the rim's lock ring and valve stem, the hub, wheel nuts round it.
   b.add(k.yellow, new CircleGeometry(r * 0.6, 28), xf([-w / 2 - 0.03, 0, 0], [0, -Math.PI / 2, 0]));
   b.add(k.yellow, new CylinderGeometry(r * 0.6, r * 0.6, 0.1, 28, 1, true).rotateZ(Math.PI / 2), xf([-w / 2 + 0.02, 0, 0]));
+  b.add(k.yellow, new TorusGeometry(r * 0.6 - 0.02, 0.022, 6, 36), xf([-w / 2 - 0.035, 0, 0], [0, Math.PI / 2, 0]));
+  b.cyl(k.darkSteel, 0.012, 0.012, 0.09, [-w / 2 - 0.06, r * 0.5, 0.06], [0, 0, Math.PI / 2 - 0.4], 6);
   b.cyl(k.darkSteel, 0.24, 0.24, 0.16, [-w / 2 - 0.08, 0, 0], [0, 0, Math.PI / 2], 16);
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
