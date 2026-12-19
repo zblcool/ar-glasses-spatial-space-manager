@@ -115,6 +115,25 @@ export const LOADER_WORK_REF = {
   lowerTime: { label: 'loader lower time (empty, floating down)', lo: 1.8, hi: 4.8, unit: 's', source: 'the same sheets: 1.8, 4.6 and 4.8 s' },
 } satisfies Record<string, RefRange>;
 
+/**
+ * The loader (about 30 t, 5.5–6.5 m3 rock bucket, 26.5R25 tyres: the class that loads 40 t articulated
+ * trucks in three or four passes). Spans of five or six machines' spec sheets; the arms are the
+ * class's high-lift arrangement, the one fitted for loading trucks of this height (the bucket must clear
+ * the body's 3.18 m sides).
+ */
+export const LOADER_REF = {
+  wheelbase: { label: 'wheelbase', lo: 3.4, hi: 3.8, unit: 'm', source: 'spec sheets of five loaders of the class: 3.40, 3.45, 3.55, 3.57 and 3.80 m' },
+  tread: { label: 'tread (tyre centres)', lo: 2.2, hi: 2.45, unit: 'm', source: 'two loaders of the class: 2.23 and 2.44 m' },
+  widthOverTyres: { label: 'width over the tyres', lo: 2.85, hi: 3.1, unit: 'm', source: 'two loaders of the class: 2.89 and 3.02 m' },
+  cabTop: { label: 'height to the top of the cab', lo: 3.45, hi: 3.85, unit: 'm', source: 'five loaders of the class: 3.48, 3.50, 3.57, 3.59 and 3.83 m' },
+  bucketWidth: { label: 'bucket width', lo: 3.1, hi: 3.5, unit: 'm', source: 'a loader of the class: 3.17 m (rock buckets of the class span about 3.2–3.4 m)' },
+  lengthBucketDown: { label: 'overall length, bucket on the ground', lo: 8.6, hi: 9.4, unit: 'm', source: 'four loaders of the class: 8.60, 8.97, 9.02 and 9.35 m' },
+  hingePinMax: { label: 'hinge pin height at full lift (high lift)', lo: 4.7, hi: 4.85, unit: 'm', source: 'high-lift arms on two loaders of the class: 4.760 and 4.775 m (their standard arms: 4.22–4.59 m)' },
+  dumpClearance: { label: 'dump clearance at full lift, 45° tipped (high lift)', lo: 3.35, hi: 3.6, unit: 'm', source: 'high-lift arms on two loaders of the class: 3.493 and 3.508 m (standard arms: 3.00–3.29 m)' },
+} satisfies Record<string, RefRange>;
+
+export type LoaderDims = { [K in keyof typeof LOADER_REF]: number };
+
 /** Figures within the class's span. */
 export function compareRanges<T extends Record<string, RefRange>>(ref: T, model: { [K in keyof T]: number }): Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }> {
   return Object.entries(ref).map(([key, f]) => {

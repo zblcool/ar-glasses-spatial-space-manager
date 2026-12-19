@@ -124,7 +124,7 @@ const BACK_TOL = { along: 1.5, across: 1.6, yaw: (12 * Math.PI) / 180 };
 /** Reversing faster than this (m/s) in the last 15 m to the stop costs. */
 const REVERSE_SLOW = 6 / 3.6;
 /** Loader to the truck: from the body's centreline to the loader's hinge, and back to where it waits. */
-const LOADER_OUT = 4.94;
+const LOADER_OUT = 4.82;
 const LOADER_BACK = 7;
 
 type Phase = 'toLoader' | 'loading' | 'loaded' | 'toDump' | 'backing' | 'dumping' | 'done';

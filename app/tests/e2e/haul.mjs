@@ -116,6 +116,7 @@ export async function haul(browser, url, r, cycles = 3) {
     });
     await flush();
     r.check((await phase()) === 'loading', `load ${c + 1}: spotted, the loader comes`, await page.evaluate(() => window.__st()));
+    await page.evaluate(() => (window.__vow.mine.bucketWatch = { min: Infinity, over: 0 }));
     // Loading (four passes).
     for (let i = 0; i < 40 && (await phase()) !== 'loaded'; i++) await page.evaluate(() => window.__wait(8, () => window.__vow.mine.haul.phase === 'loaded'));
     await flush();
@@ -139,6 +140,14 @@ export async function haul(browser, url, r, cycles = 3) {
     await flush();
     r.check(pay.after >= 35 && pay.after <= 41.1, `load ${c + 1}: payload in the band (${pay.before.toFixed(1)} → ${pay.after.toFixed(1)} t)`);
     if (c === 1) r.check(pay.before > 41.05 && pay.after < pay.before, 'load 2: overloaded, horn, skimmed back into the band', JSON.stringify(pay));
+    // The loader's bucket never goes through the body's sides, tipping or skimming (its arms and bucket
+    // are the class's high-lift ones: realism.mjs).
+    const bw = await page.evaluate(() => {
+      const w = window.__vow.mine.bucketWatch;
+      window.__vow.mine.bucketWatch = null;
+      return w;
+    });
+    r.check(bw.over > 30 && bw.min > 0, `load ${c + 1}: the loader's bucket stays over the body's sides (lowest ${(bw.min * 100).toFixed(0)} cm above them, over them ${bw.over} frames)`, JSON.stringify(bw));
     // Pull away, then follow the route to the dump: into the bay, or past the square or slot to back in.
     const kind = kinds[c];
     const back = await page.evaluate((kind) => {

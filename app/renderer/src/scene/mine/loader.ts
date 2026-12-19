@@ -9,7 +9,7 @@ import { Strut } from './vehicles';
 import type { Obstacle } from './vehicle';
 
 /**
- * A wheel loader (generic 25 t class, about 6 m3 bucket) that loads the
+ * A wheel loader (generic 30 t class, about 5.5 m3 rock bucket) that loads the
  * articulated truck in the haul drill. It is not driven: it runs the loading
  * cycle a loader operator would, the V pattern. It digs at the muck pile,
  * backs out turning, drives forward to the truck's side raising the arms,
@@ -28,23 +28,34 @@ export const LOADER = {
   tyreR: 0.92,
   tyreW: 0.62,
   /**
-   * Lift arm pivot (front unit frame) and length to the bucket pin: a high-lift arm, so at full
-   * lift the bucket's teeth stay over the truck's side (about 3.6 m) as it tips.
+   * Lift arm pivot (front unit frame) and length to the bucket pin: the class's high-lift arm, the hinge
+   * pin 4.8 m up at full lift and the teeth 3.4 m up tipped 45° (reference.ts, LOADER_REF), so they stay
+   * over the truck's 3.18 m sides as it tips.
    */
   pivotY: 2.4,
   pivotZ: 0.95,
-  arm: 3.5,
+  arm: 3.2,
   bucketW: 3.3,
 };
 
+/** Height to the top of the cab's roof (rear unit frame: from the ground), as the spec sheets give it. */
+export const LOADER_CAB_TOP = 3.52;
+
 /** Arm angles (rad, + up) and bucket angles (to the ground, + rolled back). */
-export const ARM_LOW = -0.56;
-const ARM_CARRY = -0.38;
-export const ARM_DUMP = 0.88;
-const ARM_SKIM = 0.6;
+export const ARM_LOW = -0.754;
+const ARM_CARRY = -0.542;
+export const ARM_DUMP = 0.848;
+const ARM_SKIM = 0.534;
 const BUCKET_DIG = -0.05;
 export const BUCKET_CARRY = 0.72;
 export const BUCKET_DUMP = -0.68;
+/**
+ * Coming in to the truck, it stops 3 m short (braking for it) until the arms are this high (rad): the
+ * hinge pin 3.8 m up, the bucket's underside (rolled back) clear of the body's 3.18 m sides before the
+ * teeth reach them (with the arms low they reach about 5.6 m ahead of the hitch).
+ */
+const ARM_CLEAR = 0.45;
+const ARM_CLEAR_LEFT = 3;
 /** Tipped no further forward than this as it backs away from the truck (teeth up, clear of the side). */
 const BUCKET_CLEAR = -0.1;
 /**
@@ -74,7 +85,7 @@ const ZBAR = {
   lowDir: Math.atan2(-0.1, -0.48),
   lever: [0.45, 0.1] as const,
   /** The bucket's angle against the arms it is drawn for (rad): rolled back most low down, tipped most at the top. */
-  range: [-1.58, 1.3] as const,
+  range: [-1.56, 1.5] as const,
 };
 const rotYZ = (t: number, y: number, z: number): [number, number] => [y * Math.cos(t) - z * Math.sin(t), y * Math.sin(t) + z * Math.cos(t)];
 /** The lever's pin (arm frame) for a bucket angle against the arms. */
@@ -297,13 +308,13 @@ export class Loader {
     bucket(bb, kit);
     this.bucket.add(bb.build('loader-bucket'));
     this.heap = new Mesh(new SphereGeometry(1, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), new MeshStandardMaterial({ color: '#8d7a66', roughness: 0.96 }));
-    this.heap.position.set(0, -0.42, -0.72);
+    this.heap.position.set(0, -0.07, -0.67);
     this.heap.scale.set(1.5, 0.5, 0.72);
     this.heap.castShadow = this.heap.receiveShadow = true;
     this.heap.name = 'loader-load';
     this.heap.visible = false;
     this.bucket.add(this.heap);
-    this.lipAt.position.set(0, -0.45, -1.55);
+    this.lipAt.position.set(0, -0.1, -1.45);
     this.bucket.add(this.lipAt);
 
     // Wheels.
@@ -335,10 +346,10 @@ export class Loader {
       return o;
     };
     for (const s of [-1, 1]) {
-      this.struts.push(new Strut(kit, this.group, anchor(this.front, [s * 0.56, 0.85, -0.2]), anchor(this.armPivot, [s * 0.6, 0.02, -0.7]), 0.12, 1.27, 1.09, `arm lift ${s < 0 ? 'L' : 'R'}`));
+      this.struts.push(new Strut(kit, this.group, anchor(this.front, [s * 0.56, 0.85, -0.2]), anchor(this.armPivot, [s * 0.6, 0.02, -0.7]), 0.12, 1.2, 1.14, `arm lift ${s < 0 ? 'L' : 'R'}`));
       this.struts.push(new Strut(kit, this.group, anchor(this.front, [s * 0.65, 1.0, 0.9]), anchor(this.rear, [s * 0.7, 1.0, -0.8]), 0.07, 1.28, 1.11, `steering ${s < 0 ? 'L' : 'R'}`));
     }
-    this.struts.push(new Strut(kit, this.group, anchor(this.front, [0, 1.7, 0.4]), anchor(this.crank, [0, 0.58, 0.16]), 0.12, 1.49, 1.3, 'bucket tilt'));
+    this.struts.push(new Strut(kit, this.group, anchor(this.front, [0, 1.7, 0.4]), anchor(this.crank, [0, 0.58, 0.16]), 0.12, 1.38, 1.36, 'bucket tilt'));
     // The Z-bar's link, crank bottom to the bucket's top.
     this.crank.add(this.linkA);
     this.linkA.position.set(0, ZBAR.low * Math.cos(ZBAR.lowDir), ZBAR.low * Math.sin(ZBAR.lowDir));
@@ -558,6 +569,8 @@ export class Loader {
     const left = seg.length - this.s;
     let want = Math.min(vmax, 0.6 + Math.sqrt(2 * 1.2 * Math.max(0, left)), 0.8 + this.s * 1.4);
     if (this.hold && toTruck) want = 0;
+    // The last stretch to the truck waits for the arms: the bucket comes in over the side, never at it.
+    if (toTruck && this.arm < ARM_CLEAR) want = Math.min(want, Math.sqrt(2 * 2 * Math.max(0, left - ARM_CLEAR_LEFT)));
     const v = Math.abs(this.v);
     const nv = v + clamp(want - v, -2.2 * dt, 1.4 * dt);
     this.v = nv * seg.dir;
@@ -774,14 +787,16 @@ function arms(b: Builder, k: Kit): void {
 function bucket(b: Builder, k: Kit): void {
   const W = LOADER.bucketW;
   // Side profile (z, y) about the pin: lip, floor, curved back, top, spill guard.
+  // The pins sit low on the back, just above the floor, as on a Z-bar loader's bucket (so the teeth
+  // drop little below them as it tips, and reach out ahead).
   const shell: Array<[number, number]> = [
-    [-1.55, -0.45],
-    [-0.2, -0.53],
-    [0.1, -0.33],
-    [0.2, 0.1],
-    [0.14, 0.55],
-    [-0.12, 0.86],
-    [-0.58, 0.96],
+    [-1.45, -0.1],
+    [-0.2, -0.18],
+    [0.1, 0.02],
+    [0.2, 0.45],
+    [0.14, 0.9],
+    [-0.12, 1.21],
+    [-0.58, 1.31],
   ];
   for (let i = 0; i + 1 < shell.length; i++) {
     const [z0, y0] = shell[i];
@@ -794,21 +809,21 @@ function bucket(b: Builder, k: Kit): void {
     const [z1, y1] = shell[i + 1];
     b.beam(k.yellow, [0, y0, z0 + 0.04], [0, y1, z1 + 0.04], W - 0.04, 0.03);
   }
-  const side: Array<[number, number]> = [...shell, [-1.55, -0.45]];
+  const side: Array<[number, number]> = [...shell, shell[0]];
   for (const s of [-1, 1]) b.add(k.yellow, prismX(side.slice(0, -1), s * (W / 2) - 0.04, s * (W / 2) + 0.04));
   // Cutting edge, bolted on; teeth on welded adapters, each tip pinned; segments between the teeth.
-  b.box(k.bladeSteel, [W, 0.06, 0.22], [0, -0.47, -1.48]);
+  b.box(k.bladeSteel, [W, 0.06, 0.22], [0, -0.12, -1.38]);
   for (let i = 0; i < 9; i++) {
     const x = -W / 2 + 0.2 + (i * (W - 0.4)) / 8;
-    b.box(k.darkSteel, [0.12, 0.1, 0.3], [x, -0.46, -1.52], [0, 0, 0], 0.02);
-    b.add(k.bladeSteel, new CylinderGeometry(0.03, 0.08, 0.26, 6).rotateX(-Math.PI / 2), xf([x, -0.46, -1.78]));
-    b.cyl(k.darkSteel, 0.018, 0.018, 0.13, [x, -0.46, -1.62], [0, 0, Math.PI / 2], 6);
-    if (i < 8) b.box(k.wornSteel, [(W - 0.4) / 8 - 0.14, 0.04, 0.1], [x + (W - 0.4) / 16, -0.47, -1.62]);
+    b.box(k.darkSteel, [0.12, 0.1, 0.3], [x, -0.11, -1.42], [0, 0, 0], 0.02);
+    b.add(k.bladeSteel, new CylinderGeometry(0.03, 0.08, 0.26, 6).rotateX(-Math.PI / 2), xf([x, -0.11, -1.68]));
+    b.cyl(k.darkSteel, 0.018, 0.018, 0.13, [x, -0.11, -1.52], [0, 0, Math.PI / 2], 6);
+    if (i < 8) b.box(k.wornSteel, [(W - 0.4) / 8 - 0.14, 0.04, 0.1], [x + (W - 0.4) / 16, -0.12, -1.52]);
   }
-  for (let x = -W / 2 + 0.3; x < W / 2 - 0.2; x += 0.3) b.bolt(k.darkSteel, [x, -0.44, -1.42], [0, 1, 0], 0.035);
+  for (let x = -W / 2 + 0.3; x < W / 2 - 0.2; x += 0.3) b.bolt(k.darkSteel, [x, -0.09, -1.32], [0, 1, 0], 0.035);
   // Wear strips under the floor, and side cutters on the bottom corners.
-  for (const x of [-0.9, -0.3, 0.3, 0.9]) b.beam(k.wornSteel, [x, -0.56, -1.4], [x, -0.56, -0.25], 0.1, 0.03);
-  for (const s of [-1, 1]) b.beam(k.wornSteel, [s * (W / 2 + 0.05), -0.4, -1.5], [s * (W / 2 + 0.05), -0.48, -0.3], 0.03, 0.2);
+  for (const x of [-0.9, -0.3, 0.3, 0.9]) b.beam(k.wornSteel, [x, -0.21, -1.3], [x, -0.21, -0.25], 0.1, 0.03);
+  for (const s of [-1, 1]) b.beam(k.wornSteel, [s * (W / 2 + 0.05), -0.05, -1.4], [s * (W / 2 + 0.05), -0.13, -0.3], 0.03, 0.2);
   // Pin bosses (arms) and the link boss on the back.
   for (const s of [-1, 1]) b.box(k.darkSteel, [0.18, 0.4, 0.34], [s * 0.6, 0, 0.1], [0, 0, 0], 0.03);
   b.box(k.darkSteel, [0.24, 0.3, 0.3], [0, 0.45, 0.14], [0, 0, 0], 0.03);
@@ -826,17 +841,17 @@ function rearUnit(b: Builder, glass: Builder, k: Kit): void {
   b.cyl(k.darkSteel, 0.17, 0.17, 2.0, [0, R, 0], [0, 0, Math.PI / 2], 14);
   b.add(k.darkSteel, new SphereGeometry(0.36, 16, 10), xf([0, R, 0.05], [0, 0, 0], [1, 0.85, 1.05]));
   // Engine hood, sloping down to the back; grille and vents.
-  b.add(k.yellow, prismX([[-0.15, 1.3], [-0.15, 2.5], [1.55, 2.42], [2.05, 2.15], [2.1, 1.3]], -0.7, 0.7, 0.05));
+  b.add(k.yellow, prismX([[-0.15, 1.3], [-0.15, 2.5], [1.45, 2.42], [1.9, 2.15], [1.95, 1.3]], -0.7, 0.7, 0.05));
   for (const s of [-1, 1]) for (let i = 0; i < 4; i++) b.box(k.grille, [0.02, 0.5, 0.18], [s * 0.71, 1.9, 0.2 + i * 0.35]);
-  b.box(k.grille, [1.1, 0.62, 0.03], [0, 1.82, 2.12]);
+  b.box(k.grille, [1.1, 0.62, 0.03], [0, 1.82, 1.97]);
   // Counterweight wrapping the back.
-  b.add(k.yellow, prismX([[1.95, 0.6], [1.95, 1.62], [2.42, 1.56], [2.62, 1.2], [2.58, 0.6]], -1.18, 1.18, 0.06));
+  b.add(k.yellow, prismX([[1.8, 0.6], [1.8, 1.62], [2.27, 1.56], [2.47, 1.2], [2.43, 0.6]], -1.18, 1.18, 0.06));
   for (const s of [-1, 1]) {
-    b.box(k.red, [0.16, 0.1, 0.02], [s * 0.95, 1.35, 2.62]);
-    b.box(k.amber, [0.1, 0.1, 0.02], [s * 0.75, 1.35, 2.61]);
+    b.box(k.red, [0.16, 0.1, 0.02], [s * 0.95, 1.35, 2.47]);
+    b.box(k.amber, [0.1, 0.1, 0.02], [s * 0.75, 1.35, 2.46]);
   }
   // Reflective tape across the counterweight.
-  b.box(k.reflector, [1.9, 0.07, 0.006], [0, 0.95, 2.607]);
+  b.box(k.reflector, [1.9, 0.07, 0.006], [0, 0.95, 2.457]);
   // Rear fenders and the steps up to the cab on the left.
   for (const s of [-1, 1]) {
     b.add(k.yellow, prismX([[-0.9, 1.6], [-0.65, 1.95], [0.7, 1.95], [0.95, 1.6], [0.85, 1.55], [-0.8, 1.55]], s * LOADER.track - 0.36, s * LOADER.track + 0.36, 0.02));
@@ -851,13 +866,13 @@ function rearUnit(b: Builder, glass: Builder, k: Kit): void {
     b.rod(k.yellow, [s * 0.92, 2.55, 0.1], [s * 0.92, 2.55, 1.8], 0.02, 8);
     b.rod(k.yellow, [s * 0.92, 2.05, 0.1], [s * 0.92, 2.05, 1.8], 0.016, 8);
     // Work lights on the counterweight's corners.
-    b.box(k.darkSteel, [0.16, 0.12, 0.1], [s * 0.9, 1.66, 2.45]);
-    b.box(k.lens, [0.13, 0.09, 0.01], [s * 0.9, 1.66, 2.505]);
+    b.box(k.darkSteel, [0.16, 0.12, 0.1], [s * 0.9, 1.66, 2.3]);
+    b.box(k.lens, [0.13, 0.09, 0.01], [s * 0.9, 1.66, 2.355]);
   }
   // Fuel filler on the left, its cap; the grille's frame.
   b.cyl(k.darkSteel, 0.06, 0.06, 0.12, [-0.75, 1.6, 1.5], [0, 0, 0], 12);
   b.cyl(k.black, 0.075, 0.075, 0.04, [-0.75, 1.68, 1.5], [0, 0, 0], 14);
-  for (const y of [1.5, 2.14]) b.box(k.yellow, [1.16, 0.05, 0.05], [0, y, 2.13]);
+  for (const y of [1.5, 2.14]) b.box(k.yellow, [1.16, 0.05, 0.05], [0, y, 1.98]);
   // Exhaust stack and the precleaner on the hood.
   b.cyl(k.darkSteel, 0.075, 0.075, 0.75, [0.42, 2.85, 1.05], [0, 0, 0], 12);
   b.cyl(k.darkSteel, 0.12, 0.12, 0.36, [-0.42, 2.66, 0.35], [0, 0, 0], 14);
@@ -865,7 +880,7 @@ function rearUnit(b: Builder, glass: Builder, k: Kit): void {
 
   // Cab over the hinge: posts, roof, glass all round.
   const F = 1.85;
-  const T = 3.42;
+  const T = LOADER_CAB_TOP - 0.1;
   const z0 = -1.72;
   const z1 = -0.12;
   const X = 0.8;

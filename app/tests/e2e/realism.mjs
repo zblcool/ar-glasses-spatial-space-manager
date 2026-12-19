@@ -43,6 +43,7 @@ export async function realism(page, r) {
   await truck(page, r);
   await motion(page, r);
   await stance(page, r);
+  await loaderDims(page, r);
   await cylinders(page, r);
   await silhouettes(page, r);
   await cabLight(page, r);
@@ -174,6 +175,23 @@ async function silhouettes(page, r) {
  * bottoms all the way in, and it fits inside the barrel closed. The loader's Z-bar is a rigid
  * four-bar: its link keeps one length through the whole cycle.
  */
+/**
+ * The loader against its class (R6): wheelbase, tread, width, cab height and bucket width from the
+ * spec sheets' spans, and measured on the model: the length with the bucket on the ground, the hinge
+ * pin's height at full lift and the teeth's clearance tipped 45° there (the class's high-lift arms,
+ * which clear the truck's sides).
+ */
+async function loaderDims(page, r) {
+  const dims = await page.evaluate(() => window.__vow.mine.loaderDims());
+  const off = dims.filter((d) => !d.ok);
+  const f = (k) => dims.find((d) => d.key === k).model.toFixed(2);
+  r.check(
+    dims.length === 8 && off.length === 0,
+    `loader: all eight figures within its class (length ${f('lengthBucketDown')} m bucket down, hinge pin ${f('hingePinMax')} m at full lift, teeth ${f('dumpClearance')} m up tipped 45°, cab ${f('cabTop')} m)`,
+    J(off.length ? off : dims),
+  );
+}
+
 async function cylinders(page, r) {
   const s = await page.evaluate(() => window.__vow.mine.cylinderSweep());
   const bad = s.cylinders.filter((c) => !(c.stroke[0] >= 0 && c.stroke[1] <= 1 && c.rod <= c.barrel && c.max - c.min > 0.15));
@@ -182,7 +200,7 @@ async function cylinders(page, r) {
   const hoist = s.cylinders.find((c) => c.name === 'hoist R');
   const lift = s.cylinders.find((c) => c.name === 'blade lift R');
   r.check(hoist.max - hoist.min > 1.7 && lift.max - lift.min > 0.9, `the long strokes are long: truck hoist ${(hoist.max - hoist.min).toFixed(2)} m, dozer blade lift ${(lift.max - lift.min).toFixed(2)} m`, J({ hoist, lift }));
-  r.check(Math.abs(s.link[0] - s.linkLength) < 0.001 && Math.abs(s.link[1] - s.linkLength) < 0.001 && s.linkLength > 1.3, `the loader's Z-bar link stays ${s.linkLength} m (within 1 mm) through the arm and bucket's whole travel`, J({ link: s.link, set: s.linkLength }));
+  r.check(Math.abs(s.link[0] - s.linkLength) < 0.001 && Math.abs(s.link[1] - s.linkLength) < 0.001 && s.linkLength > 1, `the loader's Z-bar link stays ${s.linkLength} m (within 1 mm) through the arm and bucket's whole travel`, J({ link: s.link, set: s.linkLength }));
   // Turbo lag at the stack: floored from idle, the fuel comes at once and the boost a second later;
   // the stack puffs black meanwhile, then clears; at a steady load, or easing off, it doesn't smoke.
   const t = await page.evaluate(async () => {

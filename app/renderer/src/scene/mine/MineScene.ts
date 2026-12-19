@@ -1,5 +1,6 @@
 import {
   ACESFilmicToneMapping,
+  Box3,
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
@@ -31,9 +32,9 @@ import {
 } from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
-import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, buildAdt, TRUCK_DIMS, TRUCK_RANGES, type AdtModel, type TruckState } from './adt';
+import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, BODY, buildAdt, TRUCK_DIMS, TRUCK_RANGES, type AdtModel, type TruckState } from './adt';
 import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, LIFT_MAX, LIFT_MIN, TILT_MAX, type Dozer } from './dozer';
-import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
+import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, LOADER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
 import { fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
 import { Turbo } from './exhaust';
@@ -68,7 +69,7 @@ import { Rain } from './rain';
 import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type ScenarioAction } from './scenario';
 import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler, HOIST_TIMES } from './hauler';
-import { ARM_DUMP, ARM_LOW, BUCKET_CARRY, BUCKET_DUMP, LOADER_CYCLE, ZBAR_LINK } from './loader';
+import { ARM_DUMP, ARM_LOW, BUCKET_CARRY, BUCKET_DUMP, LOADER, LOADER_CAB_TOP, LOADER_CYCLE, ZBAR_LINK } from './loader';
 import { BAND, HaulDrill } from './haul';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
 import { Workers, type DozerPose, type WorkerEvent, type WorkerScript } from './workers';
@@ -708,6 +709,89 @@ export class MineScene {
   /** Dev: the machine driven, its model's sizes against the reference figures. */
   dims(): DimCheck[] {
     return this.machine === 'truck' ? compareDims(TRUCK_REF, TRUCK_DIMS) : compareDims(DOZER_REF, DOZER_DIMS);
+  }
+
+  /**
+   * Dev: the loader's sizes against its class, measured on the model in the front frame's ground
+   * coordinates (frames straight): the length with the bucket flat on the ground, the hinge pin's
+   * height and the lowest point of the bucket (its teeth) at full lift tipped 45°.
+   */
+  loaderDims(): Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }> {
+    const ld = this.haul.loader;
+    const inv = new Matrix4();
+    const v = new Vector3();
+    const extent = (root: Object3D) => {
+      const b = new Box3();
+      root.traverse((o) => {
+        const m = o as Mesh;
+        if (!m.isMesh || m.name === 'loader-load' || (m as { isInstancedMesh?: boolean }).isInstancedMesh) return;
+        const pos = m.geometry.getAttribute('position');
+        for (let i = 0; i < pos.count; i++) b.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld).applyMatrix4(inv));
+      });
+      return b;
+    };
+    const bucket = ld.group.getObjectByName('loader-bucket')!.parent!;
+    ld.pins(ARM_LOW, 0, 0);
+    inv.copy(ld.frontFrame.matrixWorld).invert();
+    const all = extent(ld.group);
+    ld.pins(ARM_DUMP, -Math.PI / 4, 0);
+    inv.copy(ld.frontFrame.matrixWorld).invert();
+    const pin = bucket.getWorldPosition(new Vector3()).applyMatrix4(inv);
+    const dump = extent(bucket);
+    ld.pins(ld.arm, ld.tilt, ld.yawF - ld.yawR);
+    const r = (x: number) => Math.round(x * 1000) / 1000;
+    return compareRanges(LOADER_REF, {
+      wheelbase: LOADER.lf + LOADER.lr,
+      tread: 2 * LOADER.track,
+      widthOverTyres: 2 * LOADER.track + LOADER.tyreW,
+      cabTop: LOADER_CAB_TOP,
+      bucketWidth: LOADER.bucketW,
+      lengthBucketDown: r(all.max.z - all.min.z),
+      hingePinMax: r(pin.y),
+      dumpClearance: r(dump.min.y),
+    });
+  }
+
+  /**
+   * Dev: while set, every frame the loader's bucket is checked against the driven truck's body sides:
+   * `min` is the lowest any part of the bucket came over a side wall (m above its top, the wall's own
+   * thickness and 3 cm either side; negative is through it), `over` how many frames some of it was over
+   * a wall, `at` and `state` where and when the lowest was.
+   */
+  bucketWatch: { min: number; over: number; at?: number[]; state?: string } | null = null;
+  private readonly bwInv = new Matrix4();
+  private readonly bwV = new Vector3();
+
+  private watchBucket(w: { min: number; over: number; at?: number[]; state?: string }): void {
+    const body = this.adt.group.getObjectByName('adt-body');
+    const bucket = this.haul.loader.group.getObjectByName('loader-bucket')?.parent;
+    if (!body || !bucket) return;
+    const inv = this.bwInv.copy(body.matrixWorld).invert();
+    const v = this.bwV;
+    let low = Infinity;
+    let at: number[] = [];
+    bucket.traverse((o) => {
+      const m = o as Mesh;
+      if (!m.isMesh || m.name === 'loader-load' || !m.geometry) return;
+      const pos = m.geometry.getAttribute('position');
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld).applyMatrix4(inv);
+        const x = Math.abs(v.x);
+        if (x < BODY.inner - 0.03 || x > BODY.half + 0.03 || v.z < BODY.front || v.z > BODY.tail) continue;
+        if (v.y - BODY.side < low) {
+          low = v.y - BODY.side;
+          at = [v.x, v.y, v.z].map((n) => Math.round(n * 100) / 100);
+        }
+      }
+    });
+    if (low < Infinity) {
+      w.over++;
+      if (low < w.min) {
+        w.min = low;
+        w.at = at;
+        w.state = `${this.haul.loader.state} arm ${this.haul.loader.arm.toFixed(2)} tilt ${this.haul.loader.tilt.toFixed(2)}`;
+      }
+    }
   }
 
   /** Dev: the dozer's counted parts (track shoes, rollers) against the reference. */
@@ -1882,6 +1966,7 @@ export class MineScene {
     // The haul drill: the loader, the spot, the payload, the dump.
     if (pit) {
       this.haul.update({ t, dt, truck: k, world: this.world, looking: truckNow && this.gaugesInView(head), guidance: this.guidance.enabled && this.view.mode !== 'table' });
+      if (this.bucketWatch) this.watchBucket(this.bucketWatch);
       if (this.haul.active) for (const [kk, vv] of Object.entries(this.haul.summary())) this.assessment.extra[kk] = vv;
     }
     this.people(t, dt);
