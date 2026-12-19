@@ -599,6 +599,9 @@ function body(b: Builder, d: Builder, k: Kit): void {
     b.box(k.black, [0.16, 0.12, 0.08], [s * 0.6, 1.9, 1.98]);
     b.box(k.lens, [0.13, 0.09, 0.01], [s * 0.6, 1.9, 2.025]);
     d.box(k.darkSteel, [0.2, 0.02, 0.1], [s * 0.6, 1.98, 2.0]);
+    // Under each, a plate with red-and-white reflective tape.
+    b.box(k.darkSteel, [0.5, 0.12, 0.03], [s * 0.6, 1.78, 1.995]);
+    b.box(k.reflector, [0.46, 0.07, 0.006], [s * 0.6, 1.78, 2.013]);
     // Work light on the front of each fender, aimed ahead along the track.
     b.box(k.darkSteel, [0.05, 0.22, 0.05], [s * 1.55, FY + 0.12, -2.0]);
     b.box(k.black, [0.2, 0.15, 0.12], [s * 1.55, FY + 0.28, -2.02], [0, 0, 0], 0.015);

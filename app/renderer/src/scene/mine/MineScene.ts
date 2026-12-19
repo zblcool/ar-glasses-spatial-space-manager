@@ -1,6 +1,8 @@
 import {
   ACESFilmicToneMapping,
   BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
   CircleGeometry,
   Color,
   DirectionalLight,
@@ -10,6 +12,8 @@ import {
   type Material,
   type MeshStandardMaterial,
   MeshBasicMaterial,
+  Points,
+  PointsMaterial,
   PCFShadowMap,
   PerspectiveCamera,
   PMREMGenerator,
@@ -35,7 +39,7 @@ import { DUST_COLOUR, Dust } from './dust';
 import { Ground } from './ground';
 import { DriveInput, type DriveEvent } from './input';
 import { TrackMarks } from './marks';
-import { Kit, SUN_MAP } from './materials';
+import { Kit, RETRO, SUN_MAP } from './materials';
 import { Props } from './props';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
@@ -71,6 +75,35 @@ const SUN_AZIMUTH = 38; // degrees from straight behind (+Z) toward the left (-X
 // At dusk: low (7° up) and further round, so it rakes across the benches and the machines' sides.
 const DUSK_ELEVATION = 7;
 const DUSK_AZIMUTH = 64;
+
+/** Stars on a dome (a couple of thousand, brighter ones fewer), for clear nights; it follows the eye. */
+function starField(): Points {
+  const n = 2200;
+  const pos = new Float32Array(n * 3);
+  const col = new Float32Array(n * 3);
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < n; i++) {
+    // Uniform over the upper hemisphere, from 3° above the horizon.
+    const y = 0.05 + rnd() * 0.95;
+    const a = rnd() * Math.PI * 2;
+    const r = Math.sqrt(1 - y * y);
+    pos.set([Math.cos(a) * r * 4000, y * 4000, Math.sin(a) * r * 4000], i * 3);
+    const b = 0.25 + Math.pow(rnd(), 6) * 0.75;
+    const warm = rnd();
+    col.set([b * (0.85 + warm * 0.15), b * 0.9, b * (1 - warm * 0.15)], i * 3);
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new BufferAttribute(pos, 3));
+  g.setAttribute('color', new BufferAttribute(col, 3));
+  const m = new PointsMaterial({ size: 1.6, sizeAttenuation: false, vertexColors: true, fog: false, depthWrite: false, transparent: true, toneMapped: false });
+  const p = new Points(g, m);
+  p.frustumCulled = false;
+  p.renderOrder = 1001;
+  p.visible = false;
+  p.name = 'stars';
+  return p;
+}
 
 function sunVector(azimuth: number, elevation: number): Vector3 {
   const az = (azimuth * Math.PI) / 180;
@@ -245,6 +278,9 @@ export class MineScene {
   readonly scene = new Scene();
   private readonly cam = new PerspectiveCamera();
   private readonly sun: DirectionalLight;
+  private readonly kit: Kit;
+  /** The night sky: stars, shown on clear nights. */
+  private readonly stars: Points;
   private readonly sunDir: Vector3;
   private readonly sky: Sky;
   private readonly ground: Ground;
@@ -421,6 +457,8 @@ export class MineScene {
     u.cloudSpeed.value = 0.00004;
     u.cloudElevation.value = 0.55;
     this.scene.add(this.sky);
+    this.stars = starField();
+    this.scene.add(this.stars);
     this.scene.fog = new FogExp2(new Color('#bfb6a8'), 0.00042);
 
     // Sunlight with a tight shadow box that follows the dozer: crisp pillar shadows in the cab.
@@ -434,6 +472,7 @@ export class MineScene {
     this.scene.add(this.sun, this.sun.target);
 
     const kit = new Kit();
+    this.kit = kit;
     const gravel = gravelTexture();
     const rock = rockTexture();
     this.textures.push(...kit.textures, gravel, rock);
@@ -670,7 +709,7 @@ export class MineScene {
    * baked shadows (0..1, as its materials get it), and how many machine
    * materials wear at the edges and take that baked sun.
    */
-  lighting(): { time: 'day' | 'dusk' | 'night'; sunElevation: number; sun: number; sky: number; sunAtMachine: number; worn: number; sunMapped: number; map: number[] } {
+  lighting(): { time: 'day' | 'dusk' | 'night'; sunElevation: number; sun: number; sky: number; sunAtMachine: number; worn: number; sunMapped: number; map: number[]; retro: number; stars: boolean; lamps: number; tape: string[] } {
     const w = this.weather;
     const m = this.machine === 'truck' ? this.truck.front : this.vehicle.matrix;
     const p = new Vector3().setFromMatrixPosition(m);
@@ -695,6 +734,16 @@ export class MineScene {
       sunAtMachine: Math.round(this.terrain.sun.visibility(p.x, g + 1.6, p.z) * 100) / 100,
       worn,
       sunMapped: mapped,
+      retro: RETRO.value,
+      stars: this.stars.visible,
+      lamps: this.kit.lens.emissiveIntensity,
+      tape: (() => {
+        const names: string[] = [];
+        this.scene.traverse((o) => {
+          if ((o as Mesh).material === this.kit.reflector) names.push(o.name.split(':')[0]);
+        });
+        return [...new Set(names)].sort();
+      })(),
       map: (() => {
         const im = SUN_MAP.tex.value.image as { width: number; height: number; data: Uint8Array };
         const b = SUN_MAP.box.value;
@@ -1695,8 +1744,10 @@ export class MineScene {
     this.workLights();
     this.publish(t, dt);
     this.sky.position.copy(this.camPos);
+    this.stars.position.copy(this.camPos);
     // On the sand table the mine floats in the room: no sky round it.
     this.sky.visible = this.view.mode !== 'table' && !this.murky && !this.weather.night;
+    this.stars.visible = this.view.mode !== 'table' && !this.murky && this.weather.night;
     this.sky.material.uniforms.time.value = t;
     this.dust.update(dt, this.camPos);
     this.rain.update(dt, this.camPos, this.weather.rain && this.view.mode !== 'table');
@@ -2434,6 +2485,8 @@ export class MineScene {
     const m = truck ? this.truck.front : this.vehicle.matrix;
     const on = this.lights && (truck ? this.truck.engine : this.vehicle.engine) !== 'off';
     const dark = this.weather.night ? 1 : this.weather.fog || this.weather.dust ? 0.5 : this.weather.dusk ? 0.55 : this.weather.rain ? 0.4 : 0.25;
+    // Reflective tape shines back in the lights, the darker the more.
+    RETRO.value = on ? (this.weather.night ? 1 : this.dim ? 0.35 : 0) : 0;
     for (const l of this.spots) {
       l.visible = on;
       if (!on) continue;
@@ -2540,6 +2593,8 @@ export class MineScene {
     const k = dusk ? 0.45 : 1;
     this.sun.intensity = (night ? 0.06 : fog ? 1.3 : rain ? 1.6 : dust ? 2.6 : 4.3) * k;
     this.sun.color.set(night ? '#9fb4ff' : dusk ? (murk ? '#ffb27a' : '#ff8f4a') : dust ? '#ffd2a0' : '#ffe4c2');
+    // Lamps lit after dark: light towers, the trucks' lights, the machines' lamps.
+    this.kit.lens.emissiveIntensity = night ? 2.4 : dusk || murk ? 0.6 : 0.15;
     this.scene.environmentIntensity = (night ? 0.025 : fog ? 0.75 : rain ? 0.6 : dust ? 0.65 : 0.5) * (dusk ? 1.1 : 1);
   }
 

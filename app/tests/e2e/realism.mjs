@@ -87,7 +87,26 @@ async function lighting(page, r) {
     J({ day, dusk, ms }),
   );
   await page.evaluate(() => window.__vow.mine.command({ type: 'weather', night: true }));
+  await frames(page, 2);
   const night = await page.evaluate(() => window.__vow.mine.lighting());
+  // The work lights on (the engine running): the tape shines back; off, it doesn't.
+  const lit = await page.evaluate(async () => {
+    const m = window.__vow.mine;
+    const was = [m.vehicle.engine, m.lights];
+    m.vehicle.engine = 'running';
+    m.lights = true;
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    const on = m.lighting().retro;
+    m.vehicle.engine = was[0];
+    m.lights = was[1];
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+    return { on, off: m.lighting().retro };
+  });
+  r.check(
+    night.stars && !dusk.stars && !day.stars && night.lamps > 1 && day.lamps < 0.5 && lit.on === 1 && lit.off === 0 && ['adt-rear', 'dozer', 'loader-rear'].every((n) => night.tape.includes(n)),
+    `night: stars out, lamps lit (light towers too), and the reflective tape on the dozer, the truck and the loader shines in the work lights (${lit.on}) and not without them`,
+    J({ night, lit }),
+  );
   await page.evaluate(() => window.__vow.mine.command({ type: 'weather', night: false }));
   const back = await page.evaluate(() => window.__vow.mine.lighting());
   r.check(night.time === 'night' && night.sunElevation === 36 && back.time === 'day' && back.sunAtMachine === 1, 'night falling ends dusk (the moon high), and daylight after it puts the sun back', J({ night, back }));

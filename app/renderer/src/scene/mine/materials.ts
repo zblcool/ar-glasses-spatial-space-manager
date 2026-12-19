@@ -1,4 +1,4 @@
-import { Color, DataTexture, DoubleSide, LinearFilter, MeshStandardMaterial, RedFormat, ShaderChunk, UnsignedByteType, Vector4, type Texture } from 'three';
+import { Color, DataTexture, DoubleSide, LinearFilter, MeshStandardMaterial, NearestFilter, RedFormat, RepeatWrapping, SRGBColorSpace, ShaderChunk, UnsignedByteType, Vector4, type Texture } from 'three';
 import { fabricTexture, glassTexture, grilleTexture, matTexture, paintWear, treadPlate, tyreTexture } from './textures';
 
 /**
@@ -19,6 +19,44 @@ function whitePixel(): DataTexture {
   t.magFilter = t.minFilter = LinearFilter;
   t.needsUpdate = true;
   return t;
+}
+
+/**
+ * Reflective tape lights up in your own lights: how strongly (0: lights off or daylight, 1: night
+ * with the work lights on). MineScene sets it with the light; the tape shader reads it.
+ */
+export const RETRO = { value: 0 };
+
+/**
+ * Conspicuity tape: red and white, retroreflective. It sends the light back where it came from, so
+ * from the cab, beside the lights, it shines when it faces you and is near; from the side, not.
+ */
+function retroTape(): MeshStandardMaterial {
+  const data = new Uint8Array(16 * 4);
+  for (let i = 0; i < 16; i++) {
+    const red = Math.floor(i / 4) % 2 === 0;
+    data.set(red ? [196, 22, 18, 255] : [236, 236, 228, 255], i * 4);
+  }
+  const map = new DataTexture(data, 16, 1);
+  map.colorSpace = SRGBColorSpace;
+  map.wrapS = map.wrapT = RepeatWrapping;
+  map.magFilter = NearestFilter;
+  map.needsUpdate = true;
+  const mat = new MeshStandardMaterial({ color: '#ffffff', map, roughness: 0.35, metalness: 0 });
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uRetro = RETRO;
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uRetro;').replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+      {
+        float facing = max(dot(normal, normalize(vViewPosition)), 0.0);
+        float d = length(vViewPosition);
+        totalEmissiveRadiance += diffuseColor.rgb * uRetro * pow(facing, 3.0) * clamp(1600.0 / (d * d + 40.0), 0.0, 8.0);
+      }`,
+    );
+  };
+  mat.customProgramCacheKey = () => 'retro-tape';
+  return mat;
 }
 
 /** Sunlight on this material dimmed by SUN_MAP where it stands (keeps any onBeforeCompile it has). */
@@ -195,6 +233,7 @@ export class Kit {
   readonly concrete: MeshStandardMaterial;
   readonly rust: MeshStandardMaterial;
   readonly hose: MeshStandardMaterial;
+  readonly reflector: MeshStandardMaterial;
 
   constructor() {
     const wear = paintWear();
@@ -252,6 +291,7 @@ export class Kit {
     this.red = new MeshStandardMaterial({ color: '#b3140f', roughness: 0.5 });
     this.orange = new MeshStandardMaterial({ color: '#ff5a0a', roughness: 0.6, side: DoubleSide });
     this.concrete = dirty(new MeshStandardMaterial({ color: '#9b958a', roughness: 0.95 }), { top: 2, dust: 0.6 });
+    this.reflector = retroTape();
     this.rust = dirty(new MeshStandardMaterial({ color: '#7a4a2a', metalness: 0.4, roughness: 0.8 }), { top: 2, dust: 0.5 });
     // Name each material after its field: handy in the inspector and in merged-mesh names.
     // Every one is in the pit's shadows when its machine is.

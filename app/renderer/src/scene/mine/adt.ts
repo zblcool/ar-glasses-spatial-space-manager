@@ -701,6 +701,7 @@ function rearFrame(b: Builder, d: Builder, k: Kit): void {
     b.box(k.darkSteel, [0.5, 0.2, 0.08], [s * 0.85, 1.28, 2.22]);
     b.box(k.red, [0.16, 0.1, 0.02], [s * 0.95, 1.3, 2.27]);
     b.box(k.amber, [0.1, 0.1, 0.02], [s * 0.72, 1.3, 2.27]);
+    b.box(k.reflector, [0.46, 0.045, 0.006], [s * 0.85, 1.21, 2.263]);
   }
   // Hinge brackets at the back for the body's pins.
   for (const s of [-1, 1]) {

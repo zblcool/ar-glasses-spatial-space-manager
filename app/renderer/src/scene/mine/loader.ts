@@ -742,6 +742,8 @@ function rearUnit(b: Builder, glass: Builder, k: Kit): void {
     b.box(k.red, [0.16, 0.1, 0.02], [s * 0.95, 1.35, 2.62]);
     b.box(k.amber, [0.1, 0.1, 0.02], [s * 0.75, 1.35, 2.61]);
   }
+  // Reflective tape across the counterweight.
+  b.box(k.reflector, [1.9, 0.07, 0.006], [0, 0.95, 2.607]);
   // Rear fenders and the steps up to the cab on the left.
   for (const s of [-1, 1]) {
     b.add(k.yellow, prismX([[-0.9, 1.6], [-0.65, 1.95], [0.7, 1.95], [0.95, 1.6], [0.85, 1.55], [-0.8, 1.55]], s * LOADER.track - 0.36, s * LOADER.track + 0.36, 0.02));
