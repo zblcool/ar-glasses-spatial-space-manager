@@ -153,6 +153,10 @@ export interface Dozer {
   /** Stack tip in the dozer frame, for exhaust puffs. */
   exhaust: Vector3;
   update(t: number, dt: number, s: DozerState): void;
+  /** The hydraulic cylinders (blade lift, tilt and brace, ripper). */
+  struts: Strut[];
+  /** Dev: the blade and ripper put at a lift (m), tilt (rad) and ripper (0..1), the cylinders after them. */
+  pins(lift: number, tilt: number, ripper: number): void;
 }
 
 export function buildDozer(kit: Kit): Dozer {
@@ -212,12 +216,14 @@ export function buildDozer(kit: Kit): Dozer {
   const setRipper = ripperLinkage(kit, group, struts);
   for (const s of [-1, 1]) {
     const top = new Object3D();
-    top.position.set(s * 0.9, 2.35, -3.15);
+    // Pinned high on the radiator guard's side and well back, so the cylinder is long enough for its
+    // stroke (about a metre for the blade's 1.75 m of travel), as a real lift cylinder is.
+    top.position.set(s * 0.9, 2.65, -2.15);
     group.add(top);
     const pin = new Object3D();
-    pin.position.set(s * 0.95, 1.66, -4.3);
+    pin.position.set(s * 0.95, 1.56, -4.3);
     moldboard.add(pin);
-    struts.push(new Strut(kit, group, top, pin, 0.105, 0.85));
+    struts.push(new Strut(kit, group, top, pin, 0.105, 1.28, 1.26, `blade lift ${s < 0 ? 'L' : 'R'}`));
     // Tilt cylinder (right) and tilt brace (left): from the push arm up to the blade's top corner.
     const low = new Object3D();
     low.position.set(s * 1.86, 0.92, -2.9).sub(BLADE_PIVOT);
@@ -225,7 +231,7 @@ export function buildDozer(kit: Kit): Dozer {
     const high = new Object3D();
     high.position.set(s * 1.62, 1.78, -4.3);
     moldboard.add(high);
-    struts.push(new Strut(kit, group, low, high, s > 0 ? 0.095 : 0.075, 0.95));
+    struts.push(new Strut(kit, group, low, high, s > 0 ? 0.095 : 0.075, 1.27, 0.56, s > 0 ? 'blade tilt' : 'tilt brace'));
   }
 
   // Joysticks: left drives and steers, right works the blade.
@@ -310,6 +316,14 @@ export function buildDozer(kit: Kit): Dozer {
   return {
     group,
     exhaust: stack.clone().add(new Vector3(0, 0.05, 0)),
+    struts,
+    pins(l: number, tl: number, r: number) {
+      lift.rotation.x = armAngle(l);
+      tilt.rotation.z = tl;
+      setRipper(r);
+      group.updateMatrixWorld(true);
+      for (const s of struts) s.update();
+    },
     update(t: number, dt: number, st: DozerState) {
       const power = Math.max(0, Math.min(1, (st.rpm - 760) / 1100));
       open += (power - open) * Math.min(1, dt * 4);
@@ -697,12 +711,14 @@ function hood(b: Builder, d: Builder, k: Kit): void {
   b.add(k.black, new SphereGeometry(0.165, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), xf([PRE_X, top(PRE_Z) + 0.75, PRE_Z], [0, 0, 0], [1, 0.4, 1]));
   // Lift cylinder mounts on the hood sides (the cylinders move with the blade) and their hoses.
   for (const s of [-1, 1]) {
-    b.box(k.darkSteel, [0.16, 0.24, 0.24], [s * 0.86, 2.35, -3.15]);
-    // Two hoses each: out of the hood side through a bulkhead, looping down to the cylinder's head end.
+    // A trunnion bracket high on the hood side, over the side doors: the cylinder swings on it.
+    b.box(k.darkSteel, [0.1, 0.3, 0.34], [s * 0.83, 2.65, -2.15], [0, 0, 0], 0.02);
+    b.cyl(k.chrome, 0.05, 0.05, 0.2, [s * 0.9, 2.65, -2.15], [0, 0, Math.PI / 2], 10);
+    // Two hoses each: out of the hood side through a bulkhead, looping forward to the cylinder's head end.
     for (const [dy, dz] of [[0, 0], [-0.07, 0.06]]) {
-      b.hose(k.hose, k.steel, [[s * 0.8, 2.5 + dy, -2.75 + dz], [s * 0.9, 2.52 + dy, -2.9 + dz], [s * 1.0, 2.46 + dy, -3.12 + dz], [s * 1.0, 2.36 + dy, -3.3]], 0.02);
+      b.hose(k.hose, k.steel, [[s * 0.8, 2.44 + dy, -1.95 + dz], [s * 0.9, 2.5 + dy, -2.05 + dz], [s * 0.99, 2.55 + dy, -2.25 + dz], [s * 1.0, 2.52 + dy, -2.4]], 0.02);
     }
-    d.box(k.darkSteel, [0.03, 0.12, 0.12], [s * 0.79, 2.47, -2.72]);
+    d.box(k.darkSteel, [0.03, 0.12, 0.12], [s * 0.79, 2.42, -1.95]);
   }
 }
 
@@ -975,7 +991,7 @@ function ripperLinkage(k: Kit, group: Group, struts: Strut[]): (r: number) => vo
     const pin = new Object3D();
     pin.position.set(s * 0.36, 1.18, 2.98);
     frame.add(pin);
-    struts.push(new Strut(k, group, top, pin, 0.07, 0.42));
+    struts.push(new Strut(k, group, top, pin, 0.07, 0.72, 0.4, `ripper ${s < 0 ? 'L' : 'R'}`));
   }
   return (r: number) => {
     const a = RIP_SWING * r;

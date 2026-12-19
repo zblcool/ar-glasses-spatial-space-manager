@@ -150,16 +150,19 @@ export class Dust {
     }
   }
 
-  /** The dozer's stack: thin grey puffs at idle, black and thick under power (0..1). */
-  emitExhaust(tip: Vector3, dt: number, power = 0): void {
-    this.exhaustAcc += dt * (7 + 26 * power);
+  /**
+   * A stack: thin grey puffs at idle, darker and thicker under power (0..1); soot (0..1, turbo lag,
+   * exhaust.ts) makes them black, dense and big for the second or so the turbo takes to catch up.
+   */
+  emitExhaust(tip: Vector3, dt: number, power = 0, soot = 0): void {
+    this.exhaustAcc += dt * (7 + 26 * power + 30 * soot);
     const v = new Vector3();
-    const k = 1 - 0.55 * power;
+    const k = Math.max(0.12, 1 - 0.55 * power - 0.45 * soot);
     const colour: [number, number, number] = [EXHAUST_COLOUR[0] * k, EXHAUST_COLOUR[1] * k, EXHAUST_COLOUR[2] * k];
     while (this.exhaustAcc >= 1) {
       this.exhaustAcc -= 1;
-      v.set((Math.random() - 0.5) * 0.25, 1.5 + Math.random() * 0.5 + power * 2.5, (Math.random() - 0.5) * 0.25);
-      this.emit(tip, v, 2.2 + Math.random() + power * 1.5, 0.1, 0.75 + power * 1.4, 0.16 + power * 0.22, colour, 0.25);
+      v.set((Math.random() - 0.5) * 0.25, 1.5 + Math.random() * 0.5 + power * 2.5 + soot, (Math.random() - 0.5) * 0.25);
+      this.emit(tip, v, 2.2 + Math.random() + power * 1.5 + soot, 0.1, 0.75 + power * 1.4 + soot * 1.6, Math.min(0.62, 0.16 + power * 0.22 + soot * 0.3), colour, 0.25);
     }
   }
 

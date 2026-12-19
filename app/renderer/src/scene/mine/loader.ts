@@ -4,6 +4,7 @@ import { tyreParts } from './adt';
 import { DUST_COLOUR, type Dust } from './dust';
 import type { Kit } from './materials';
 import type { MachineSound } from './traffic';
+import { Turbo } from './exhaust';
 import { Strut } from './vehicles';
 import type { Obstacle } from './vehicle';
 
@@ -37,13 +38,13 @@ export const LOADER = {
 };
 
 /** Arm angles (rad, + up) and bucket angles (to the ground, + rolled back). */
-const ARM_LOW = -0.56;
+export const ARM_LOW = -0.56;
 const ARM_CARRY = -0.38;
-const ARM_DUMP = 0.88;
+export const ARM_DUMP = 0.88;
 const ARM_SKIM = 0.6;
 const BUCKET_DIG = -0.05;
-const BUCKET_CARRY = 0.72;
-const BUCKET_DUMP = -0.68;
+export const BUCKET_CARRY = 0.72;
+export const BUCKET_DUMP = -0.68;
 /** Tipped no further forward than this as it backs away from the truck (teeth up, clear of the side). */
 const BUCKET_CLEAR = -0.1;
 /**
@@ -59,6 +60,55 @@ export const LOADER_CYCLE = {
   dumpTime: (BUCKET_CARRY - BUCKET_DUMP) / BUCKET_RATE,
   lowerTime: (ARM_DUMP - ARM_LOW) / ARM_DOWN,
 };
+
+/**
+ * The Z-bar, in the arms' frame (y up, z along them): the bell crank turns on the cross tube, its
+ * lower pin `low` from there; a rigid link from that pin pulls the bucket round by a lever on the
+ * bucket's back (its pin `lever` in the bucket's frame, about the arm pins). The link's length is set
+ * so it reaches over the bucket's whole travel against the arms (from rolled right back low down to
+ * tipped right out at the top: about 165 degrees), and the crank's angle follows from it (a four-bar).
+ */
+const ZBAR = {
+  crank: [0.32, -1.95] as const,
+  low: 0.6,
+  lowDir: Math.atan2(-0.1, -0.48),
+  lever: [0.45, 0.1] as const,
+  /** The bucket's angle against the arms it is drawn for (rad): rolled back most low down, tipped most at the top. */
+  range: [-1.58, 1.3] as const,
+};
+const rotYZ = (t: number, y: number, z: number): [number, number] => [y * Math.cos(t) - z * Math.sin(t), y * Math.sin(t) + z * Math.cos(t)];
+/** The lever's pin (arm frame) for a bucket angle against the arms. */
+function leverPin(rel: number): [number, number] {
+  const [y, z] = rotYZ(rel, ZBAR.lever[0], ZBAR.lever[1]);
+  return [y, z - LOADER.arm];
+}
+/** The link's length: halfway between the lever pin's nearest and furthest from the crank's pivot. */
+export const ZBAR_LINK = (() => {
+  let lo = Infinity;
+  let hi = 0;
+  for (let i = 0; i <= 100; i++) {
+    const [y, z] = leverPin(ZBAR.range[0] + ((ZBAR.range[1] - ZBAR.range[0]) * i) / 100);
+    const d = Math.hypot(y - ZBAR.crank[0], z - ZBAR.crank[1]);
+    lo = Math.min(lo, d);
+    hi = Math.max(hi, d);
+  }
+  return (lo + hi) / 2;
+})();
+/** The bell crank's turn (rad) that puts its lower pin a link's length from the lever's pin. */
+export function crankAngle(rel: number): number {
+  const [py, pz] = leverPin(clamp(rel, ZBAR.range[0], ZBAR.range[1]));
+  const [cy, cz] = ZBAR.crank;
+  const dy = py - cy;
+  const dz = pz - cz;
+  const d = Math.hypot(dy, dz);
+  const r = ZBAR.low;
+  const a = (r * r - ZBAR_LINK * ZBAR_LINK + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, r * r - a * a));
+  // The pin on the side the crank hangs (below the arms).
+  const ay = cy + (a * dy) / d + (h * dz) / d;
+  const az = cz + (a * dz) / d - (h * dy) / d;
+  return Math.atan2(az - cz, ay - cy) - ZBAR.lowDir;
+}
 const V_FWD = 3.4;
 const V_REV = 2.8;
 /** How long the bucket takes to empty, and to fill at the pile (s). */
@@ -146,8 +196,11 @@ export class Loader {
   private readonly heap: Mesh;
   private readonly wheelsF: Object3D[] = [];
   private readonly wheelsR: Object3D[] = [];
-  private readonly struts: Strut[] = [];
+  /** The hydraulic cylinders (arm lift, steering, the bucket's tilt). */
+  readonly struts: Strut[] = [];
   private readonly link: Mesh;
+  /** Turbo lag: a black puff from the stack as it digs in or lifts (exhaust.ts). */
+  readonly turbo = new Turbo();
   private readonly linkA = new Object3D();
   private readonly linkB = new Object3D();
   private readonly lipAt = new Object3D();
@@ -227,10 +280,11 @@ export class Loader {
     const ab = new Builder(1);
     arms(ab, kit);
     this.armPivot.add(ab.build('loader-arms'));
-    this.crank.position.set(0, 0.32, -1.95);
+    this.crank.position.set(0, ZBAR.crank[0], ZBAR.crank[1]);
     this.armPivot.add(this.crank);
     const cb = new Builder(1);
-    for (const s of [-1, 1]) cb.beam(kit.yellow, [s * 0.14, 0.6, 0.18], [s * 0.14, -0.5, -0.12], 0.07, 0.3, 0.02);
+    const low: V3 = [0, ZBAR.low * Math.cos(ZBAR.lowDir), ZBAR.low * Math.sin(ZBAR.lowDir)];
+    for (const s of [-1, 1]) cb.beam(kit.yellow, [s * 0.14, 0.6, 0.18], [s * 0.14, low[1] - 0.02, low[2] - 0.02], 0.07, 0.3, 0.02);
     cb.cyl(kit.darkSteel, 0.09, 0.09, 0.42, [0, 0, 0], [0, 0, Math.PI / 2], 12);
     this.crank.add(cb.build('loader-crank'));
     this.bucket.position.set(0, 0, -LOADER.arm);
@@ -276,15 +330,15 @@ export class Loader {
       return o;
     };
     for (const s of [-1, 1]) {
-      this.struts.push(new Strut(kit, this.group, anchor(this.front, [s * 0.56, 0.95, -0.2]), anchor(this.armPivot, [s * 0.6, -0.28, -1.3]), 0.12, 1.7));
-      this.struts.push(new Strut(kit, this.group, anchor(this.front, [s * 0.42, 1.0, 1.45]), anchor(this.rear, [s * 0.56, 1.0, -1.15]), 0.07, 0.9));
+      this.struts.push(new Strut(kit, this.group, anchor(this.front, [s * 0.56, 0.85, -0.2]), anchor(this.armPivot, [s * 0.6, 0.02, -0.7]), 0.12, 1.27, 1.09, `arm lift ${s < 0 ? 'L' : 'R'}`));
+      this.struts.push(new Strut(kit, this.group, anchor(this.front, [s * 0.65, 1.0, 0.9]), anchor(this.rear, [s * 0.7, 1.0, -0.8]), 0.07, 1.28, 1.11, `steering ${s < 0 ? 'L' : 'R'}`));
     }
-    this.struts.push(new Strut(kit, this.group, anchor(this.front, [0, 1.72, 0.3]), anchor(this.crank, [0, 0.58, 0.16]), 0.12, 1.6));
+    this.struts.push(new Strut(kit, this.group, anchor(this.front, [0, 1.7, 0.4]), anchor(this.crank, [0, 0.58, 0.16]), 0.12, 1.49, 1.3, 'bucket tilt'));
     // The Z-bar's link, crank bottom to the bucket's top.
     this.crank.add(this.linkA);
-    this.linkA.position.set(0, -0.48, -0.1);
+    this.linkA.position.set(0, ZBAR.low * Math.cos(ZBAR.lowDir), ZBAR.low * Math.sin(ZBAR.lowDir));
     this.bucket.add(this.linkB);
-    this.linkB.position.set(0, 0.72, 0.02);
+    this.linkB.position.set(0, ZBAR.lever[0], ZBAR.lever[1]);
     this.link = new Mesh(new CylinderGeometry(0.09, 0.09, 1, 10).translate(0, 0.5, 0), kit.yellow);
     this.link.castShadow = true;
     this.group.add(this.link);
@@ -487,7 +541,8 @@ export class Loader {
     this.settleOnGround(dt);
     this.pose(dt);
     this.tyreDust(dt);
-    this.dust.emitExhaust(this.v3.setFromMatrixPosition(this.stackAt.matrixWorld), dt, Math.min(1, (this.rpm - 760) / 1000));
+    const power = Math.min(1, (this.rpm - 760) / 1000);
+    this.dust.emitExhaust(this.v3.setFromMatrixPosition(this.stackAt.matrixWorld), dt, power, this.turbo.update(dt, power, this.rpm));
   }
 
   /** Along the current segment: true at its end. Waits while held (only at the truck). */
@@ -530,6 +585,21 @@ export class Loader {
     this.pitch = Math.asin(clamp((this.yF - this.yR) / (LOADER.lf + LOADER.lr), -0.5, 0.5));
   }
 
+  /**
+   * Dev: the arms and bucket at an arm angle and a bucket angle (rad, as `arm` and `tilt`) and the
+   * frames turned against each other (rad); the cylinders after them, and the Z-bar link's length (m).
+   * Put back with the loader's own values after.
+   */
+  pins(arm: number, tilt: number, phi = 0): number {
+    const saved = [this.arm, this.tilt, this.yawF, this.yawR];
+    this.arm = arm;
+    this.tilt = tilt;
+    this.yawR = this.yawF - phi;
+    this.pose(0);
+    [this.arm, this.tilt, this.yawF, this.yawR] = saved;
+    return this.link.scale.y;
+  }
+
   private pose(dt: number): void {
     const fx = this.x - Math.sin(this.yawF) * LOADER.lf;
     const fz = this.z - Math.cos(this.yawF) * LOADER.lf;
@@ -541,7 +611,7 @@ export class Loader {
     this.rear.matrix.compose(this.p.set(rx, this.yR, rz), this.q, this.one);
     this.armPivot.rotation.x = this.arm;
     this.bucket.rotation.x = this.tilt - this.arm;
-    this.crank.rotation.x = -0.55 * (this.tilt - this.arm) + 0.15;
+    this.crank.rotation.x = crankAngle(this.tilt - this.arm);
     for (const w of this.wheelsF) w.rotation.x = this.spin;
     for (const w of this.wheelsR) w.rotation.x = this.spin;
     this.heap.visible = this.fill > 0.04;
@@ -655,6 +725,9 @@ function frontUnit(b: Builder, k: Kit): void {
   }
   b.box(k.yellow, [1.7, 0.45, 0.22], [0, 1.0, -0.72], [0, 0, 0], 0.04);
   b.box(k.darkSteel, [1.4, 0.3, 1.9], [0, 0.82, 0.6]);
+  // Steering cylinders' eyes: a pair of lugs between each side's inner and outer plates, 0.9 m ahead of
+  // the hitch, so the cylinders clear its pin at full lock either way.
+  for (const s of [-1, 1]) for (const dy of [-0.1, 0.1]) b.box(k.darkSteel, [0.18, 0.04, 0.26], [s * 0.64, 1.0 + dy, 0.9]);
   // Hitch: the front frame's upper and lower plates over the rear frame's eyes, the pins' caps bolted on.
   b.cyl(k.darkSteel, 0.2, 0.2, 0.7, [0, 1.0, 1.8], [0, 0, 0], 14);
   for (const [y, sy] of [[1.4, 1], [0.62, -1]] as const) {
@@ -733,13 +806,17 @@ function bucket(b: Builder, k: Kit): void {
   for (const s of [-1, 1]) b.beam(k.wornSteel, [s * (W / 2 + 0.05), -0.4, -1.5], [s * (W / 2 + 0.05), -0.48, -0.3], 0.03, 0.2);
   // Pin bosses (arms) and the link boss on the back.
   for (const s of [-1, 1]) b.box(k.darkSteel, [0.18, 0.4, 0.34], [s * 0.6, 0, 0.1], [0, 0, 0], 0.03);
-  b.box(k.darkSteel, [0.24, 0.3, 0.3], [0, 0.72, 0.12], [0, 0, 0], 0.03);
+  b.box(k.darkSteel, [0.24, 0.3, 0.3], [0, 0.45, 0.14], [0, 0, 0], 0.03);
+  // Its lever: two plates up the back to the link's pin.
+  for (const s of [-1, 1]) b.box(k.yellow, [0.05, 0.5, 0.26], [s * 0.15, 0.3, 0.12], [0, 0, 0], 0.01);
 }
 
 function rearUnit(b: Builder, glass: Builder, k: Kit): void {
   const R = LOADER.tyreR;
   // Frame from the hinge to the counterweight; the rear axle.
   for (const s of [-1, 1]) b.box(k.yellow, [0.18, 0.55, 3.6], [s * 0.5, 1.0, 0.1], [0, 0, 0], 0.02);
+  // The steering cylinders' rod-end lugs on the outside of the frame.
+  for (const s of [-1, 1]) for (const dy of [-0.1, 0.1]) b.box(k.darkSteel, [0.2, 0.04, 0.24], [s * 0.68, 1.0 + dy, -0.8]);
   b.cyl(k.darkSteel, 0.18, 0.18, 0.5, [0, 1.0, -1.8], [0, 0, 0], 14);
   b.cyl(k.darkSteel, 0.17, 0.17, 2.0, [0, R, 0], [0, 0, Math.PI / 2], 14);
   b.add(k.darkSteel, new SphereGeometry(0.36, 16, 10), xf([0, R, 0.05], [0, 0, 0], [1, 0.85, 1.05]));

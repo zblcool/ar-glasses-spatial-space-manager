@@ -182,6 +182,10 @@ export interface AdtModel {
   /** The working rear-view mirrors (the truck driven only; an AI truck's are plain glass). */
   mirrors: Mirrors | null;
   update(t: number, dt: number, st: TruckState, front: Matrix4, rear: Matrix4): void;
+  /** The hydraulic cylinders (hoist, steering). */
+  struts: Strut[];
+  /** Dev: the body at a tip (rad) and the hitch at an angle (rad, front unit left +), at the origin; the cylinders after them. */
+  pins(tip: number, phi: number): void;
 }
 
 /** A builder's small parts as a level that is dropped from DETAIL_FAR away. */
@@ -295,12 +299,16 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
     return o;
   };
   for (const s of [-1, 1]) {
-    const low = anchor(rear, [s * 0.78, 0.98, -2.55]);
-    const high = anchor(hinge, [s * 0.78, 0.22, -3.5]);
-    struts.push(new Strut(kit, group, low, high, 0.11, 3.0));
+    // Hoist: from trunnions low on the front of the rear frame's rails to a lug under the body, just
+    // ahead of the front bogie tyres. Nearly flat with the body down, so a single stage of about 1.9 m
+    // tips it to 70 degrees with the lever arm never under 0.55 m. Barrel and rod are sized from that
+    // sweep (MineScene.cylinderSweep), so the rod never leaves the barrel nor bottoms in it.
+    const low = anchor(rear, [s * 0.78, 1.0, -2.75]);
+    const high = anchor(hinge, [s * 0.78, 0, -1.9]);
+    struts.push(new Strut(kit, group, low, high, 0.11, 2.45, 2.11, `hoist ${s < 0 ? 'L' : 'R'}`));
     const fa = anchor(front, [s * 0.62, 1.12, ADT.lf - 0.85]);
-    const ra = anchor(rear, [s * 0.62, 1.12, -ADT.lr + 0.75]);
-    struts.push(new Strut(kit, group, fa, ra, 0.07, 0.75));
+    const ra = anchor(rear, [s * 0.62, 1.12, -ADT.lr + 1.15]);
+    struts.push(new Strut(kit, group, fa, ra, 0.07, 1.33, 1.14, `steering ${s < 0 ? 'L' : 'R'}`));
   }
 
   // Steering wheel, hoist lever, the selector.
@@ -396,6 +404,16 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
     rear,
     exhaust: new Vector3(STACK[0], STACK[1] + 0.05, STACK[2] - AXLE),
     mirrors,
+    struts,
+    pins(tip, phi) {
+      hinge.rotation.x = tip;
+      front.matrix.identity();
+      // The rear unit hangs off the hitch, turned the other way.
+      const yawR = -phi;
+      rear.matrix.makeRotationY(yawR).setPosition(Math.sin(yawR) * ADT.lr, 0, ADT.lf + Math.cos(yawR) * ADT.lr);
+      group.updateMatrixWorld(true);
+      for (const s of struts) s.update();
+    },
     update(t, dt, st, fm, rm) {
       front.matrix.copy(fm);
       rear.matrix.copy(rm);
@@ -708,11 +726,11 @@ function rearFrame(b: Builder, d: Builder, k: Kit): void {
   d.cyl(k.darkSteel, 0.08, 0.08, 0.04, [0, 1.22, -ADT.lr + 0.64], [Math.PI / 2, 0, 0], 12);
   // Hoist cylinders' trunnion brackets on the rails, and their hoses down from the frame.
   for (const s of [-1, 1]) {
-    for (const dz of [-0.17, 0.17]) b.box(k.darkSteel, [0.3, 0.3, 0.05], [s * 0.72, 0.98, -2.55 + dz]);
-    b.cyl(k.chrome, 0.06, 0.06, 0.42, [s * 0.72, 0.98, -2.55], [0, 0, Math.PI / 2], 10);
-    for (const dx of [0, 0.06]) b.hose(k.hose, k.chrome, [[s * (0.5 + dx), 1.45, -2.1], [s * (0.6 + dx), 1.4, -2.3], [s * (0.72 + dx), 1.22, -2.42]], 0.022);
+    for (const dz of [-0.17, 0.17]) b.box(k.darkSteel, [0.3, 0.3, 0.05], [s * 0.72, 1.0, -2.75 + dz]);
+    b.cyl(k.chrome, 0.06, 0.06, 0.42, [s * 0.72, 1.0, -2.75], [0, 0, Math.PI / 2], 10);
+    for (const dx of [0, 0.06]) b.hose(k.hose, k.chrome, [[s * (0.5 + dx), 1.45, -2.2], [s * (0.6 + dx), 1.38, -2.45], [s * (0.72 + dx), 1.2, -2.62]], 0.022);
     // Steering cylinders' eyes on the rear frame.
-    for (const dy of [-0.09, 0.09]) b.box(k.darkSteel, [0.2, 0.03, 0.24], [s * 0.62, 1.12 + dy, -ADT.lr + 0.75]);
+    for (const dy of [-0.09, 0.09]) b.box(k.darkSteel, [0.2, 0.03, 0.24], [s * 0.62, 1.12 + dy, -ADT.lr + 1.15]);
   }
   // Body rests on pads at the front of the frame.
   for (const s of [-1, 1]) b.box(k.rubber, [0.26, 0.1, 0.3], [s * 0.52, ADT.hingeY + BODY.floor - 0.43, ADT.hingeZ + BODY.front + 0.9]);
@@ -817,9 +835,11 @@ function body(b: Builder, k: Kit): void {
   for (const s of [-1, 1]) {
     b.box(k.darkSteel, [0.22, 0.28, -B.front - 0.5], [s * 0.52, B.floor - 0.24, (B.front + 0.4) / 2 + 0.05]);
     b.box(k.darkSteel, [0.12, 0.42, 0.4], [s * 0.66, 0.1, 0]);
-    b.box(k.darkSteel, [0.26, 0.3, 0.3], [s * 0.78, B.floor - 0.28, -3.5]);
+    // The hoist lug: hangs below the rail to the cylinder's eye.
+    b.box(k.darkSteel, [0.26, 0.44, 0.34], [s * 0.78, 0.1, -1.9]);
+    b.cyl(k.chrome, 0.06, 0.06, 0.32, [s * 0.78, 0, -1.9], [0, 0, Math.PI / 2], 10);
   }
-  b.box(k.darkSteel, [1.9, 0.24, 0.24], [0, B.floor - 0.22, -3.5]);
+  b.box(k.darkSteel, [1.9, 0.24, 0.24], [0, B.floor - 0.22, -1.9]);
   b.box(k.darkSteel, [2 * B.inner, 0.2, 0.2], [0, B.floor - 0.2, -0.95]);
   // Wear plates on the floor, the lower sides and the headboard: scraped bare, dull with fines.
   b.box(k.liner, [2 * B.inner - 0.02, 0.012, B.tail - B.front - 1.0], [0, B.floor + 0.007, (B.front - 0.9) / 2 + 0.45]);

@@ -3,6 +3,7 @@ import {
   CircleGeometry,
   CylinderGeometry,
   Group,
+  Matrix4,
   Mesh,
   Object3D,
   SphereGeometry,
@@ -241,42 +242,66 @@ export class Excavator {
 }
 
 /** A hydraulic cylinder between two anchors: barrel from a, rod from b, both on the a-b line. */
+/**
+ * A hydraulic cylinder between two pins: a barrel of fixed length from the first pin and a chrome rod
+ * of fixed length from the second, sliding in it, so it gets longer by its rod coming out, as a real
+ * one does. Each is sized for its own pins' travel (barrel a little shorter than the pins are apart
+ * at their closest, rod long enough to stay in the barrel at their furthest); `dist` and `stroke`
+ * say where it is, for checking that over a machine's whole range.
+ */
 export class Strut {
+  /** Pin to pin now (m). */
+  dist = 0;
   private readonly barrel: Mesh;
   private readonly rod: Mesh;
   private readonly a = new Vector3();
   private readonly b = new Vector3();
   private readonly inv = new Vector3();
+  private readonly toLocal = new Matrix4();
 
   constructor(
     k: Kit,
     private readonly root: Object3D,
-    private readonly pa: Object3D,
-    private readonly pb: Object3D,
+    readonly pa: Object3D,
+    readonly pb: Object3D,
     radius: number,
-    private readonly len: number,
+    /** The barrel's length (m), from the first pin. */
+    readonly len: number,
+    /** The rod's length (m), from the second pin. */
+    readonly rodLen = len,
+    readonly name = '',
   ) {
     this.barrel = new Mesh(new CylinderGeometry(radius, radius, 1, 12).translate(0, 0.5, 0), k.yellow);
     this.rod = new Mesh(new CylinderGeometry(radius * 0.55, radius * 0.55, 1, 10).translate(0, 0.5, 0), k.chrome);
     for (const m of [this.barrel, this.rod]) m.castShadow = m.receiveShadow = true;
+    this.barrel.scale.set(1, len, 1);
+    this.rod.scale.set(1, rodLen, 1);
     root.add(this.barrel, this.rod);
   }
 
+  /**
+   * Where the rod is: 0 the barrel's end at the far pin (fully in), 1 only a hand of rod left in the
+   * barrel (fully out); outside 0..1 the pins are closer or further apart than it can reach.
+   */
+  get stroke(): number {
+    return (this.dist - this.len) / Math.max(1e-6, this.rodLen - STRUT_OVERLAP);
+  }
+
   update(): void {
-    const toLocal = this.root.matrixWorld.clone().invert();
-    this.a.setFromMatrixPosition(this.pa.matrixWorld).applyMatrix4(toLocal);
-    this.b.setFromMatrixPosition(this.pb.matrixWorld).applyMatrix4(toLocal);
+    this.toLocal.copy(this.root.matrixWorld).invert();
+    this.a.setFromMatrixPosition(this.pa.matrixWorld).applyMatrix4(this.toLocal);
+    this.b.setFromMatrixPosition(this.pb.matrixWorld).applyMatrix4(this.toLocal);
     const d = this.inv.subVectors(this.b, this.a);
-    const dist = d.length();
+    this.dist = d.length();
     d.normalize();
     this.barrel.position.copy(this.a);
     this.barrel.quaternion.setFromUnitVectors(UP, d);
-    this.barrel.scale.set(1, Math.min(this.len, dist * 0.92), 1);
     this.rod.position.copy(this.b);
-    this.rod.quaternion.setFromUnitVectors(UP, d.clone().negate());
-    this.rod.scale.set(1, Math.max(0.1, dist * 0.6), 1);
+    this.rod.quaternion.setFromUnitVectors(UP, d.negate());
   }
 }
+/** The least rod that stays in a cylinder's barrel at full stroke (m). */
+const STRUT_OVERLAP = 0.12;
 const UP = new Vector3(0, 1, 0);
 
 /** Pickup (light vehicle) with a light bar and a tall whip flag. */

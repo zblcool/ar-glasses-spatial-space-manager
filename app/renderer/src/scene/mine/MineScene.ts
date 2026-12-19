@@ -32,10 +32,11 @@ import {
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
 import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, buildAdt, TRUCK_DIMS, TRUCK_RANGES, type AdtModel, type TruckState } from './adt';
-import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, type Dozer } from './dozer';
+import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, LIFT_MAX, LIFT_MIN, TILT_MAX, type Dozer } from './dozer';
 import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
 import { fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
+import { Turbo } from './exhaust';
 import { Ground } from './ground';
 import { DriveInput, type DriveEvent } from './input';
 import { TrackMarks } from './marks';
@@ -43,6 +44,7 @@ import { GLARE, Kit, RETRO, SUN_MAP } from './materials';
 import { CabMount, DOZER_MOUNT, TRUCK_MOUNT } from './mount';
 import { Props } from './props';
 import { SpillRocks } from './spill';
+import type { Strut } from './vehicles';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
 import { DRILL_COUNT, DRILL_INFO, Training } from './training';
@@ -65,7 +67,7 @@ import { Rain } from './rain';
 import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type ScenarioAction } from './scenario';
 import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler, HOIST_TIMES } from './hauler';
-import { LOADER_CYCLE } from './loader';
+import { ARM_DUMP, ARM_LOW, BUCKET_CARRY, BUCKET_DUMP, LOADER_CYCLE, ZBAR_LINK } from './loader';
 import { BAND, HaulDrill } from './haul';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
 import { Workers, type DozerPose, type WorkerEvent, type WorkerScript } from './workers';
@@ -379,6 +381,8 @@ export class MineScene {
   private readonly tmp = new Vector3();
   private readonly tmp2 = new Vector3();
   private readonly dustAcc = [0, 0, 0];
+  /** Turbo lag at each stack: black puffs when the load comes on faster than the boost (exhaust.ts). */
+  private readonly turbo = { dozer: new Turbo(), truck: new Turbo() };
   /** Last blade position the soil saw, and whether that step changed anything. */
   private lastBlade = '';
   private soilBusy = true;
@@ -764,6 +768,74 @@ export class MineScene {
     });
     const deg = (x: number) => r((x * 180) / Math.PI, 1000);
     return { payload: r(k.payload, 100), sagF: r(k.sagF), sagR: r(k.sagR), suspF: r(k.suspF), suspR: r(k.suspR), leanF: deg(k.leanF), leanR: deg(k.leanR), lateral: r(k.lateral, 100), tyres, contact, carry: this.adt.group.getObjectByName('adt-carryback')?.visible === true };
+  }
+
+  /** Dev: each stack's turbo (exhaust.ts): fuel, boost and the soot in the puffs, 0..1. */
+  smoke(): Record<'dozer' | 'truck' | 'loader', { fuel: number; boost: number; soot: number }> {
+    const r = (t: Turbo) => ({ fuel: Math.round(t.fuel * 1000) / 1000, boost: Math.round(t.boost * 1000) / 1000, soot: Math.round(t.soot * 1000) / 1000 });
+    return { dozer: r(this.turbo.dozer), truck: r(this.turbo.truck), loader: r(this.haul.loader.turbo) };
+  }
+
+  /**
+   * Dev: each machine's hydraulic cylinders over its whole range (the dozer's blade lifted and tilted
+   * both ways and its ripper down; the truck's body tipped and its hitch turned both ways; the loader's
+   * arms and bucket over their travel and its frames turned): each cylinder's pins nearest and furthest
+   * apart (m) against its barrel and rod, its stroke at both (0 fully in .. 1 fully out), and the
+   * loader's Z-bar link's length, which should not change. Each machine is put back after.
+   */
+  cylinderSweep(): { cylinders: Array<{ machine: string; name: string; min: number; max: number; barrel: number; rod: number; stroke: [number, number] }>; link: [number, number]; linkLength: number } {
+    const out: Array<{ machine: string; name: string; min: number; max: number; barrel: number; rod: number; stroke: [number, number] }> = [];
+    const r = (x: number) => Math.round(x * 1000) / 1000;
+    const track = (machine: string, struts: Strut[], poses: Array<() => void>) => {
+      const lo = struts.map(() => Infinity);
+      const hi = struts.map(() => 0);
+      for (const pose of poses) {
+        pose();
+        struts.forEach((s, i) => {
+          lo[i] = Math.min(lo[i], s.dist);
+          hi[i] = Math.max(hi[i], s.dist);
+        });
+      }
+      struts.forEach((s, i) => {
+        const at = (d: number) => r((d - s.len) / (s.rodLen - 0.12));
+        out.push({ machine, name: s.name, min: r(lo[i]), max: r(hi[i]), barrel: s.len, rod: s.rodLen, stroke: [at(lo[i]), at(hi[i])] });
+      });
+    };
+    const grid = (a: number, b: number, n: number) => Array.from({ length: n + 1 }, (_, i) => a + ((b - a) * i) / n);
+    // The dozer.
+    const v = this.vehicle;
+    const dz: Array<() => void> = [];
+    for (const l of grid(LIFT_MIN, LIFT_MAX, 10)) for (const tl of grid(-TILT_MAX, TILT_MAX, 6)) dz.push(() => this.dozer.pins(l, tl, 0));
+    for (const rp of grid(0, 1, 10)) dz.push(() => this.dozer.pins(0, 0, rp));
+    const matrix = this.dozer.group.matrix.clone();
+    this.dozer.group.matrix.identity();
+    track('dozer', this.dozer.struts, dz);
+    this.dozer.group.matrix.copy(matrix);
+    this.dozer.pins(v.lift, v.tilt, v.ripper);
+    // The truck.
+    const ad: Array<() => void> = [];
+    for (const tip of grid(0, ADT.tipMax, 14)) for (const phi of grid(-ADT.phiMax, ADT.phiMax, 8)) ad.push(() => this.adt.pins(tip, phi));
+    track('truck', this.adt.struts, ad);
+    this.adt.update(this.t, 0, this.ts, this.truck.front, this.truck.rear);
+    // The loader: its arms and bucket as they go in a cycle (the bucket against the arms within its travel).
+    const ld = this.haul.loader;
+    const lp: Array<() => void> = [];
+    let lmin = Infinity;
+    let lmax = 0;
+    for (const arm of grid(ARM_LOW, ARM_DUMP, 12))
+      for (const tilt of grid(BUCKET_DUMP, BUCKET_CARRY, 12)) {
+        const rel = tilt - arm;
+        if (rel < -1.58 || rel > 1.3) continue;
+        lp.push(() => {
+          const len = ld.pins(arm, tilt);
+          lmin = Math.min(lmin, len);
+          lmax = Math.max(lmax, len);
+        });
+      }
+    for (const phi of grid(-0.7, 0.7, 6)) lp.push(() => ld.pins(ARM_LOW, 0, phi));
+    track('loader', ld.struts, lp);
+    ld.pins(ld.arm, ld.tilt, ld.yawF - ld.yawR);
+    return { cylinders: out, link: [r(lmin), r(lmax)], linkLength: r(ZBAR_LINK) };
   }
 
   /** Dev: the rocks out of the body: how many were let go, and each one now (mine frame, the ground under it). */
@@ -1950,10 +2022,14 @@ export class MineScene {
         this.dust.emit(p, vel, 5 + Math.random() * 4, 0.8, 4 + Math.random() * 3, 0.13, DUST_COLOUR, 0.16);
       }
     }
-    if (k.engine === 'off' && k.rpm < 60) return;
+    if (k.engine === 'off' && k.rpm < 60) {
+      this.turbo.truck.reset();
+      return;
+    }
     let power = Math.max(0, Math.min(1, (k.rpm - 800) / 1100)) * (0.5 + 0.5 * Math.min(1, Math.max(0, k.controls.throttle) + k.payload / ADT.rated));
+    const soot = this.turbo.truck.update(dt, power, k.rpm);
     power = Math.max(power, k.puff * 0.95);
-    this.dust.emitExhaust(p.copy(this.adt.exhaust).applyMatrix4(k.front), k.engine === 'cranking' ? dt * 0.3 : dt, power);
+    this.dust.emitExhaust(p.copy(this.adt.exhaust).applyMatrix4(k.front), k.engine === 'cranking' ? dt * 0.3 : dt, power, soot);
   }
 
   private readonly faults: string[] = [];
@@ -3100,10 +3176,14 @@ export class MineScene {
       }
     }
     // Exhaust: none while off, a wisp on the starter, a black puff as it catches.
-    if (v.engine === 'off' && v.rpm < 60) return;
+    if (v.engine === 'off' && v.rpm < 60) {
+      this.turbo.dozer.reset();
+      return;
+    }
     let power = Math.max(0, Math.min(1, (v.rpm - 800) / 1100)) * (0.5 + 0.5 * Math.min(1, v.load / CAPACITY + v.slip));
+    const soot = this.turbo.dozer.update(dt, power, v.rpm);
     power = Math.max(power, v.puff * 0.95);
-    this.dust.emitExhaust(p.copy(this.dozer.exhaust).applyMatrix4(m), v.engine === 'cranking' ? dt * 0.3 : dt, power);
+    this.dust.emitExhaust(p.copy(this.dozer.exhaust).applyMatrix4(m), v.engine === 'cranking' ? dt * 0.3 : dt, power, soot);
   }
 
   /**

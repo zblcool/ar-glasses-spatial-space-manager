@@ -39,6 +39,66 @@ export async function realism(page, r) {
   await truck(page, r);
   await motion(page, r);
   await stance(page, r);
+  await cylinders(page, r);
+}
+
+/**
+ * The hydraulics (R5): every cylinder is a barrel on one pin and a rod on the other, sized from how far
+ * apart its pins go over everything the machine can do (blade lift and tilt, ripper, hoist, both
+ * articulations, the loader's arms and bucket). The rod stays in the barrel all the way out and never
+ * bottoms all the way in, and it fits inside the barrel closed. The loader's Z-bar is a rigid
+ * four-bar: its link keeps one length through the whole cycle.
+ */
+async function cylinders(page, r) {
+  const s = await page.evaluate(() => window.__vow.mine.cylinderSweep());
+  const bad = s.cylinders.filter((c) => !(c.stroke[0] >= 0 && c.stroke[1] <= 1 && c.rod <= c.barrel && c.max - c.min > 0.15));
+  const names = s.cylinders.map((c) => `${c.machine} ${c.name} ${c.stroke[0]}–${c.stroke[1]}`);
+  r.check(s.cylinders.length === 15 && bad.length === 0, `all ${s.cylinders.length} cylinders keep their rods within the stroke over the machines' whole range of movement (rods fit inside the barrels when closed)`, J({ bad, names }));
+  const hoist = s.cylinders.find((c) => c.name === 'hoist R');
+  const lift = s.cylinders.find((c) => c.name === 'blade lift R');
+  r.check(hoist.max - hoist.min > 1.7 && lift.max - lift.min > 0.9, `the long strokes are long: truck hoist ${(hoist.max - hoist.min).toFixed(2)} m, dozer blade lift ${(lift.max - lift.min).toFixed(2)} m`, J({ hoist, lift }));
+  r.check(Math.abs(s.link[0] - s.linkLength) < 0.001 && Math.abs(s.link[1] - s.linkLength) < 0.001 && s.linkLength > 1.3, `the loader's Z-bar link stays ${s.linkLength} m (within 1 mm) through the arm and bucket's whole travel`, J({ link: s.link, set: s.linkLength }));
+  // Turbo lag at the stack: floored from idle, the fuel comes at once and the boost a second later;
+  // the stack puffs black meanwhile, then clears; at a steady load, or easing off, it doesn't smoke.
+  const t = await page.evaluate(async () => {
+    const { Turbo } = await import('/src/scene/mine/exhaust.ts');
+    const tb = new Turbo();
+    const dt = 0.05;
+    for (let i = 0; i < 100; i++) tb.update(dt, 0.1, 800);
+    const idle = tb.soot;
+    let peak = 0, at = 0, clear = null;
+    for (let i = 1; i <= 120; i++) {
+      const time = i * dt;
+      const soot = tb.update(dt, 0.9, 800 + 1100 * Math.min(1, time / 1.2));
+      if (soot > peak) [peak, at] = [soot, time];
+      if (clear === null && time > at && peak > 0.3 && soot < 0.05) clear = time;
+    }
+    const steady = tb.soot, boost = tb.boost;
+    let off = 0;
+    for (let i = 0; i < 60; i++) off = Math.max(off, tb.update(dt, 0.15, 1900 - 1100 * Math.min(1, (i * dt) / 1)));
+    // The machine being driven floored from a standstill.
+    const mine = window.__vow.mine, cam = window.__vow.camera;
+    const which = mine.machine;
+    const k = which === 'truck' ? mine.truck : mine.vehicle;
+    const from = { x: k.x, z: k.z, yaw: k.yaw };
+    for (let i = 0; i < 60; i++) { mine.drive({ throttle: 0, steer: 0, lift: 0, tilt: 0 }); mine.simulate(cam, 0.05); }
+    const truckIdle = mine.smoke()[which].soot;
+    if (which === 'truck') k.dir = 1;
+    let truckPeak = 0;
+    for (let i = 0; i < 40; i++) { mine.drive({ throttle: 1, steer: 0, lift: 0, tilt: 0 }); mine.simulate(cam, 0.05); truckPeak = Math.max(truckPeak, mine.smoke()[which].soot); }
+    for (let i = 0; i < 60; i++) { mine.drive({ throttle: 1, steer: 0, lift: 0, tilt: 0 }); mine.simulate(cam, 0.05); }
+    const truckOn = mine.smoke()[which];
+    mine.drive(null);
+    if (which === 'truck') k.dir = 0;
+    mine.teleport(from.x, from.z, from.yaw);
+    return { idle, peak, at, clear, steady, boost, off, which, truckIdle, truckPeak, truckOn, engine: k.engine };
+  });
+  r.check(
+    t.idle < 0.01 && t.peak > 0.5 && t.at < 1 && t.clear !== null && t.clear < 2.5 && t.steady < 0.01 && t.boost > 0.85 && t.off < 0.01,
+    `turbo lag: floored from idle the stack puffs black (soot ${t.peak.toFixed(2)} at ${t.at.toFixed(2)} s) and clears by ${t.clear?.toFixed(1)} s as the boost catches up; steady or easing off, no smoke`,
+    J(t),
+  );
+  r.check(t.truckIdle < 0.05 && t.truckPeak > 0.25 && t.truckOn.soot < 0.1, `the ${t.which} floored from a standstill puffs black (${t.truckPeak.toFixed(2)}) and runs clean once spooled (${t.truckOn.soot})`, J(t));
 }
 
 /**
