@@ -73,6 +73,22 @@ const DROP_LOOK = 1.3;
 const DROP_MAX = 1.2;
 const CRANK_T = 1.6;
 const CATCH_T = 1.2;
+/**
+ * How far each unit settles at the rated payload (m): the tyres flatten a little (the unit goes
+ * down on them) and the suspension gives (the frame comes down over the wheels). Most of the load
+ * is on the bogie. An estimate from the tyres' load and deflection, not a spec-sheet figure.
+ */
+export const SAG = { frontTyre: 0.012, front: 0.012, rearTyre: 0.035, rear: 0.03 };
+/**
+ * How far each unit leans out of a turn (rad per m/s^2 across), and the most it leans: the rear
+ * unit more when loaded (its weight high in the body). About 5 degrees a g for the front.
+ */
+export const LEAN = { front: 0.009, rear: 0.006, rearLoaded: 0.005, max: 0.05 };
+/**
+ * Most a wheel moves in its frame either way (m): the front axle's stroke with its tyre's own give
+ * (enough to take a berm's edge before the frame rolls onto it), a bogie beam's rock.
+ */
+const WHEEL_TRAVEL = { front: 0.2, bogie: 0.3 };
 const STILL: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0, brake: 0 };
 
 export type HaulBlocked = 'none' | 'hit' | 'edge' | 'slope';
@@ -139,6 +155,24 @@ export class Hauler {
   spinR = 0;
   /** Acceleration along the road (m/s^2), for the cab's sway. */
   accel = 0;
+  /** Acceleration across it (m/s^2, + toward the left: turning left going forward). */
+  lateral = 0;
+  /**
+   * Each unit's settle under the load (m, eased: it squats as a pass lands and bobs back), and its
+   * lean out of a turn (rad, + right side up). The frames carry both; the wheels stay on the ground.
+   */
+  sagF = 0;
+  sagR = 0;
+  leanF = 0;
+  leanR = 0;
+  /**
+   * How far each wheel moves up (+) or down in its frame to stand on the ground under it (m): the
+   * front axle's give, each side's bogie beam rocking over the bumps, the frames' settle and lean.
+   * Front left, right; then the bogie's leading axle left, right and its trailing one left, right.
+   */
+  readonly wheels = [0, 0, 0, 0, 0, 0];
+  /** Ground under each tyre where it stands (same order): the highest across its footprint. */
+  readonly under = [0, 0, 0, 0, 0, 0];
   overheat = false;
   /** Hydraulic failure: the body cannot be raised (it can still be let down). */
   hydraulicFault = false;
@@ -157,6 +191,10 @@ export class Hauler {
   private vyR = 0;
   private vrF = 0;
   private vrR = 0;
+  private vsF = 0;
+  private vsR = 0;
+  private vlF = 0;
+  private vlR = 0;
   private sway = 0;
   private readonly q = new Quaternion();
   private readonly e = new Euler(0, 0, 0, 'YXZ');
@@ -200,6 +238,10 @@ export class Hauler {
     this.vyF = this.vyR = this.vrF = this.vrR = 0;
     this.v = 0;
     this.accel = this.sway = 0;
+    this.lateral = this.leanF = this.leanR = this.vlF = this.vlR = this.vsF = this.vsR = 0;
+    const f = this.loadShare();
+    this.sagF = (SAG.frontTyre + SAG.front) * f;
+    this.sagR = (SAG.rearTyre + SAG.rear) * f;
     this.blocked = 'none';
     this.updateMatrix();
   }
@@ -360,13 +402,17 @@ export class Hauler {
         this.spinF -= ds / ADT.tyreR;
         this.spinR -= dr / ADT.tyreR;
         this.target = this.fit(this.x, this.z, this.yawF, this.yawR, w, this.target);
+        // Across the road: the speed times how fast the front unit turns.
+        const lat = dt > 0 ? (v * dyawF) / dt : 0;
+        this.lateral += (clamp(lat, -8, 8) - this.lateral) * Math.min(1, dt * 8);
       } else {
         this.blocked = why;
         if (why === 'hit' && Math.abs(v) > 0.6) this.shake = Math.min(1.5, this.shake + Math.abs(v) * 0.35);
         v = 0;
         this.accel = 0;
+        this.lateral = 0;
       }
-    }
+    } else this.lateral += (0 - this.lateral) * Math.min(1, dt * 8);
     this.v = v;
 
     // Gear (automatic) and engine speed.
@@ -446,9 +492,20 @@ export class Hauler {
     const az = Math.cos(yawR) * ADT.bogie;
     let l = 0;
     let r = 0;
+    const keep = out === this.target;
+    if (keep) {
+      this.under[0] = hFL;
+      this.under[1] = hFR;
+    }
     for (const k of [-1, 1]) {
-      l += this.tyre(w, bx + ax * k - rRx * T, bz + az * k - rRz * T, yawR);
-      r += this.tyre(w, bx + ax * k + rRx * T, bz + az * k + rRz * T, yawR);
+      const hl = this.tyre(w, bx + ax * k - rRx * T, bz + az * k - rRz * T, yawR);
+      const hr = this.tyre(w, bx + ax * k + rRx * T, bz + az * k + rRz * T, yawR);
+      l += hl;
+      r += hr;
+      if (keep) {
+        this.under[k < 0 ? 2 : 4] = hl;
+        this.under[k < 0 ? 3 : 5] = hr;
+      }
     }
     out.yF = (hFL + hFR) / 2;
     out.yR = (l + r) / 4;
@@ -535,17 +592,62 @@ export class Hauler {
     [this.yR, this.vyR] = spring(this.yR, t.yR, this.vyR, 15);
     [this.rollF, this.vrF] = spring(this.rollF, t.rollF, this.vrF, 10);
     [this.rollR, this.vrR] = spring(this.rollR, t.rollR, this.vrR, 12);
-    this.pitch = Math.asin(clamp((this.y - this.yR) / (ADT.lf + ADT.lr), -0.8, 0.8));
+    // Under the load: a soft, lightly damped bob (each bucket pass lands with a squat).
+    const f = this.loadShare();
+    const bob = (cur: number, to: number, vel: number, w: number, z: number): [number, number] => {
+      vel += (w * w * (to - cur) - 2 * z * w * vel) * dt;
+      return [cur + vel * dt, vel];
+    };
+    [this.sagF, this.vsF] = bob(this.sagF, (SAG.frontTyre + SAG.front) * f, this.vsF, 9, 0.3);
+    [this.sagR, this.vsR] = bob(this.sagR, (SAG.rearTyre + SAG.rear) * f, this.vsR, 8, 0.3);
+    // Out of a turn: the right side goes down turning left.
+    const leanF = clamp(-this.lateral * LEAN.front, -LEAN.max, LEAN.max);
+    const leanR = clamp(-this.lateral * (LEAN.rear + LEAN.rearLoaded * f), -LEAN.max, LEAN.max);
+    [this.leanF, this.vlF] = bob(this.leanF, leanF, this.vlF, 6, 0.55);
+    [this.leanR, this.vlR] = bob(this.leanR, leanR, this.vlR, 5, 0.55);
+    this.pitch = Math.asin(clamp((this.y - this.sagF - this.yR + this.sagR) / (ADT.lf + ADT.lr), -0.8, 0.8));
     // The cab nods on its suspension: down braking, up pulling away.
     const want = clamp(this.accel * 0.006, -0.03, 0.03);
     this.sway += (want - this.sway) * Math.min(1, dt * 5);
   }
 
   private updateMatrix(): void {
-    this.q.setFromEuler(this.e.set(this.pitch + this.sway, this.yawF, this.rollF, 'YXZ'));
-    this.front.compose(this.p.set(this.x, this.y, this.z), this.q, this.one);
-    this.q.setFromEuler(this.e.set(this.pitch, this.yawR, this.rollR, 'YXZ'));
-    this.rear.compose(this.p.set(this.rx, this.yR, this.rz), this.q, this.one);
+    this.q.setFromEuler(this.e.set(this.pitch + this.sway, this.yawF, this.rollF + this.leanF, 'YXZ'));
+    this.front.compose(this.p.set(this.x, this.y - this.sagF, this.z), this.q, this.one);
+    this.q.setFromEuler(this.e.set(this.pitch, this.yawR, this.rollR + this.leanR, 'YXZ'));
+    this.rear.compose(this.p.set(this.rx, this.yR - this.sagR, this.rz), this.q, this.one);
+    // Each wheel onto the ground under it, less its tyre's flattening under the load.
+    const T = ADT.track;
+    const flatF = this.sagF - this.suspF;
+    const flatR = this.sagR - this.suspR;
+    const at = (m: Matrix4, x: number, z: number, i: number, flat: number, max: number): void => {
+      const e = m.elements;
+      const y = e[1] * x + e[5] * ADT.tyreR + e[9] * z + e[13];
+      this.wheels[i] = clamp(this.under[i] - flat - y + ADT.tyreR, -max, max);
+    };
+    at(this.front, -T, 0, 0, flatF, WHEEL_TRAVEL.front);
+    at(this.front, T, 0, 1, flatF, WHEEL_TRAVEL.front);
+    at(this.rear, -T, -ADT.bogie, 2, flatR, WHEEL_TRAVEL.bogie);
+    at(this.rear, T, -ADT.bogie, 3, flatR, WHEEL_TRAVEL.bogie);
+    at(this.rear, -T, ADT.bogie, 4, flatR, WHEEL_TRAVEL.bogie);
+    at(this.rear, T, ADT.bogie, 5, flatR, WHEEL_TRAVEL.bogie);
+  }
+
+  /** The payload as a share of the rated (0 empty, 1 rated, a little over when overloaded). */
+  private loadShare(): number {
+    return clamp(this.payload / ADT.rated, 0, 1.3);
+  }
+
+  /**
+   * How far a frame comes down over its wheels (m): the suspension's share of the settle. The tyres'
+   * share takes the wheels down with it (their contact patch flattens into the ground).
+   */
+  get suspF(): number {
+    return (this.sagF * SAG.front) / (SAG.frontTyre + SAG.front);
+  }
+
+  get suspR(): number {
+    return (this.sagR * SAG.rear) / (SAG.rearTyre + SAG.rear);
   }
 }
 

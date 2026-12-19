@@ -42,6 +42,21 @@ export class Report {
 }
 
 /**
+ * Past the setup screen: its Continue pressed, or auto-enter taking it away first (it can, between
+ * seeing the button and clicking it), whichever comes first, then the card gone. The click waits as
+ * long as it needs: under the software renderer the button can take seconds to be clickable, and a
+ * card left up swallows every key the tests press.
+ */
+export async function pastSetup(page) {
+  const cont = page.getByText('Continue · 繼續');
+  if (!(await cont.count())) return;
+  const click = cont.click({ timeout: 30000 }).then(() => true, () => false);
+  const gone = cont.waitFor({ state: 'hidden', timeout: 30000 }).then(() => true, () => false);
+  await Promise.race([click, gone]);
+  await cont.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+}
+
+/**
  * A new page with the mine on screen (the Dozer Cab), past the setup card, with a fake gamepad
  * (window.__pad, plugged in by window.__padOn = true) and the toasts collected (window.__toasts).
  */
@@ -66,9 +81,7 @@ export async function openMine(browser, url, report, { width = 640, height = 360
   await page.goto(url);
   await page.waitForFunction(() => window.__vow && window.__vow.mine, null, { timeout: 240000 });
   await frames(page, 5);
-  const cont = page.getByText('Continue · 繼續');
-  // Auto-enter can take the setup screen away between seeing the button and clicking it.
-  if (await cont.count()) await cont.click({ timeout: 5000 }).catch(() => {});
+  await pastSetup(page);
   await frames(page, 3);
   await page.evaluate(() => {
     const m = window.__vow.mine;

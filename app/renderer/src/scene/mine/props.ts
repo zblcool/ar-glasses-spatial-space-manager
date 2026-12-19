@@ -355,7 +355,7 @@ function powerLine(t: Terrain, obstacles: Obstacle[]): Group {
 }
 
 /** A craggy boulder with darker crevices (vertex colour) and rock-texture UVs. */
-function boulder(seed: number): BufferGeometry {
+export function boulder(seed: number): BufferGeometry {
   const g = new IcosahedronGeometry(1, 2);
   const n = new Simplex(seed * 31);
   const p = g.getAttribute('position');

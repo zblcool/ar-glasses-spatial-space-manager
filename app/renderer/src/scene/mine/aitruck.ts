@@ -133,6 +133,9 @@ export class AiHauler {
     brake: 0,
     retarder: true,
     retarding: false,
+    wheels: [0, 0, 0, 0, 0, 0],
+    leanF: 0,
+    leanR: 0,
     pitch: 0,
     roll: 0,
     heading: 0,
@@ -227,6 +230,9 @@ export class AiHauler {
     s.rpm = k.rpm;
     s.speed = Math.abs(k.v) * 3.6;
     s.brake = k.brake;
+    s.wheels = k.wheels;
+    s.leanF = k.leanF;
+    s.leanR = k.leanR;
     s.pitch = k.pitch;
     s.roll = k.rollR;
     this.model.update(t, dt, s, k.front, k.rear);

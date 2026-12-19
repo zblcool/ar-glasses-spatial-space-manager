@@ -38,6 +38,146 @@ export async function realism(page, r) {
   r.check(L < 5 && R < 5, `to the sides the ground is in view from ${L.toFixed(1)} m (left) and ${R.toFixed(1)} m (right)`, J({ L, R }));
   await truck(page, r);
   await motion(page, r);
+  await stance(page, r);
+}
+
+/**
+ * The truck under its load and in a turn, and its dump (R5): loaded, the frames settle and the tyres
+ * flatten a little, every wheel stays on the ground (the bogie's beams rock over the bumps), a bucket
+ * pass lands with a squat; in a turn it leans out; tipped, the load leaves as rocks that slide off the
+ * tail, fall and lie on the pile, and the body keeps its carry-back.
+ */
+async function stance(page, r) {
+  const load = await page.evaluate(() => {
+    const mine = window.__vow.mine;
+    const cam = window.__vow.camera;
+    const k = mine.truck;
+    const from = { x: k.x, z: k.z, yaw: k.yaw };
+    k.payload = 0;
+    mine.teleport(from.x, from.z, from.yaw);
+    mine.simulate(cam, 1);
+    const empty = mine.stance();
+    // One bucket pass lands.
+    k.payload = 13;
+    let peak = 0;
+    for (let i = 0; i < 30; i++) {
+      mine.simulate(cam, 0.05);
+      peak = Math.max(peak, mine.stance().sagR);
+    }
+    const pass = mine.stance();
+    k.payload = 39;
+    mine.simulate(cam, 2.5);
+    const full = mine.stance();
+    return { from, empty, peak, pass, full };
+  });
+  const { empty, pass, full } = load;
+  const diff = full.tyres.map((t, i) => t - empty.tyres[i]);
+  const onGround = empty.tyres.every((t) => t > -0.01 && t < 0.045);
+  const flatF = diff.slice(0, 2).every((d) => d < -0.006 && d > -0.02);
+  const flatR = diff.slice(2).every((d) => d < -0.022 && d > -0.05);
+  // Against the ground the truck finds under each tyre: on it empty, into it by the tyre's flattening loaded.
+  const seated = empty.contact.every((c) => Math.abs(c) < 0.006) && full.contact.slice(0, 2).every((c) => c < -0.006 && c > -0.02) && full.contact.slice(2).every((c) => c < -0.025 && c > -0.045);
+  r.check(
+    onGround && seated && flatF && flatR && full.sagF > 0.015 && full.sagF < 0.04 && full.sagR > 0.045 && full.sagR < 0.09 && full.sagR > full.sagF * 2,
+    `loaded to 39 t the truck settles ${(full.sagF * 100).toFixed(1)} cm at the front, ${(full.sagR * 100).toFixed(1)} cm at the bogie; its tyres flatten ${(-diff[0] * 100).toFixed(1)} / ${(-diff[2] * 100).toFixed(1)} cm, every wheel on the ground (the bogie rocks over the bumps)`,
+    J({ empty: empty.tyres, full: full.tyres, contact: [empty.contact, full.contact], sagF: full.sagF, sagR: full.sagR }),
+  );
+  const still = (13 / 39) * full.sagR;
+  r.check(
+    load.peak > still * 1.12 && Math.abs(pass.sagR - still) < still * 0.12,
+    `a 13 t pass lands with a squat: down ${(load.peak * 100).toFixed(1)} cm at the bogie, back to ${(pass.sagR * 100).toFixed(1)} cm`,
+    J({ peak: load.peak, pass: pass.sagR, still }),
+  );
+  // Loaded, round a right-hand bend.
+  const turn = await page.evaluate((from) => {
+    const mine = window.__vow.mine;
+    const cam = window.__vow.camera;
+    const k = mine.truck;
+    k.dir = 1;
+    let lean = { F: 0, R: 0, lat: 0 };
+    let slip = 0;
+    let blocked = 'none';
+    let base = null;
+    for (let i = 0; i < 45; i++) {
+      mine.drive({ throttle: 1, steer: i < 25 ? 0 : 1, lift: 0, tilt: 0 });
+      mine.simulate(cam, 0.1);
+      const s = mine.stance();
+      if (i === 20) base = s.contact;
+      if (k.blocked !== 'none') blocked = k.blocked;
+      if (Math.abs(s.leanR) > Math.abs(lean.R)) lean = { F: s.leanF, R: s.leanR, lat: s.lateral };
+      if (base) slip = Math.max(slip, ...s.contact.map((t, j) => Math.abs(t - base[j])));
+    }
+    for (let i = 0; i < 40; i++) {
+      mine.drive({ throttle: -1, steer: 0, lift: 0, tilt: 0 });
+      mine.simulate(cam, 0.1);
+    }
+    const after = mine.stance();
+    mine.drive(null);
+    k.dir = 0;
+    k.v = 0;
+    mine.teleport(from.x, from.z, from.yaw);
+    mine.simulate(cam, 0.5);
+    return { lean, slip, blocked, after: { F: after.leanF, R: after.leanR } };
+  }, load.from);
+  const { lean } = turn;
+  r.check(
+    turn.blocked === 'none' && lean.lat < -1 && lean.F > 0.3 && lean.R > lean.F && lean.R < 3 && turn.slip < 0.015 && Math.abs(turn.after.F) < 0.15 && Math.abs(turn.after.R) < 0.15,
+    `loaded round a bend at ${(-lean.lat / 9.81).toFixed(2)} g it leans out ${lean.F.toFixed(1)}° at the front, ${lean.R.toFixed(1)}° at the body, its wheels on the ground; upright again once straight`,
+    J(turn),
+  );
+  // Tipped: the load leaves as rocks.
+  const dump = await page.evaluate((from) => {
+    const mine = window.__vow.mine;
+    const cam = window.__vow.camera;
+    const k = mine.truck;
+    k.payload = 39;
+    mine.simulate(cam, 1);
+    const before = mine.spillRocks().emitted;
+    const carryBefore = mine.stance().carry;
+    let air = 0;
+    let floor = 0;
+    for (let i = 0; i < 300 && (k.tip < 1.1 || k.payload > 0.3); i++) {
+      mine.drive({ throttle: -1, steer: 0, lift: 1, tilt: 0 });
+      mine.simulate(cam, 0.1);
+      const sp = mine.spillRocks().rocks;
+      air = Math.max(air, sp.filter((x) => x.state === 'air').length);
+      floor = Math.max(floor, sp.filter((x) => x.state === 'floor').length);
+    }
+    mine.drive({ throttle: -1, steer: 0, lift: 0, tilt: 0 });
+    mine.simulate(cam, 3);
+    const sp = mine.spillRocks();
+    const out = sp.rocks;
+    const back = out.map((x) => (x.x - k.rx) * Math.sin(k.yawR) + (x.z - k.rz) * Math.cos(k.yawR));
+    const side = out.map((x) => Math.abs((x.x - k.rx) * Math.cos(k.yawR) - (x.z - k.rz) * Math.sin(k.yawR)));
+    for (let i = 0; i < 300 && k.tip > 0.001; i++) {
+      mine.drive({ throttle: -1, steer: 0, lift: -1, tilt: 0 });
+      mine.simulate(cam, 0.1);
+    }
+    const carryAfter = mine.stance().carry;
+    const mesh = mine.scene.getObjectByName('spill-rocks');
+    mine.drive(null);
+    mine.teleport(from.x, from.z, from.yaw);
+    mine.simulate(cam, 0.3);
+    return {
+      emitted: sp.emitted - before,
+      air,
+      floor,
+      states: [...new Set(out.map((x) => x.state))],
+      lying: out.filter((x) => x.state === 'ground').length,
+      gap: Math.max(...out.map((x) => Math.abs(x.y - x.ground - x.r * 0.45))),
+      back: [Math.min(...back), Math.max(...back)],
+      side: Math.max(...side),
+      carryBefore,
+      carryAfter,
+      instanced: !!mesh?.isInstancedMesh,
+    };
+  }, load.from);
+  r.check(
+    dump.emitted >= 28 && dump.emitted <= 36 && dump.floor >= 3 && dump.air >= 3 && dump.lying === dump.emitted && dump.gap < 0.05 && dump.back[0] > 3.2 && dump.back[1] < 8 && dump.side < 2.2 && dump.instanced,
+    `39 t tipped leaves as ${dump.emitted} rocks: down the floor, off the tail (up to ${dump.air} in the air at once), onto the pile ${dump.back[0].toFixed(1)}–${dump.back[1].toFixed(1)} m behind the bogie, all lying on it (one instanced draw)`,
+    J(dump),
+  );
+  r.check(!dump.carryBefore && dump.carryAfter, 'the body keeps its carry-back after the dump (packed against the headboard and along the floor)', J({ before: dump.carryBefore, after: dump.carryAfter }));
 }
 
 /**

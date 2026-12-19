@@ -5,6 +5,7 @@ import {
   CylinderGeometry,
   DoubleSide,
   Euler,
+  Float32BufferAttribute,
   Group,
   LOD,
   Matrix4,
@@ -20,6 +21,7 @@ import {
   type BufferGeometry,
   type Material,
 } from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Builder, prismX, quad, xf, type V3 } from './build';
 import { canvasTex, Cluster, DETAIL_FAR, FUEL_DIAL, numberTexture, stickerTexture, TEMP_DIAL } from './dozer';
 import { ADT } from './hauler';
@@ -73,9 +75,9 @@ export const ADT_DISPLAY = toFront(DISPLAY_CAB);
  * cab at full lock), tail (the class's 1.46 m behind the rear axle), floor and side tops (the
  * class's load-over height, 3.18 m).
  */
-const BODY = { front: -ADT.lr - 0.1 - ADT.hingeZ, tail: 0.9, floor: 0.5, tailFloor: 0.95, side: 3.178 - ADT.hingeY, tailSide: 3.178 - ADT.hingeY - 0.25, half: 1.67, inner: 1.57 };
+export const BODY = { front: -ADT.lr - 0.1 - ADT.hingeZ, tail: 0.9, floor: 0.5, tailFloor: 0.95, side: 3.178 - ADT.hingeY, tailSide: 3.178 - ADT.hingeY - 0.25, half: 1.67, inner: 1.57 };
 /** Middle of the heap in the body (relative to the hinge): where the loader tips. */
-const HEAP_Z = ADT.loadZ - ADT.hingeZ;
+export const HEAP_Z = ADT.loadZ - ADT.hingeZ;
 /** The front differential, under the axle: the lowest point (radius, squashed). */
 const DIFF_R = 0.34;
 const DIFF_SQUASH = 0.97;
@@ -147,6 +149,14 @@ export interface TruckState {
   /** The retarder switched on, and holding the truck back now. */
   retarder: boolean;
   retarding: boolean;
+  /**
+   * Each wheel up (+) or down in its frame to stand on the ground (m: front left, right; the bogie's
+   * leading axle left, right, trailing left, right), and each frame's lean out of a turn (rad, +
+   * right side up), which the wheels are kept upright against.
+   */
+  wheels: ArrayLike<number>;
+  leanF: number;
+  leanR: number;
   /** Rear unit's pitch and roll (rad), heading (deg). */
   pitch: number;
   roll: number;
@@ -243,6 +253,15 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   load.visible = false;
   load.position.set(0, BODY.floor - 0.05, HEAP_Z);
   hinge.add(load);
+  // Carry-back: what sticks in the body after a dump (packed against the headboard and along the
+  // floor's corners), left there from the first dump on. It is not weighed (the scale reads zero).
+  // Damp fines: darker than the fresh load, and dull.
+  const carry = new Mesh(carryGeometry(), new MeshStandardMaterial({ color: '#6b5a4a', vertexColors: true, roughness: 1, envMapIntensity: 0.5 }));
+  carry.name = 'adt-carryback';
+  carry.castShadow = carry.receiveShadow = true;
+  carry.visible = false;
+  hinge.add(carry);
+  let held = 0;
 
   // Wheels: two on the front axle, four on the bogie.
   const parts = tyreParts(kit);
@@ -250,6 +269,8 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
     const pivot = new Object3D();
     pivot.name = parent === rear ? 'adt-wheel-rear' : 'adt-wheel-front';
     pivot.position.set(x, ADT.tyreR, z);
+    // Turned on its axle first, then tilted with its axle (ZYX: the spin about x comes first).
+    pivot.rotation.order = 'ZYX';
     const w = new Group();
     for (const p of parts) {
       const m = new Mesh(p.geo, p.mat);
@@ -378,8 +399,18 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
     update(t, dt, st, fm, rm) {
       front.matrix.copy(fm);
       rear.matrix.copy(rm);
-      for (const w of frontWheels) w.rotation.x = st.spinF;
-      for (const w of rearWheels) w.rotation.x = st.spinR;
+      // The frames carry the load's settle and the lean out of a turn; each wheel stands where the
+      // ground has it (the bogie's beams rock over the bumps), upright against the lean.
+      frontWheels.forEach((w, i) => {
+        w.rotation.x = st.spinF;
+        w.rotation.z = -st.leanF;
+        w.position.y = ADT.tyreR + st.wheels[i];
+      });
+      rearWheels.forEach((w, i) => {
+        w.rotation.x = st.spinR;
+        w.rotation.z = -st.leanR;
+        w.position.y = ADT.tyreR + st.wheels[2 + i];
+      });
       hinge.rotation.x = st.tip;
       turn.rotation.y = -st.steer * 2.4;
       hoistLever.rotation.x = st.lift * 0.35;
@@ -396,6 +427,12 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
         load.scale.set(0.72 + 0.28 * Math.min(1, k * 1.4), Math.max(0.08, Math.pow(k, 0.75)), 0.65 + 0.35 * Math.min(1, k * 1.4));
       }
       load.position.z = HEAP_Z + (st.tip > 0.4 ? Math.min(1.2, (st.tip - 0.4) * 1.6) * (1 - Math.min(1, f)) : 0);
+      // A load tipped out leaves its carry-back.
+      held = Math.max(held, st.payload);
+      if (held > 3 && st.payload < 0.3 && st.tip > 0.5) {
+        carry.visible = true;
+        held = 0;
+      }
       // Payload lamps: the loader's cue.
       const band = st.band;
       const on = st.engine !== 'off' && st.payload > 0.5;
@@ -788,6 +825,44 @@ function body(b: Builder, k: Kit): void {
   b.box(k.liner, [2 * B.inner - 0.02, 0.012, B.tail - B.front - 1.0], [0, B.floor + 0.007, (B.front - 0.9) / 2 + 0.45]);
   b.box(k.liner, [2 * B.inner - 0.04, B.side - B.floor - 0.1, 0.012], [0, (B.side + B.floor - 0.1) / 2, B.front + 0.007]);
   for (const s of [-1, 1]) b.box(k.liner, [0.012, B.side - B.floor - 0.2, -B.front - 1.4], [s * (B.inner - 0.007), (B.side + B.floor - 0.2) / 2, (B.front - 0.9) / 2 + 0.25]);
+}
+
+/**
+ * Carry-back: fines packed into the corner of the floor and the headboard (a ridge across the body)
+ * and smeared along the floor's two side corners, a few centimetres to twenty deep.
+ */
+function carryGeometry(): BufferGeometry {
+  const n = new Simplex(29);
+  const lump = (sx: number, sy: number, sz: number, x: number, z: number, seed: number): BufferGeometry => {
+    const g = new SphereGeometry(1, 48, 10, 0, Math.PI * 2, 0, Math.PI / 2);
+    const p = g.getAttribute('position');
+    const col = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) {
+      const vx = p.getX(i);
+      const vy = p.getY(i);
+      const vz = p.getZ(i);
+      const wx = x + vx * sx;
+      const wz = z + vz * sz;
+      // Clods and stones in it: big swells, then sharp small lumps.
+      const k = 1 + 0.4 * n.noise(wx * 1.6 + seed, wz * 1.6) + 0.3 * n.noise(wx * 6, wz * 6 + seed) + 0.25 * Math.abs(n.noise(wx * 15 + seed, wz * 15));
+      p.setXYZ(i, wx, BODY.floor - 0.02 + vy * sy * Math.max(0.15, k), wz);
+      // Patches drier (lighter) and wetter (darker).
+      const c = 0.78 + 0.3 * n.noise(wx * 3.1 + 7, wz * 3.1 - seed) + 0.12 * n.noise(wx * 11, wz * 11);
+      col[i * 3] = c;
+      col[i * 3 + 1] = c * 0.97;
+      col[i * 3 + 2] = c * 0.93;
+    }
+    g.setAttribute('color', new Float32BufferAttribute(col, 3));
+    g.deleteAttribute('uv');
+    return g;
+  };
+  const g = mergeGeometries([
+    lump(BODY.inner - 0.12, 0.2, 0.4, 0, BODY.front + 0.3, 1),
+    lump(0.24, 0.1, 1.7, -(BODY.inner - 0.16), BODY.front + 1.9, 2),
+    lump(0.24, 0.09, 1.4, BODY.inner - 0.16, BODY.front + 1.7, 3),
+  ]);
+  g.computeVertexNormals();
+  return g;
 }
 
 /** A lumpy heap of loose rock and earth, base on the body floor, about the body's middle. */

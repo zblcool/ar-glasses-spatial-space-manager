@@ -2,7 +2,7 @@
 // dev server: checking, the clock, the samples), then in the cab (conditions, timed events, rain
 // on the ground, brake fade, light vehicles that give way, stop, a bad file), then the instructor's
 // console (the editor, run, save, open a file, the new injects).
-import { frames, toasts, until } from './lib.mjs';
+import { frames, toasts, until, pastSetup } from './lib.mjs';
 
 const J = (x) => JSON.stringify(x);
 
@@ -170,9 +170,7 @@ async function consoleTab(page, r) {
     });
     await cabPage.goto(url);
     await cabPage.waitForFunction(() => window.__vow && window.__vow.mine, null, { timeout: 240000 });
-    const cont = cabPage.getByText('Continue · 繼續');
-    // Auto-enter can take the setup screen away between seeing the button and clicking it.
-    if (await cont.count()) await cont.click({ timeout: 5000 }).catch(() => {});
+    await pastSetup(cabPage);
     const con = await ctx.newPage();
     con.on('pageerror', (e) => r.check(false, `no page error in the console (${e.message.slice(0, 200)})`));
     await con.setViewportSize({ width: 1280, height: 1400 });

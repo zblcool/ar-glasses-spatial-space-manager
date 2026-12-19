@@ -2,7 +2,7 @@
 // from the dev server: stages, gates, releases, time in the simulator, the trend, the training
 // record export), then in the cab (gates on G and the drills, drills and assessed runs logged, the
 // book kept), then the instructor's console in a tab of its own (add, sign off, export).
-import { frames, press, toasts, until } from './lib.mjs';
+import { frames, press, toasts, until, pastSetup } from './lib.mjs';
 
 const J = (x) => JSON.stringify(x);
 
@@ -169,9 +169,7 @@ async function consoleTab(page, r) {
     });
     await cabPage.goto(url);
     await cabPage.waitForFunction(() => window.__vow && window.__vow.mine, null, { timeout: 240000 });
-    const cont = cabPage.getByText('Continue · 繼續');
-    // Auto-enter can take the setup screen away between seeing the button and clicking it.
-    if (await cont.count()) await cont.click({ timeout: 5000 }).catch(() => {});
+    await pastSetup(cabPage);
     const con = await ctx.newPage();
     con.on('pageerror', (e) => r.check(false, `no page error in the console (${e.message.slice(0, 200)})`));
     await con.setViewportSize({ width: 1280, height: 1100 });

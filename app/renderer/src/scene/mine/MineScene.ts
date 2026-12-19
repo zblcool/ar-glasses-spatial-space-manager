@@ -42,6 +42,7 @@ import { TrackMarks } from './marks';
 import { GLARE, Kit, RETRO, SUN_MAP } from './materials';
 import { CabMount, DOZER_MOUNT, TRUCK_MOUNT } from './mount';
 import { Props } from './props';
+import { SpillRocks } from './spill';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
 import { DRILL_COUNT, DRILL_INFO, Training } from './training';
@@ -295,6 +296,7 @@ export class MineScene {
   private readonly dozer: Dozer;
   private readonly adt: AdtModel;
   private readonly props: Props;
+  private readonly spill: SpillRocks;
   private readonly traffic: Traffic;
   private readonly dust: Dust;
   private readonly marks: TrackMarks;
@@ -344,6 +346,7 @@ export class MineScene {
   private truckLeft = 0;
   private readonly ts: TruckState = {
     phi: 0, spinF: 0, spinR: 0, tip: 0, payload: 0, steer: 0, lift: 0, dir: 0, rpm: 0, gear: 'P', speed: 0, brake: 1, pitch: 0, roll: 0, heading: 0,
+    wheels: [0, 0, 0, 0, 0, 0], leanF: 0, leanR: 0,
     engine: 'off', mode: 'OFF', passes: 0, lastPass: 0, band: [35, 41], status: '', faults: [], limit: 30, retarder: false, retarding: false,
   };
   readonly input = new DriveInput();
@@ -508,6 +511,8 @@ export class MineScene {
       });
     }
     this.props = new Props(terrain, this.ground, kit, gravel, rock);
+    this.spill = new SpillRocks(rock);
+    this.scene.add(this.spill.mesh);
     this.scene.add(this.props.group);
     this.dust = new Dust();
     this.scene.add(this.dust.mesh);
@@ -735,6 +740,35 @@ export class MineScene {
     const m = truck ? this.truckMount : this.dozerMount;
     const r = (x: number, k = 1000) => Math.round(x * k) / k;
     return { machine: this.machine, pitch: r((m.pitch * 180) / Math.PI, 100), surge: r(m.surge(truck ? 1.2 : EYE.y - CAB_FLOOR), 10000), heave: r(m.heave, 10000), accel: r(m.accel, 100) };
+  }
+
+  /**
+   * Dev: how the truck stands: its payload (t), each unit's settle under it and the suspension's
+   * share of that (m), its lean out of a turn (degrees, + right side up), the acceleration across
+   * (m/s^2, + left), how far each tyre's bottom is from the ground at its middle and from the ground
+   * the truck finds under it (m: below it where the tyre flattens), and whether the body holds carry-back.
+   */
+  stance(): { payload: number; sagF: number; sagR: number; suspF: number; suspR: number; leanF: number; leanR: number; lateral: number; tyres: number[]; contact: number[]; carry: boolean } {
+    const k = this.truck;
+    const r = (x: number, n = 10000) => Math.round(x * n) / n;
+    const tyres: number[] = [];
+    const contact: number[] = [];
+    const p = new Vector3();
+    this.adt.group.updateMatrixWorld(true);
+    this.adt.group.traverse((o) => {
+      if (o.name !== 'adt-wheel-front' && o.name !== 'adt-wheel-rear') return;
+      o.getWorldPosition(p);
+      tyres.push(r(p.y - ADT.tyreR - this.world.support(p.x, p.z)));
+      // Against the ground the truck finds under that tyre (the highest across its footprint).
+      contact.push(r(p.y - ADT.tyreR - k.under[contact.length]));
+    });
+    const deg = (x: number) => r((x * 180) / Math.PI, 1000);
+    return { payload: r(k.payload, 100), sagF: r(k.sagF), sagR: r(k.sagR), suspF: r(k.suspF), suspR: r(k.suspR), leanF: deg(k.leanF), leanR: deg(k.leanR), lateral: r(k.lateral, 100), tyres, contact, carry: this.adt.group.getObjectByName('adt-carryback')?.visible === true };
+  }
+
+  /** Dev: the rocks out of the body: how many were let go, and each one now (mine frame, the ground under it). */
+  spillRocks(): { emitted: number; rocks: Array<{ state: string; x: number; y: number; z: number; r: number; ground: number }> } {
+    return { emitted: this.spill.emitted, rocks: this.spill.list(this.world) };
   }
 
   /** Dev: how much the cab glass reflects (1 as glass does, 0 none), to compare. */
@@ -1782,6 +1816,8 @@ export class MineScene {
 
     if (truckNow) this.truckEffects(dt);
     else this.effects(dt);
+    // The load's rocks off the tail (and lying on the pile after, whichever machine is driven).
+    this.spill.update(dt, truckNow && !this.replay ? this.truck.spilled : 0, this.truck.rear, this.truck.tip, this.world);
     this.placeCamera(head.position, dt);
     this.edges.update(t, a.x, a.y, a.z);
     this.observe(head, dt);
@@ -1864,6 +1900,9 @@ export class MineScene {
     s.limit = this.machine === 'truck' ? this.obs.limit : this.haul.limit;
     s.retarder = k.retarder;
     s.retarding = k.retarding;
+    s.wheels = k.wheels;
+    s.leanF = k.leanF;
+    s.leanR = k.leanR;
     s.pitch = k.pitch;
     s.roll = k.rollR;
     s.heading = (((-k.yawF * 180) / Math.PI) % 360 + 360) % 360;
@@ -2587,6 +2626,7 @@ export class MineScene {
     this.input.stop();
     this.terrain.setSite(site);
     this.ground.reset();
+    this.spill.clear();
     if (!site) {
       this.props.heap();
       this.haul.heap();

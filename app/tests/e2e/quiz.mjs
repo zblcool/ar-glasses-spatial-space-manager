@@ -2,7 +2,7 @@
 // and trainees.ts straight from the dev server), then in the cab (T → Theory quiz on the card,
 // answered with the keys and the gamepad, logged for the trainee, theory done on a pass, the
 // drills open), then the instructor's console (its Quiz button puts the quiz on the cab's card).
-import { frames, padPress, press, toasts, until } from './lib.mjs';
+import { frames, padPress, press, toasts, until, pastSetup } from './lib.mjs';
 
 const J = (x) => JSON.stringify(x);
 
@@ -207,9 +207,7 @@ async function consoleTab(page, r) {
     });
     await cabPage.goto(url);
     await cabPage.waitForFunction(() => window.__vow && window.__vow.mine, null, { timeout: 240000 });
-    const cont = cabPage.getByText('Continue · 繼續');
-    // Auto-enter can take the setup screen away between seeing the button and clicking it.
-    if (await cont.count()) await cont.click({ timeout: 5000 }).catch(() => {});
+    await pastSetup(cabPage);
     await cabPage.evaluate(() => window.__vow.mine.command({ type: 'trainee', op: 'add', name: 'Fay Ng' }));
     const con = await ctx.newPage();
     con.on('pageerror', (e) => r.check(false, `no page error in the console (${e.message.slice(0, 200)})`));
