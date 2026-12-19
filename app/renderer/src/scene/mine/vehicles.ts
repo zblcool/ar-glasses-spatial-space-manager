@@ -241,7 +241,6 @@ export class Excavator {
   }
 }
 
-/** A hydraulic cylinder between two anchors: barrel from a, rod from b, both on the a-b line. */
 /**
  * A hydraulic cylinder between two pins: a barrel of fixed length from the first pin and a chrome rod
  * of fixed length from the second, sliding in it, so it gets longer by its rod coming out, as a real
