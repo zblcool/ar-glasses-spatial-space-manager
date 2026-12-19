@@ -50,6 +50,8 @@ export class AttitudeDisplay {
     this.tex = new CanvasTexture(this.canvas);
     this.tex.colorSpace = SRGBColorSpace;
     this.material = new MeshStandardMaterial({ color: '#000000', emissive: '#ffffff', emissiveMap: this.tex, emissiveIntensity: 1.1, roughness: 0.25, metalness: 0, side: DoubleSide });
+    // Backlit: dimmed at night, as a real one does (MineScene).
+    this.material.userData.backlit = 'screen';
   }
 
   draw(t: number, a: Attitude): void {

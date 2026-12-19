@@ -12,6 +12,7 @@ import {
   type Material,
   Matrix4,
   Mesh,
+  MeshPhysicalMaterial,
   MeshStandardMaterial,
   Object3D,
   PlaneGeometry,
@@ -279,8 +280,8 @@ export function buildDozer(kit: Kit): Dozer {
   group.add(hudBezel, hudScreen, hudArm.build('hud-arm'));
 
   // Instrument cluster on the dash and a safety sticker on the left pillar.
-  const clusterTex = clusterTexture();
-  const cluster = new Mesh(new PlaneGeometry(0.44, 0.15), new MeshStandardMaterial({ map: clusterTex, emissive: '#ffffff', emissiveMap: clusterTex, emissiveIntensity: 0.35, roughness: 0.35 }));
+  const dials = new Cluster([TEMP_DIAL('COOLANT °C'), TEMP_DIAL('HYD OIL °C'), TEMP_DIAL('P/T OIL °C', 140, 125), FUEL_DIAL]);
+  const cluster = new Mesh(new PlaneGeometry(0.44, 0.15), dials.material);
   const clusterAt = new Vector3(0, F + 0.61, -0.71);
   cluster.position.copy(clusterAt);
   cluster.quaternion.setFromRotationMatrix(new Matrix4().lookAt(EYE, clusterAt, new Vector3(0, 1, 0)));
@@ -324,6 +325,12 @@ export function buildDozer(kit: Kit): Dozer {
       if (t >= nextDraw) {
         nextDraw = t + 0.1;
         display.draw(t, st);
+        const on = st.rpm > 300;
+        const hot = st.faults.includes('OVERHEAT');
+        dials.draw(
+          on ? [hot ? 109 : 88, 62, 84, 0.68] : [40, 40, 40, 0],
+          on ? [st.gear === 'P' ? 'PARK' : '', hot ? 'TEMP' : '', st.faults.includes('HYD FAULT') ? 'HYD' : ''].filter(Boolean) : [],
+        );
       }
       if (t >= nextHud) {
         nextHud = t + 1 / 15;
@@ -398,12 +405,12 @@ function cabShell(b: Builder, glass: Builder, k: Kit): void {
   b.box(k.grille, [0.8, 0.012, 0.48], [0, ROOF + 0.326, 0.42]);
   for (const x of [-0.72, -0.32, 0.32, 0.72]) {
     b.box(k.black, [0.16, 0.11, 0.09], [x, ROOF + 0.18, zf(ROOF) - 0.05], [0, 0, 0], 0.01);
-    b.box(k.lens, [0.13, 0.08, 0.01], [x, ROOF + 0.18, zf(ROOF) - 0.1]);
+    b.box(k.dozerLamp, [0.13, 0.08, 0.01], [x, ROOF + 0.18, zf(ROOF) - 0.1]);
     b.rod(k.black, [x, ROOF + 0.12, zf(ROOF) - 0.04], [x, ROOF + 0.06, zf(ROOF) - 0.02], 0.015);
   }
   for (const x of [-0.6, 0.6]) {
     b.box(k.black, [0.16, 0.11, 0.09], [x, ROOF + 0.18, CZR + 0.06], [0, 0, 0], 0.01);
-    b.box(k.lens, [0.13, 0.08, 0.01], [x, ROOF + 0.18, CZR + 0.11]);
+    b.box(k.dozerLamp, [0.13, 0.08, 0.01], [x, ROOF + 0.18, CZR + 0.11]);
   }
   b.cyl(k.amber, 0.07, 0.07, 0.14, [-0.65, ROOF + 0.19, 0.75]);
   b.cyl(k.black, 0.08, 0.08, 0.04, [-0.65, ROOF + 0.13, 0.75]);
@@ -522,7 +529,7 @@ function cabInterior(b: Builder, k: Kit): void {
   b.box(k.plastic, [0.9, 0.09, 0.24], [0, ROOF - 0.11, zf(ROOF) + 0.26]);
   b.box(k.darkGlass, [0.22, 0.04, 0.005], [-0.2, ROOF - 0.11, zf(ROOF) + 0.38]);
   for (let i = 0; i < 4; i++) b.box(k.black, [0.03, 0.02, 0.01], [0.08 + i * 0.06, ROOF - 0.11, zf(ROOF) + 0.38]);
-  b.box(k.lens, [0.18, 0.02, 0.09], [0, ROOF - 0.075, 0.25]);
+  b.box(k.plasticLight, [0.18, 0.02, 0.09], [0, ROOF - 0.075, 0.25]);
   for (const s of [-1, 1]) {
     b.cyl(k.grille, 0.07, 0.07, 0.02, [s * 0.56, ROOF - 0.075, 0.66]);
     b.box(k.grille, [0.13, 0.016, 0.05], [s * 0.36, ROOF - 0.075, -0.28]);
@@ -574,7 +581,7 @@ function body(b: Builder, d: Builder, k: Kit): void {
   b.cyl(k.darkSteel, 0.065, 0.065, 0.1, [-0.55, 2.19, 1.55], [0, 0, 0], 14);
   b.cyl(k.black, 0.085, 0.085, 0.05, [-0.55, 2.26, 1.55], [0, 0, 0], 16);
   b.box(k.black, [0.06, 0.4, 0.02], [0.55, 1.72, 1.96]);
-  d.box(k.lens, [0.03, 0.34, 0.01], [0.55, 1.72, 1.972]);
+  d.box(k.darkGlass, [0.03, 0.34, 0.01], [0.55, 1.72, 1.972]);
   d.cyl(k.darkSteel, 0.03, 0.03, 0.05, [-0.3, 1.32, 1.93], [Math.PI / 2, 0, 0], 8);
   for (const x of [-0.9, 0.9]) for (const z of [1.08, 1.84]) d.bolt(k.darkSteel, [x, 1.31, z], [0, 1, 0], 0.035);
   for (const x of [-0.6, 0.6]) {
@@ -597,7 +604,7 @@ function body(b: Builder, d: Builder, k: Kit): void {
     b.rod(k.yellow, [s * 1.62, 1.9, -0.2], [s * 1.62, 1.9, 1.85], 0.018, 8);
     // Rear lights in their guards.
     b.box(k.black, [0.16, 0.12, 0.08], [s * 0.6, 1.9, 1.98]);
-    b.box(k.lens, [0.13, 0.09, 0.01], [s * 0.6, 1.9, 2.025]);
+    b.box(k.dozerLamp, [0.13, 0.09, 0.01], [s * 0.6, 1.9, 2.025]);
     d.box(k.darkSteel, [0.2, 0.02, 0.1], [s * 0.6, 1.98, 2.0]);
     // Under each, a plate with red-and-white reflective tape.
     b.box(k.darkSteel, [0.5, 0.12, 0.03], [s * 0.6, 1.78, 1.995]);
@@ -605,7 +612,7 @@ function body(b: Builder, d: Builder, k: Kit): void {
     // Work light on the front of each fender, aimed ahead along the track.
     b.box(k.darkSteel, [0.05, 0.22, 0.05], [s * 1.55, FY + 0.12, -2.0]);
     b.box(k.black, [0.2, 0.15, 0.12], [s * 1.55, FY + 0.28, -2.02], [0, 0, 0], 0.015);
-    b.box(k.lens, [0.17, 0.12, 0.01], [s * 1.55, FY + 0.28, -2.085]);
+    b.box(k.dozerLamp, [0.17, 0.12, 0.01], [s * 1.55, FY + 0.28, -2.085]);
   }
   // Toolbox on the left fender, ahead of the cab: lid seam, hinges, a latch.
   b.box(k.yellow, [0.42, 0.3, 0.55], [-1.3, FY + 0.175, -1.65], [0, 0, 0], 0.02);
@@ -672,7 +679,7 @@ function hood(b: Builder, d: Builder, k: Kit): void {
   b.box(k.darkSteel, [0.12, 0.2, 0.18], [0, 0.82, gz - 0.33], [0, 0, 0], 0.03);
   for (const s of [-1, 1]) {
     b.box(k.black, [0.16, 0.12, 0.1], [s * 0.6, 2.66, gz + 0.1], [0, 0, 0], 0.01);
-    b.box(k.lens, [0.13, 0.09, 0.01], [s * 0.6, 2.66, gz + 0.04]);
+    b.box(k.dozerLamp, [0.13, 0.09, 0.01], [s * 0.6, 2.66, gz + 0.04]);
   }
   // Exhaust: muffler on the hood, stack (the rain cap is animated separately).
   b.box(k.darkSteel, [0.3, 0.12, 0.55], [STACK_X, top(STACK_Z) + 0.06, STACK_Z], [0, 0, 0], 0.03);
@@ -1287,6 +1294,8 @@ class CabDisplay {
     this.tex = new CanvasTexture(this.canvas);
     this.tex.colorSpace = SRGBColorSpace;
     this.material = new MeshStandardMaterial({ color: '#000000', emissive: '#ffffff', emissiveMap: this.tex, emissiveIntensity: 1.1, roughness: 0.25, metalness: 0, side: DoubleSide });
+    // Backlit: dimmed at night, as a real one does (MineScene).
+    this.material.userData.backlit = 'screen';
   }
 
   draw(t: number, st: DozerState): void {
@@ -1411,36 +1420,152 @@ export function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext
   return t;
 }
 
-/** Warning lamps and two small dials on the dash. */
-export function clusterTexture(): CanvasTexture {
-  return canvasTex(512, 176, (g) => {
-    g.fillStyle = '#0b0d0f';
-    g.fillRect(0, 0, 512, 176);
-    const lamps = ['#3ddc84', '#3a2a10', '#ff9a1a', '#2a1010', '#2a1010', '#3ddc84', '#3a2a10', '#10202a'];
-    lamps.forEach((c, i) => {
-      g.fillStyle = c;
-      g.beginPath();
-      g.arc(40 + i * 62, 140, 14, 0, Math.PI * 2);
-      g.fill();
+/** A dial on the dash cluster: its label, its scale (numbered every `step`) and where the red starts. */
+export interface Dial {
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  minor: number;
+  /** Red from here to the top (temperatures), or below it (fuel). */
+  red: number;
+  /** Marks instead of numbers (the fuel: E, 1/2, F). */
+  marks?: string[];
+}
+
+export const TEMP_DIAL = (label: string, max = 120, red = 105): Dial => ({ label, min: 40, max, step: 40, minor: 10, red });
+export const FUEL_DIAL: Dial = { label: 'FUEL', min: 0, max: 1, step: 0.5, minor: 0.125, red: 0.1, marks: ['E', '½', 'F'] };
+const LAMPS: Array<[string, string]> = [
+  ['PARK', '#ff3a2a'],
+  ['CHG', '#ff3a2a'],
+  ['OIL P', '#ff3a2a'],
+  ['TEMP', '#ff3a2a'],
+  ['HYD', '#ffb21a'],
+  ['FILTER', '#ffb21a'],
+];
+
+/**
+ * The dash cluster: four dials (scales, numbers, a red zone, a needle) and a row of warning
+ * lamps, printed white on black under a glass cover. Backlit: MineScene sets how bright
+ * (`userData.backlit`), dim by day, brighter at night, dark with the engine off; the lamps that
+ * are on glow. Redrawn only when a needle moves or a lamp changes.
+ */
+export class Cluster {
+  readonly material: MeshPhysicalMaterial;
+  private readonly canvas = document.createElement('canvas');
+  private readonly g: CanvasRenderingContext2D;
+  private readonly tex: CanvasTexture;
+  private key = '';
+
+  constructor(private readonly dials: Dial[]) {
+    this.canvas.width = 512;
+    this.canvas.height = 176;
+    this.g = this.canvas.getContext('2d')!;
+    this.tex = new CanvasTexture(this.canvas);
+    this.tex.colorSpace = SRGBColorSpace;
+    this.tex.anisotropy = 4;
+    this.material = new MeshPhysicalMaterial({
+      map: this.tex,
+      emissive: '#ffffff',
+      emissiveMap: this.tex,
+      emissiveIntensity: 0.35,
+      roughness: 0.8,
+      metalness: 0,
+      // The cover glass, shaded by the cluster's hood: a faint sheen, not the whole sky.
+      clearcoat: 0.2,
+      clearcoatRoughness: 0.05,
+      envMapIntensity: 0.12,
     });
-    for (const [cx, v] of [
-      [128, 0.62],
-      [384, 0.48],
-    ]) {
-      g.strokeStyle = '#4a5560';
+    this.material.name = 'cluster';
+    this.material.userData.backlit = 'dial';
+    this.draw(dials.map((d) => d.min), []);
+  }
+
+  /** Needles (in each dial's units; the minimum with the engine off) and which lamps are on (by name). */
+  draw(values: number[], lit: string[]): void {
+    const key = values.map((v, i) => Math.round(((v - this.dials[i].min) / (this.dials[i].max - this.dials[i].min)) * 200)).join(',') + '|' + lit.join(',');
+    if (key === this.key) return;
+    this.key = key;
+    const g = this.g;
+    g.fillStyle = '#0a0c0e';
+    g.fillRect(0, 0, 512, 176);
+    const font = (px: number, w = 700) => `${w} ${px}px system-ui, sans-serif`;
+    const a0 = Math.PI * 0.75;
+    const sweep = Math.PI * 1.5;
+    this.dials.forEach((d, i) => {
+      const cx = 64 + i * 128;
+      const cy = 66;
+      const R = 54;
+      const at = (v: number) => a0 + sweep * Math.min(1, Math.max(0, (v - d.min) / (d.max - d.min)));
+      // Bezel ring.
+      g.strokeStyle = '#2a3036';
+      g.lineWidth = 3;
+      g.beginPath();
+      g.arc(cx, cy, R + 4, 0, Math.PI * 2);
+      g.stroke();
+      // Red zone.
+      g.strokeStyle = '#e0301e';
       g.lineWidth = 6;
       g.beginPath();
-      g.arc(cx, 70, 52, Math.PI * 0.8, Math.PI * 2.2);
+      if (d.marks) g.arc(cx, cy, R - 3, at(d.min), at(d.red));
+      else g.arc(cx, cy, R - 3, at(d.red), at(d.max));
       g.stroke();
-      const a = Math.PI * 0.8 + Math.PI * 1.4 * v;
+      // Ticks: minor and major.
+      g.strokeStyle = '#e8edf0';
+      for (let v = d.min, n = 0; v <= d.max + 1e-6; v += d.minor, n++) {
+        const major = Math.abs(((v - d.min) / d.step) - Math.round((v - d.min) / d.step)) < 1e-6;
+        const a = at(v);
+        const r0 = R - (major ? 15 : 9);
+        g.lineWidth = major ? 3.5 : 2;
+        g.beginPath();
+        g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+        g.lineTo(cx + Math.cos(a) * (R - 1), cy + Math.sin(a) * (R - 1));
+        g.stroke();
+      }
+      // Numbers (or E, 1/2, F) inside the majors.
+      g.fillStyle = '#d6dde2';
+      g.font = font(15, 700);
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      let m = 0;
+      for (let v = d.min; v <= d.max + 1e-6; v += d.step, m++) {
+        const a = at(v);
+        const text = d.marks ? d.marks[m] ?? '' : String(Math.round(v));
+        g.fillText(text, cx + Math.cos(a) * (R - 27), cy + Math.sin(a) * (R - 27));
+      }
+      // Label in the open bottom of the dial.
+      g.fillStyle = '#93a6b2';
+      g.font = font(12, 700);
+      g.fillText(d.label, cx, cy + 47);
+      // Needle and hub.
+      const a = at(values[i]);
       g.strokeStyle = '#ff7a1a';
-      g.lineWidth = 5;
+      g.lineWidth = 4;
+      g.lineCap = 'round';
       g.beginPath();
-      g.moveTo(cx, 70);
-      g.lineTo(cx + Math.cos(a) * 46, 70 + Math.sin(a) * 46);
+      g.moveTo(cx - Math.cos(a) * 8, cy - Math.sin(a) * 8);
+      g.lineTo(cx + Math.cos(a) * (R - 6), cy + Math.sin(a) * (R - 6));
       g.stroke();
-    }
-  });
+      g.lineCap = 'butt';
+      g.fillStyle = '#30363b';
+      g.beginPath();
+      g.arc(cx, cy, 7, 0, Math.PI * 2);
+      g.fill();
+    });
+    // Warning lamps: dark until on.
+    LAMPS.forEach(([name, col], i) => {
+      const x = 10 + i * 83.5;
+      const on = lit.includes(name);
+      g.fillStyle = on ? col : '#15191c';
+      g.fillRect(x, 140, 76, 28);
+      g.fillStyle = on ? '#1a0a04' : '#2c3338';
+      g.font = font(14, 800);
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(name, x + 38, 155);
+    });
+    this.tex.needsUpdate = true;
+  }
 }
 
 export function stickerTexture(): CanvasTexture {

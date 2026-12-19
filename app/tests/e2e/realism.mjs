@@ -65,8 +65,57 @@ async function exterior(page, r) {
  * shadows; dusk puts the sun low (its shadows baked again) and night or day after it put it back; a
  * scenario file can start at dusk or bring it on.
  */
+/**
+ * The mean brightness (0..255) of part of the frame just drawn (fractions of the width and
+ * height), read back in the frame after the mine has drawn, with the cab glass reflecting
+ * (`glare` 1) or not (0).
+ */
+const brightness = (page, glare, box) =>
+  page.evaluate(
+    async ({ glare, box }) => {
+      const m = window.__vow.mine;
+      m.setGlare(glare);
+      const tick = () => new Promise((res) => requestAnimationFrame(res));
+      await tick();
+      await tick();
+      const url = await new Promise((res) => requestAnimationFrame(() => res(m.renderer.domElement.toDataURL())));
+      const img = new Image();
+      await new Promise((res) => {
+        img.onload = res;
+        img.src = url;
+      });
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      const [x0, y0, x1, y1] = box;
+      const d = g.getImageData(x0 * c.width, y0 * c.height, (x1 - x0) * c.width, (y1 - y0) * c.height).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+      return sum / (d.length / 4) / 3;
+    },
+    { glare, box },
+  );
+
 async function lighting(page, r) {
   const day = await page.evaluate(() => window.__vow.mine.lighting());
+  // The cab glass reflects the sky (a few per cent face on, more at a slant): the windscreen and the
+  // door glass are brighter with it than without, by a little.
+  await page.evaluate(() => window.__vow.mine.view.set({ mode: 'cab' }));
+  const glass = {};
+  for (const [name, yaw, box] of [
+    ['windscreen', 0, [0.3, 0.25, 0.7, 0.55]],
+    ['door', 70, [0.3, 0.25, 0.7, 0.55]],
+  ]) {
+    await page.evaluate((yaw) => Object.assign(window.__vow.mock, { yaw, pitch: 0 }), yaw);
+    await frames(page, 4);
+    const off = await brightness(page, 0, box);
+    const on = await brightness(page, 1, box);
+    glass[name] = Math.round((on - off) * 10) / 10;
+  }
+  await page.evaluate(() => Object.assign(window.__vow.mock, { yaw: 0, pitch: 0 }));
+  r.check(glass.windscreen >= 1 && glass.door >= 1 && glass.windscreen < 25 && glass.door < 25 && day.glare === 1, `the cab glass reflects the sky: the windscreen ${glass.windscreen} and the door glass ${glass.door} levels brighter for it (of 255)`, J({ glass, glare: day.glare }));
   const attr = await page.evaluate(() => {
     const out = {};
     window.__vow.mine.scene.traverse((o) => {
@@ -96,12 +145,23 @@ async function lighting(page, r) {
     m.vehicle.engine = 'running';
     m.lights = true;
     await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
-    const on = m.lighting().retro;
+    const a = m.lighting();
     m.vehicle.engine = was[0];
     m.lights = was[1];
     await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
-    return { on, off: m.lighting().retro };
+    const b = m.lighting();
+    return { on: a.retro, off: b.retro, lampsOn: a.ownLamps, lampsOff: b.ownLamps, backlitOn: a.backlit, backlitOff: b.backlit };
   });
+  // The dozer's own lamps glow with its work lights (the parked truck's don't); its dials are
+  // backlit while the engine runs, brighter than by day; the screens dim at night.
+  const level = (list, what) => Number(list.find((x) => x.startsWith(what))?.split(' ')[2]);
+  const dial = { day: level(day.backlit, 'dozer dial'), on: level(lit.backlitOn, 'dozer dial'), off: level(lit.backlitOff, 'dozer dial') };
+  const screen = { day: level(day.backlit, 'dozer screen'), night: level(lit.backlitOn, 'dozer screen') };
+  r.check(
+    lit.lampsOn[0] > 1 && lit.lampsOn[1] === 0 && lit.lampsOff[0] === 0 && dial.on > 0.5 && dial.off < 0.1 && screen.night < screen.day,
+    `at night the dozer's lamps light with its work lights (${lit.lampsOn[0]}; the parked truck's stay dark; ${lit.lampsOff[0]} with the lights off), its dials are backlit while it runs (${dial.on}, ${dial.off} stopped) and its screens dim (${screen.day} → ${screen.night})`,
+    J({ lit, dial, screen }),
+  );
   r.check(
     night.stars && !dusk.stars && !day.stars && night.lamps > 1 && day.lamps < 0.5 && lit.on === 1 && lit.off === 0 && ['adt-rear', 'dozer', 'loader-rear'].every((n) => night.tape.includes(n)),
     `night: stars out, lamps lit (light towers too), and the reflective tape on the dozer, the truck and the loader shines in the work lights (${lit.on}) and not without them`,

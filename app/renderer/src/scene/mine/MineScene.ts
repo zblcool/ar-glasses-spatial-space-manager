@@ -39,7 +39,7 @@ import { DUST_COLOUR, Dust } from './dust';
 import { Ground } from './ground';
 import { DriveInput, type DriveEvent } from './input';
 import { TrackMarks } from './marks';
-import { Kit, RETRO, SUN_MAP } from './materials';
+import { GLARE, Kit, RETRO, SUN_MAP } from './materials';
 import { Props } from './props';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
@@ -281,6 +281,8 @@ export class MineScene {
   private readonly kit: Kit;
   /** The night sky: stars, shown on clear nights. */
   private readonly stars: Points;
+  /** The dials and screens in the two cabs: backlit with the engine, dimmed at night. */
+  private readonly backlit: { mat: MeshStandardMaterial; kind: 'dial' | 'screen'; truck: boolean }[] = [];
   private readonly sunDir: Vector3;
   private readonly sky: Sky;
   private readonly ground: Ground;
@@ -489,6 +491,17 @@ export class MineScene {
     this.scene.add(this.dozer.group, this.surround.decal);
     this.adt = buildAdt(kit);
     this.scene.add(this.adt.group);
+    // The cab's backlit dials and screens, each with the machine it's in.
+    for (const [group, truck] of [
+      [this.dozer.group, false],
+      [this.adt.group, true],
+    ] as const) {
+      group.traverse((o) => {
+        const mat = (o as Mesh).material as MeshStandardMaterial | undefined;
+        const kind = mat?.userData?.backlit as 'dial' | 'screen' | undefined;
+        if (kind && !this.backlit.some((b) => b.mat === mat)) this.backlit.push({ mat: mat!, kind, truck });
+      });
+    }
     this.props = new Props(terrain, this.ground, kit, gravel, rock);
     this.scene.add(this.props.group);
     this.dust = new Dust();
@@ -703,13 +716,18 @@ export class MineScene {
     return { ...this.passCost };
   }
 
+  /** Dev: how much the cab glass reflects (1 as glass does, 0 none), to compare. */
+  setGlare(v: number): void {
+    GLARE.value = Math.max(0, Math.min(1, v));
+  }
+
   /**
    * Dev: the light now. `time` of day, the sun's height (degrees), its and the
    * sky's strength, how much sun reaches the machine driven through the pit's
    * baked shadows (0..1, as its materials get it), and how many machine
    * materials wear at the edges and take that baked sun.
    */
-  lighting(): { time: 'day' | 'dusk' | 'night'; sunElevation: number; sun: number; sky: number; sunAtMachine: number; worn: number; sunMapped: number; map: number[]; retro: number; stars: boolean; lamps: number; tape: string[] } {
+  lighting(): { time: 'day' | 'dusk' | 'night'; sunElevation: number; sun: number; sky: number; sunAtMachine: number; worn: number; sunMapped: number; map: number[]; retro: number; stars: boolean; lamps: number; ownLamps: number[]; glare: number; backlit: string[]; tape: string[] } {
     const w = this.weather;
     const m = this.machine === 'truck' ? this.truck.front : this.vehicle.matrix;
     const p = new Vector3().setFromMatrixPosition(m);
@@ -737,6 +755,9 @@ export class MineScene {
       retro: RETRO.value,
       stars: this.stars.visible,
       lamps: this.kit.lens.emissiveIntensity,
+      ownLamps: [this.kit.dozerLamp.emissiveIntensity, this.kit.truckLamp.emissiveIntensity],
+      glare: GLARE.value,
+      backlit: this.backlit.map((b) => `${b.truck ? 'truck' : 'dozer'} ${b.kind} ${Math.round(b.mat.emissiveIntensity * 100) / 100}`),
       tape: (() => {
         const names: string[] = [];
         this.scene.traverse((o) => {
@@ -2486,7 +2507,18 @@ export class MineScene {
     const on = this.lights && (truck ? this.truck.engine : this.vehicle.engine) !== 'off';
     const dark = this.weather.night ? 1 : this.weather.fog || this.weather.dust ? 0.5 : this.weather.dusk ? 0.55 : this.weather.rain ? 0.4 : 0.25;
     // Reflective tape shines back in the lights, the darker the more.
-    RETRO.value = on ? (this.weather.night ? 1 : this.dim ? 0.35 : 0) : 0;
+    const night = this.weather.night;
+    RETRO.value = on ? (night ? 1 : this.dim ? 0.35 : 0) : 0;
+    // The lamps of the machine you drive light with its work lights; the other one's are off.
+    const lit = night ? 2.4 : this.dim ? 1.4 : 0.9;
+    const unlit = night ? 0 : 0.15;
+    this.kit.dozerLamp.emissiveIntensity = on && !truck ? lit : unlit;
+    this.kit.truckLamp.emissiveIntensity = on && truck ? lit : unlit;
+    // Dials backlit while the engine runs (brighter in the dark); screens dimmed at night so they don't dazzle.
+    for (const b of this.backlit) {
+      const running = (b.truck ? this.truck.engine : this.vehicle.engine) === 'running';
+      b.mat.emissiveIntensity = b.kind === 'dial' ? (running ? (night ? 0.8 : this.dim ? 0.55 : 0.35) : 0.02) : night ? 0.45 : this.dim ? 0.75 : 1.1;
+    }
     for (const l of this.spots) {
       l.visible = on;
       if (!on) continue;

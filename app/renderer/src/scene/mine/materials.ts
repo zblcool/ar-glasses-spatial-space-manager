@@ -28,6 +28,40 @@ function whitePixel(): DataTexture {
 export const RETRO = { value: 0 };
 
 /**
+ * How much of the sky and the sun the cab glass reflects (1: as glass does, 0: none; a dev
+ * switch to compare). See glassMat.
+ */
+export const GLARE = { value: 1 };
+
+/**
+ * Window glass: a little tint and a dust film (the texture's alpha) you see through, and on top
+ * of that the sky and the sun reflected, as real glass does: about 4 % face on, much more at a
+ * slant, a hard white glint where the sun catches it. With ordinary blending a reflection on a
+ * see-through pane is scaled down by its opacity (here a few per cent), so it vanished: instead
+ * the pane's opacity grows by what it reflects (the light behind is dimmed by as much, as it is
+ * by real glass) and its colour carries the film and the reflection between them. The sky in it
+ * is as bright as the sky seen (the scene's environment light is kept at half, as fill).
+ */
+function glassMat(map: Texture): MeshStandardMaterial {
+  const m = new MeshStandardMaterial({ color: '#ffffff', map, transparent: true, roughness: 0.06, metalness: 0, envMapIntensity: 2, depthWrite: false, side: DoubleSide });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uGlare = GLARE;
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uGlare;').replace(
+      '#include <opaque_fragment>',
+      `{
+        float film = diffuseColor.a;
+        vec3 spec = totalSpecular * uGlare;
+        float glint = clamp(dot(spec, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+        float a = clamp(film + (1.0 - film) * glint, film, 1.0);
+        gl_FragColor = vec4(((totalDiffuse + totalEmissiveRadiance) * film + spec) / max(a, 1e-3), a);
+      }`,
+    );
+  };
+  m.customProgramCacheKey = () => 'cab-glass';
+  return m;
+}
+
+/**
  * Conspicuity tape: red and white, retroreflective. It sends the light back where it came from, so
  * from the cab, beside the lights, it shines when it faces you and is near; from the side, not.
  */
@@ -227,6 +261,8 @@ export class Kit {
   readonly fabric: MeshStandardMaterial;
   readonly mat: MeshStandardMaterial;
   readonly lens: MeshStandardMaterial;
+  readonly dozerLamp: MeshStandardMaterial;
+  readonly truckLamp: MeshStandardMaterial;
   readonly amber: MeshStandardMaterial;
   readonly red: MeshStandardMaterial;
   readonly orange: MeshStandardMaterial;
@@ -271,9 +307,7 @@ export class Kit {
     this.tread = dirty(new MeshStandardMaterial({ color: '#8a8478', map: tread, bumpMap: tread, bumpScale: 2, metalness: 0.7, roughness: 0.5 }), { top: 0, dust: 0.8 });
     this.grille = dirty(new MeshStandardMaterial({ color: '#555048', map: grille, metalness: 0.5, roughness: 0.7 }), { top: 1.2, dust: 0.4 });
 
-    // Windows: tint + dust film in the texture's alpha.
-    const glassMat = (map: Texture) =>
-      new MeshStandardMaterial({ color: '#ffffff', map, transparent: true, roughness: 0.06, metalness: 0, envMapIntensity: 1.4, depthWrite: false, side: DoubleSide });
+    // Windows: tint + dust film in the texture's alpha, the sky and the sun reflected.
     this.glass = glassMat(glass);
     this.windscreen = glassMat(windscreen);
     this.darkGlass = new MeshStandardMaterial({ color: '#1a2226', roughness: 0.1, metalness: 0.2, envMapIntensity: 1.2 });
@@ -287,6 +321,9 @@ export class Kit {
       color: '#6e5b47',
     });
     this.lens = new MeshStandardMaterial({ color: '#d9e2e6', emissive: '#fff6e0', emissiveIntensity: 0.15, roughness: 0.15, metalness: 0.1 });
+    // The lamps of the dozer and the truck you drive: lit with their work lights (F), not with the night.
+    this.dozerLamp = this.lens.clone();
+    this.truckLamp = this.lens.clone();
     this.amber = new MeshStandardMaterial({ color: '#ff9a1a', emissive: '#ff8a00', emissiveIntensity: 0.6, roughness: 0.3 });
     this.red = new MeshStandardMaterial({ color: '#b3140f', roughness: 0.5 });
     this.orange = new MeshStandardMaterial({ color: '#ff5a0a', roughness: 0.6, side: DoubleSide });

@@ -21,7 +21,7 @@ import {
   type Material,
 } from 'three';
 import { Builder, prismX, quad, xf, type V3 } from './build';
-import { canvasTex, clusterTexture, DETAIL_FAR, numberTexture, stickerTexture } from './dozer';
+import { canvasTex, Cluster, DETAIL_FAR, FUEL_DIAL, numberTexture, stickerTexture, TEMP_DIAL } from './dozer';
 import { ADT } from './hauler';
 import { sunMapped, type Kit } from './materials';
 import { Simplex } from './noise';
@@ -202,8 +202,10 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   const fd = new Builder(1);
   const rd = new Builder(1);
   frontFrame(fb, fd, kit);
-  hood(fb, kit);
-  cabShell(fb, glass, kit, !inside);
+  // The truck you drive lights its lamps with its work lights; truck 21 and the fleet by the night.
+  const lamp = inside ? kit.truckLamp : kit.lens;
+  hood(fb, kit, lamp);
+  cabShell(fb, glass, kit, !inside, lamp);
   if (inside) cabInterior(fb, kit);
   // The cab, hood and frame, drawn round the axle (cab coordinates).
   const cab = new Object3D();
@@ -309,6 +311,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
 
   // Payload display on the right front pillar; the dash cluster behind the wheel.
   const display = inside ? new HaulDisplay() : null;
+  const dials = inside ? new Cluster([TEMP_DIAL('COOLANT °C'), TEMP_DIAL('TRANS OIL °C', 140, 125), TEMP_DIAL('BRAKE OIL °C', 140, 125), FUEL_DIAL]) : null;
   if (display) {
     const look = (at: Vector3) => new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(EYE_CAB, at, new Vector3(0, 1, 0)));
     const dq = look(DISPLAY_CAB);
@@ -323,8 +326,7 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
     arm.rod(kit.darkSteel, [DISPLAY_CAB.x, DISPLAY_CAB.y - 0.09, DISPLAY_CAB.z - 0.04], [0.8, F + 0.78, zf(F + 0.78) + 0.06], 0.018);
     cab.add(bezel, screen, arm.build('display-arm'));
     const clusterAt = new Vector3(0, F + 0.69, 1.42);
-    const clusterTex = clusterTexture();
-    const cluster = new Mesh(new PlaneGeometry(0.4, 0.14), new MeshStandardMaterial({ map: clusterTex, emissive: '#ffffff', emissiveMap: clusterTex, emissiveIntensity: 0.35, roughness: 0.35 }));
+    const cluster = new Mesh(new PlaneGeometry(0.4, 0.14), dials!.material);
     cluster.position.copy(clusterAt);
     cluster.quaternion.copy(look(clusterAt));
     cluster.userData.overlay = true;
@@ -406,6 +408,12 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
       if (t >= nextDraw) {
         nextDraw = t + 0.1;
         display?.draw(t, st);
+        const on = st.engine === 'running';
+        const hot = st.faults.includes('OVERHEAT');
+        dials?.draw(
+          on ? [hot ? 109 : 86, 82, 70, 0.74] : [40, 40, 40, 0],
+          on ? [st.gear === 'P' ? 'PARK' : '', hot ? 'TEMP' : '', st.faults.includes('HYD FAULT') ? 'HYD' : ''].filter(Boolean) : [],
+        );
       }
     },
   };
@@ -459,7 +467,7 @@ function frontFrame(b: Builder, d: Builder, k: Kit): void {
   b.box(k.tread, [1.9, 0.05, 0.55], [0, F - 0.02, 3.08]);
 }
 
-function hood(b: Builder, k: Kit): void {
+function hood(b: Builder, k: Kit, lamp: MeshStandardMaterial): void {
   // Engine cover sloping down to the grille, so the ground shows close ahead.
   b.add(
     k.yellow,
@@ -489,7 +497,7 @@ function hood(b: Builder, k: Kit): void {
     for (let i = 0; i < 6; i++) b.box(k.black, [0.012, 0.04, 0.36], [s * 0.905, 1.55 + i * 0.09, NOSE + 0.9]);
     // Headlights at the front corners, and the turn lamps.
     b.box(k.black, [0.32, 0.18, 0.1], [s * 0.66, 2.0, NOSE + 0.07], [0, 0, 0], 0.02);
-    b.box(k.lens, [0.26, 0.12, 0.012], [s * 0.66, 2.0, NOSE + 0.01]);
+    b.box(lamp, [0.26, 0.12, 0.012], [s * 0.66, 2.0, NOSE + 0.01]);
     b.box(k.amber, [0.1, 0.07, 0.04], [s * 0.86, 1.86, NOSE + 0.02]);
   }
   // Front fenders over the wheels (beside the cab), with mud flaps behind.
@@ -521,7 +529,7 @@ function hood(b: Builder, k: Kit): void {
 }
 
 /** The cab: posts, roof, panels, glass all round, mirrors, lights. */
-function cabShell(b: Builder, glass: Builder, k: Kit, plainMirrors: boolean): void {
+function cabShell(b: Builder, glass: Builder, k: Kit, plainMirrors: boolean, lamp: MeshStandardMaterial): void {
   b.box(k.darkSteel, [1.9, 0.1, CZR - CZF + 0.05], [0, F - 0.05, (CZF + CZR) / 2]);
   for (const s of [-1, 1]) {
     b.beam(k.yellow, [s * 0.88, F - 0.02, zf(F) + 0.04], [s * 0.88, ROOF, zf(ROOF) + 0.04], 0.09, 0.11, 0.015);
@@ -540,11 +548,11 @@ function cabShell(b: Builder, glass: Builder, k: Kit, plainMirrors: boolean): vo
   b.box(k.yellow, [2.0, 0.04, 0.22], [0, ROOF + 0.04, zf(ROOF) - 0.1], [-0.12, 0, 0]);
   for (const x of [-0.7, -0.3, 0.3, 0.7]) {
     b.box(k.black, [0.16, 0.11, 0.09], [x, ROOF + 0.18, zf(ROOF) - 0.04], [0, 0, 0], 0.01);
-    b.box(k.lens, [0.13, 0.08, 0.01], [x, ROOF + 0.18, zf(ROOF) - 0.09]);
+    b.box(lamp, [0.13, 0.08, 0.01], [x, ROOF + 0.18, zf(ROOF) - 0.09]);
   }
   for (const x of [-0.6, 0.6]) {
     b.box(k.black, [0.16, 0.11, 0.09], [x, ROOF + 0.18, CZR + 0.08], [0, 0, 0], 0.01);
-    b.box(k.lens, [0.13, 0.08, 0.01], [x, ROOF + 0.18, CZR + 0.13]);
+    b.box(lamp, [0.13, 0.08, 0.01], [x, ROOF + 0.18, CZR + 0.13]);
   }
   b.cyl(k.amber, 0.07, 0.07, 0.14, [0, ROOF + 0.19, CZR - 0.35]);
   b.cyl(k.black, 0.08, 0.08, 0.04, [0, ROOF + 0.13, CZR - 0.35]);
@@ -638,7 +646,7 @@ function cabInterior(b: Builder, k: Kit): void {
   b.box(k.red, [0.3, 0.2, 0.22], [-0.6, F + 0.11, 2.7], [0, 0.2, 0], 0.02);
   // Headliner, dome light, interior mirror.
   b.box(k.plasticLight, [1.76, 0.05, CZR - CZF - 0.05], [0, ROOF - 0.045, (CZF + CZR) / 2]);
-  b.box(k.lens, [0.18, 0.02, 0.09], [0, ROOF - 0.075, 2.3]);
+  b.box(k.plasticLight, [0.18, 0.02, 0.09], [0, ROOF - 0.075, 2.3]);
   b.box(k.black, [0.24, 0.075, 0.025], [0, ROOF - 0.165, zf(ROOF) + 0.15], [0.2, 0, 0], 0.01);
   b.add(k.mirror, new PlaneGeometry(0.22, 0.06), xf([0, ROOF - 0.165, zf(ROOF) + 0.165], [0.2, 0, 0]), true);
   // Fire extinguisher by the door.
@@ -918,6 +926,8 @@ class HaulDisplay {
     this.tex = new CanvasTexture(this.canvas);
     this.tex.colorSpace = SRGBColorSpace;
     this.material = new MeshStandardMaterial({ color: '#000000', emissive: '#ffffff', emissiveMap: this.tex, emissiveIntensity: 1.1, roughness: 0.25, metalness: 0, side: DoubleSide });
+    // Backlit: dimmed at night, as a real one does (MineScene).
+    this.material.userData.backlit = 'screen';
   }
 
   draw(t: number, st: TruckState): void {
