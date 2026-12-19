@@ -823,6 +823,35 @@ export class MineScene {
     }
   }
 
+  /**
+   * Dev: the sky's light in the cabs (cabshade.ts): for the dozer and the driven truck, how many
+   * vertices are inside their cab, their mean sky view (0..1, 1 out in the open), the materials
+   * copied for it, and whether the paint outside kept the shared material.
+   */
+  cabShade(): Record<'dozer' | 'truck', { inside: number; mean: number; min: number; materials: number }> {
+    const stat = (root: Object3D) => {
+      let inside = 0, sum = 0, min = 1;
+      const mats = new Set<Material>();
+      root.traverse((o) => {
+        const g = (o as Mesh).geometry;
+        const a = g?.getAttribute?.('skyView');
+        if (!a) return;
+        mats.add((o as Mesh).material as Material);
+        for (let i = 0; i < a.count; i++) {
+          const v = a.getX(i);
+          if (v < 1) {
+            inside++;
+            sum += v;
+            min = Math.min(min, v);
+          }
+        }
+      });
+      const r = (x: number) => Math.round(x * 1000) / 1000;
+      return { inside, mean: r(inside ? sum / inside : 1), min: r(min), materials: mats.size };
+    };
+    return { dozer: stat(this.dozer.group), truck: stat(this.adt.group) };
+  }
+
   /** Dev: each stack's turbo (exhaust.ts): fuel, boost and the soot in the puffs, 0..1. */
   smoke(): Record<'dozer' | 'truck' | 'loader', { fuel: number; boost: number; soot: number }> {
     const r = (t: Turbo) => ({ fuel: Math.round(t.fuel * 1000) / 1000, boost: Math.round(t.boost * 1000) / 1000, soot: Math.round(t.soot * 1000) / 1000 });

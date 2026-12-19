@@ -29,6 +29,7 @@ import { Builder, prismX, quad, xf, type V3 } from './build';
 import { AttitudeDisplay, type Attitude } from './hud';
 import type { Kit } from './materials';
 import type { DozerDims, DozerParts } from './reference';
+import { shadeCab, type CabBox } from './cabshade';
 import { Strut } from './vehicles';
 
 /**
@@ -55,6 +56,8 @@ const CZR = 0.92; // cab rear
 const CX = 0.84; // cab half-width (glass line)
 /** z of the front pillar line at height y. */
 const zf = (y: number) => CZF + ((y - F) / (ROOF - F)) * (CZF_TOP - CZF);
+/** The cab as a box with its glass bands, for the sky's light inside (cabshade.ts); the sills as cabShell's panes. */
+export const DOZER_CAB: CabBox = { floor: F, roof: ROOF, x: CX, zFront: zf, zRear: CZR, sill: { front: F + 0.6, side: F + 0.32, rear: F + 0.52 } };
 /** The hood's front edge on top (z): the radiator guard stands just ahead, over the front idlers. */
 const HOOD_FRONT = -3.3;
 /** Engine hood top height along z (it slopes down toward the radiator). */
@@ -174,7 +177,10 @@ export function buildDozer(kit: Kit): Dozer {
   body(b, d, kit);
   hood(b, d, kit);
   ripperMount(b, kit);
-  group.add(b.build('dozer'));
+  const shell = b.build('dozer');
+  // The sky's light inside comes in only through the glass (cabshade.ts).
+  shadeCab(shell, DOZER_CAB);
+  group.add(shell);
   const panes = glass.build('glass', false, false);
   panes.renderOrder = 2;
   group.add(panes);

@@ -45,6 +45,42 @@ export async function realism(page, r) {
   await stance(page, r);
   await cylinders(page, r);
   await silhouettes(page, r);
+  await cabLight(page, r);
+}
+
+/**
+ * The sky's light in the cabs (R6): a surface in the cab sees the sky and the ground only through
+ * the glass, so the roof, the floor and the panels under the sills shade it, and the cab is no longer
+ * lit as if out in the open. Outside, nothing changes.
+ */
+async function cabLight(page, r) {
+  const c = await page.evaluate(async () => {
+    const { skyView, CAB_BOUNCE } = await import('/src/scene/mine/cabshade.ts');
+    const { DOZER_CAB: C } = await import('/src/scene/mine/dozer.ts');
+    const V = window.__vow.camera.position.constructor;
+    const F = C.floor, R = C.roof;
+    const at = (p, n) => skyView(new V(...p), new V(...n).normalize(), C);
+    return {
+      bounce: CAB_BOUNCE,
+      floor: at([0, F + 0.02, 0.4], [0, 1, 0]),
+      roof: at([0, R - 0.02, 0], [0, -1, 0]),
+      panel: at([C.x - 0.05, F + 0.15, 0], [-1, 0, 0]),
+      glassUp: at([0, R - 0.3, 0.2], [0, 1, 0]),
+      outside: at([0, R + 0.5, -2], [0, 1, 0]),
+      cabs: window.__vow.mine.cabShade(),
+    };
+  });
+  r.check(
+    c.outside === 1 && c.floor > 0.3 && c.floor < 0.65 && c.panel < c.floor && c.roof < 0.7 && c.glassUp < c.floor && [c.floor, c.roof, c.panel, c.glassUp].every((v) => v >= c.bounce),
+    `in the dozer's cab the sky comes in through the glass only: the floor sees ${(c.floor * 100).toFixed(0)} %, the roof's underside ${(c.roof * 100).toFixed(0)} %, a panel under the sill ${(c.panel * 100).toFixed(0)} %, a surface under the roof facing up ${(c.glassUp * 100).toFixed(0)} % (out in the open 100 %)`,
+    J(c),
+  );
+  const { dozer, truck } = c.cabs;
+  r.check(
+    dozer.inside > 1000 && truck.inside > 1000 && dozer.mean > 0.25 && dozer.mean < 0.7 && truck.mean > 0.25 && truck.mean < 0.7 && dozer.materials >= 5 && truck.materials >= 5,
+    `both cabs are shaded: dozer ${dozer.inside} vertices inside, ${(dozer.mean * 100).toFixed(0)} % of the sky on average; truck ${truck.inside}, ${(truck.mean * 100).toFixed(0)} %`,
+    J(c.cabs),
+  );
 }
 
 const SILHOUETTES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'silhouettes.json');

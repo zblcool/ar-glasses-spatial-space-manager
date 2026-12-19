@@ -27,6 +27,7 @@ import { canvasTex, Cluster, DETAIL_FAR, FUEL_DIAL, numberTexture, stickerTextur
 import { ADT } from './hauler';
 import { sunMapped, type Kit } from './materials';
 import { Simplex } from './noise';
+import { shadeCab, type CabBox } from './cabshade';
 import { Strut } from './vehicles';
 import { aimMirror, mirrorBasis, Mirrors, type MirrorSpec } from './mirrors';
 import type { TruckDims, TruckRanges } from './reference';
@@ -62,6 +63,8 @@ const CZF_TOP = 1.18;
 const CZR = 2.86;
 const CX = 0.92;
 const zf = (y: number) => CZF + ((y - F) / (ROOF - F)) * (CZF_TOP - CZF);
+/** The cab as a box with its glass bands, for the sky's light inside (cabshade.ts); the sills as cabShell's panes. */
+export const ADT_CAB: CabBox = { floor: F, roof: ROOF, x: CX, zFront: zf, zRear: CZR, sill: { front: F + 0.56, side: F + 0.37, rear: F + 0.44 } };
 /** The seated eye and the payload display (cab coordinates). */
 const EYE_CAB = new Vector3(0, F + 1.2, 2.14);
 const DISPLAY_CAB = new Vector3(0.56, F + 0.8, 1.42);
@@ -225,7 +228,10 @@ export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   const cab = new Object3D();
   cab.position.z = -AXLE;
   front.add(cab);
-  cab.add(fb.build('adt-front'), detailLevel(fd, 'adt-detail-front'));
+  const shell = fb.build('adt-front');
+  // In the driven truck the sky's light inside comes in only through the glass (cabshade.ts).
+  if (inside) shadeCab(shell, ADT_CAB);
+  cab.add(shell, detailLevel(fd, 'adt-detail-front'));
   const mirrors = inside ? new Mirrors(ADT_MIRRORS) : null;
   if (mirrors) front.add(mirrors.group);
   const panes = glass.build('adt-glass', false, false);
