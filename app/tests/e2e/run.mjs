@@ -1,14 +1,14 @@
 // `npm run test:e2e [-- what...]`: start the Vite dev server, run the end-to-end tests in headless
 // Chromium, stop the server; exits non-zero if anything failed.
 //
-//   what:  keys · journey · haul (default: all three, in that order)
+//   what:  keys · journey · haul (default: all three, in that order; haul: the three loads, then the queue and berm rules)
 //          or journey sections: rules · aar · trainees · quiz · scenario · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 //   --url=http://localhost:5173/   use a dev server that is already running instead of starting one
 //   VOW_HAUL_CYCLES=1              fewer loads in the haul test (default 3)
 //   VOW_TEST_GPU=1                 WebGL on the GPU instead of SwiftShader
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { haul } from './haul.mjs';
+import { dumpRules, haul } from './haul.mjs';
 import { SECTIONS, journey } from './journey.mjs';
 import { keys } from './keys.mjs';
 import { Report, launch } from './lib.mjs';
@@ -62,6 +62,7 @@ try {
     const r = new Report('haul');
     reports.push(r);
     await haul(browser, url, r, Math.max(1, Math.min(3, +(process.env.VOW_HAUL_CYCLES || 3))));
+    await dumpRules(browser, url, r);
   }
 } catch (e) {
   const r = new Report('run');

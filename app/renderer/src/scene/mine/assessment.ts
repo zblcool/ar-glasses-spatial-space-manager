@@ -58,6 +58,7 @@ export const RULES: ReadonlyArray<{ id: string; label: string; rules: readonly s
   { id: 'dozer', label: 'Dozer: blade high, ripper in reversing', rules: ['blade-high', 'ripper-reverse'] },
   { id: 'body', label: 'Truck body: raised driving, tipping on a slope', rules: ['body-up', 'tip-slope'] },
   { id: 'drill', label: "The haul drill's own rules", rules: ['moved-loading', 'left-early', 'payload-check', 'overload', 'underload', 'dump-outside', 'part-dump'] },
+  { id: 'dump', label: 'Haul: the queue, the berm, reversing to the dump', rules: ['queue-jump', 'berm-touch', 'berm-climb', 'reverse-fast'] },
 ];
 const GROUP = new Map<string, string>(RULES.flatMap((g) => g.rules.map((r) => [r, g.id] as [string, string])));
 

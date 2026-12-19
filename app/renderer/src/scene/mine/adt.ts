@@ -101,7 +101,8 @@ export interface AdtModel {
   update(t: number, dt: number, st: TruckState, front: Matrix4, rear: Matrix4): void;
 }
 
-export function buildAdt(kit: Kit, fleet = '12'): AdtModel {
+/** `inside`: the cab's interior and screens too (only the truck driven needs them; an AI truck is seen from outside). */
+export function buildAdt(kit: Kit, fleet = '12', inside = true): AdtModel {
   const group = new Group();
   group.name = 'adt';
   const front = new Group();
@@ -118,7 +119,7 @@ export function buildAdt(kit: Kit, fleet = '12'): AdtModel {
   frontFrame(fb, kit);
   hood(fb, kit);
   cabShell(fb, glass, kit);
-  cabInterior(fb, kit);
+  if (inside) cabInterior(fb, kit);
   front.add(fb.build('adt-front'));
   const panes = glass.build('adt-glass', false, false);
   panes.renderOrder = 2;
@@ -214,30 +215,32 @@ export function buildAdt(kit: Kit, fleet = '12'): AdtModel {
   const selector = lever([0.34, F + 0.66, 1.98], kit.black);
 
   // Payload display on the right front pillar; the dash cluster behind the wheel.
-  const display = new HaulDisplay();
-  const look = (at: Vector3) => new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(ADT_EYE, at, new Vector3(0, 1, 0)));
-  const dq = look(ADT_DISPLAY);
-  const bezel = new Mesh(new BoxGeometry(0.31, 0.22, 0.045), kit.plastic);
-  bezel.position.copy(ADT_DISPLAY).add(new Vector3(0, 0, -0.025).applyQuaternion(dq));
-  bezel.quaternion.copy(dq);
-  const screen = new Mesh(new PlaneGeometry(0.27, 0.178), display.material);
-  screen.position.copy(ADT_DISPLAY);
-  screen.quaternion.copy(dq);
-  screen.userData.overlay = true;
-  const arm = new Builder(1);
-  arm.rod(kit.darkSteel, [ADT_DISPLAY.x, ADT_DISPLAY.y - 0.09, ADT_DISPLAY.z - 0.04], [0.8, F + 0.78, zf(F + 0.78) + 0.06], 0.018);
-  front.add(bezel, screen, arm.build('display-arm'));
-  const clusterAt = new Vector3(0, F + 0.69, 1.42);
-  const clusterTex = clusterTexture();
-  const cluster = new Mesh(new PlaneGeometry(0.4, 0.14), new MeshStandardMaterial({ map: clusterTex, emissive: '#ffffff', emissiveMap: clusterTex, emissiveIntensity: 0.35, roughness: 0.35 }));
-  cluster.position.copy(clusterAt);
-  cluster.quaternion.copy(look(clusterAt));
-  cluster.userData.overlay = true;
-  front.add(cluster);
-  const sticker = new Mesh(new PlaneGeometry(0.09, 0.14), new MeshStandardMaterial({ map: stickerTexture(), roughness: 0.5 }));
-  sticker.position.set(-0.84, F + 1.05, zf(F + 1.05) + 0.14);
-  sticker.rotation.y = Math.PI / 2 - 0.35;
-  front.add(sticker);
+  const display = inside ? new HaulDisplay() : null;
+  if (display) {
+    const look = (at: Vector3) => new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(ADT_EYE, at, new Vector3(0, 1, 0)));
+    const dq = look(ADT_DISPLAY);
+    const bezel = new Mesh(new BoxGeometry(0.31, 0.22, 0.045), kit.plastic);
+    bezel.position.copy(ADT_DISPLAY).add(new Vector3(0, 0, -0.025).applyQuaternion(dq));
+    bezel.quaternion.copy(dq);
+    const screen = new Mesh(new PlaneGeometry(0.27, 0.178), display.material);
+    screen.position.copy(ADT_DISPLAY);
+    screen.quaternion.copy(dq);
+    screen.userData.overlay = true;
+    const arm = new Builder(1);
+    arm.rod(kit.darkSteel, [ADT_DISPLAY.x, ADT_DISPLAY.y - 0.09, ADT_DISPLAY.z - 0.04], [0.8, F + 0.78, zf(F + 0.78) + 0.06], 0.018);
+    front.add(bezel, screen, arm.build('display-arm'));
+    const clusterAt = new Vector3(0, F + 0.69, 1.42);
+    const clusterTex = clusterTexture();
+    const cluster = new Mesh(new PlaneGeometry(0.4, 0.14), new MeshStandardMaterial({ map: clusterTex, emissive: '#ffffff', emissiveMap: clusterTex, emissiveIntensity: 0.35, roughness: 0.35 }));
+    cluster.position.copy(clusterAt);
+    cluster.quaternion.copy(look(clusterAt));
+    cluster.userData.overlay = true;
+    front.add(cluster);
+    const sticker = new Mesh(new PlaneGeometry(0.09, 0.14), new MeshStandardMaterial({ map: stickerTexture(), roughness: 0.5 }));
+    sticker.position.set(-0.84, F + 1.05, zf(F + 1.05) + 0.14);
+    sticker.rotation.y = Math.PI / 2 - 0.35;
+    front.add(sticker);
+  }
 
   // Payload lamps on the cab roof, both sides: green (loading), amber (nearly there), red (full: stop loading).
   const lamps = ['#2cff6a', '#ffb21a', '#ff3a2a'].map((c) => new MeshStandardMaterial({ color: '#111111', emissive: c, emissiveIntensity: 0, roughness: 0.3 }));
@@ -308,7 +311,7 @@ export function buildAdt(kit: Kit, fleet = '12'): AdtModel {
       for (const s of struts) s.update();
       if (t >= nextDraw) {
         nextDraw = t + 0.1;
-        display.draw(t, st);
+        display?.draw(t, st);
       }
     },
   };

@@ -282,6 +282,7 @@ export class MineScene {
   private readonly truckSnd: MachineSound = { on: false, x: 0, y: 0, z: 0, rpm: 0, load: 0, speed: 0 };
   private readonly excSnd: MachineSound = { on: false, x: 0, y: 0, z: 0, rpm: 0, load: 0, speed: 0 };
   private readonly loaderSnd: MachineSound = { on: false, x: 0, y: 0, z: 0, rpm: 0, load: 0, speed: 0 };
+  private readonly aiSnd: MachineSound = { on: false, x: 0, y: 0, z: 0, rpm: 0, load: 0, speed: 0 };
   private readonly listener = new Matrix4();
   private readonly lisPos = new Vector3();
   private readonly lisRight = new Vector3();
@@ -2014,7 +2015,8 @@ export class MineScene {
     else if (truck && k.tip > BODY_UP && roll > 6) alert = `BODY UP ON A ${Math.round(roll)}° SIDE SLOPE · LOWER IT`;
     else if (truck && k.tip > BODY_UP && k.speed > 0.6) alert = 'BODY UP · STOP · LOWER IT BEFORE MOVING';
     else if (roll > (truck ? 15 : 18)) alert = `SIDE SLOPE ${Math.round(roll)}° · ROLLOVER RISK`;
-    else if (this.edges.nearest < (truck ? 8 : 6.5)) alert = `CREST ${this.edges.nearest.toFixed(1)} m · KEEP BACK`;
+    // At the edge dump the truck backs up to the berm on purpose: the drill's berm distance stands in for this.
+    else if (this.edges.nearest < (truck ? 8 : 6.5) && !(truck && this.haul.atEdgeDump)) alert = `CREST ${this.edges.nearest.toFixed(1)} m · KEEP BACK`;
     if (this.replay) {
       const r = this.replay;
       title = `REPLAY · ${clock(r.t)} / ${clock(r.duration)} · ${r.rate}×`;
@@ -2998,6 +3000,9 @@ export class MineScene {
       const ls = this.loaderSnd;
       this.haul.sound(ls);
       if (Math.hypot(ls.x - a.x, ls.z - a.z) < (ex.on ? Math.hypot(ex.x - a.x, ex.z - a.z) : Infinity)) Object.assign(ex, ls);
+      // Truck 21 at the haul drill, when it is nearer than the nearest haul truck: it takes the truck's voice.
+      const as = this.aiSnd;
+      if (this.haul.aiSound(as) && Math.hypot(as.x - a.x, as.z - a.z) < (tr.on ? Math.hypot(tr.x - a.x, tr.z - a.z) : Infinity)) Object.assign(tr, as);
     }
     place(sp.truck, tr.x, tr.y, tr.z, false, 0, 0);
     sp.truck.gain = tr.on ? sp.truck.gain * 0.9 : 0;

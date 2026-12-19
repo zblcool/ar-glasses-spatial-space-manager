@@ -1,13 +1,15 @@
 // The haul drill end to end, driven by a simple autopilot through the dev API (mine.drive + mine.simulate,
-// so it runs as fast as the machine allows and the same every time): to the loader, spot, load, check
-// the payload, sound the horn when overloaded, haul to the bay, tip, lower the body; all the loads.
+// so it runs as fast as the machine allows and the same every time): to the loader (queueing at the bar
+// while truck 21 is loaded), spot, load, check the payload, sound the horn when overloaded, haul to this
+// load's dump (the bay; the paddock and the edge backing in), tip, lower the body; all the loads.
 import { openMine } from './lib.mjs';
 
 export async function haul(browser, url, r, cycles = 3) {
   r.section(`${cycles} load${cycles > 1 ? 's' : ''} with the autopilot`);
   const page = await openMine(browser, url, r, { width: 640, height: 360 });
   page.setDefaultTimeout(600000);
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
+    const { pursue } = await import('/src/scene/mine/aitruck.ts');
     const mine = window.__vow.mine;
     const cam = window.__vow.camera;
     window.__vow.screens.workspace.visible = false;
@@ -28,36 +30,43 @@ export async function haul(browser, url, r, cycles = 3) {
       return `t ${mine.t.toFixed(1)} ${s.haul}#${s.haulCycle} x ${s.x} z ${s.z} v ${s.speed} dir ${s.dir} tip ${s.tip} pay ${s.payload} loader ${s.loader}`;
     };
     window.__st = st;
-    // Pure pursuit along pts at up to vmax; stop with the front axle on the last point.
+    // Pure pursuit (the AI truck's) along pts at up to vmax; stop with the front axle on the last point.
     window.__follow = (pts, vmax, seconds) => {
       const dt = 1 / 30;
-      const end = pts[pts.length - 1];
-      const prev = pts[pts.length - 2];
-      const L = Math.hypot(end[0] - prev[0], end[1] - prev[1]);
-      const dir = [(end[0] - prev[0]) / L, (end[1] - prev[1]) / L];
-      let idx = 0;
+      const p = { path: pts, i: -1, reverse: false };
       let t = 0;
       while (t < seconds) {
-        const fx = k.x;
-        const fz = k.z;
-        while (idx < pts.length - 1 && Math.hypot(pts[idx][0] - fx, pts[idx][1] - fz) < 7) idx++;
-        const last = idx === pts.length - 1;
-        const tg = last ? [end[0] + dir[0] * 4, end[1] + dir[1] * 4] : pts[idx];
-        const want = Math.atan2(-(tg[0] - fx), -(tg[1] - fz));
-        let err = want - k.yawF;
-        err = Math.atan2(Math.sin(err), Math.cos(err));
-        let steer = -err * 2.2;
-        if (last) steer += -((fx - end[0]) * -dir[1] + (fz - end[1]) * dir[0]) * 0.25;
-        steer = Math.max(-1, Math.min(1, steer));
-        const along = (fx - end[0]) * dir[0] + (fz - end[1]) * dir[1];
-        let vT = vmax;
-        if (last) vT = Math.min(vmax, Math.sqrt(2 * 0.9 * Math.max(0, -along - 0.15)));
-        let thr = k.v < vT - 0.15 ? 0.55 : k.v > vT + 0.15 ? -0.7 : 0.05;
-        if (last && along > -0.25) thr = -1;
-        mine.drive({ throttle: thr, steer: last && along > -0.25 ? 0 : steer, lift: 0, tilt: 0 });
+        const g = pursue(k, p, 4 + Math.abs(k.v) * 0.6);
+        const vT = Math.min(vmax, Math.sqrt(2 * 0.8 * Math.max(0, g.remain - 0.2)));
+        let thr = k.v < vT - 0.15 ? 0.75 : k.v > vT + 0.15 ? -0.7 : 0.1;
+        if (g.remain < 0.25) thr = -1;
+        mine.drive({ throttle: thr, steer: g.remain < 0.25 ? 0 : g.steer, lift: 0, tilt: 0 });
         mine.simulate(cam, dt * 3, dt);
         t += dt * 3;
-        if (last && along > -0.3 && Math.abs(k.v) < 0.03) break;
+        if (g.remain < 0.3 && Math.abs(k.v) < 0.03) break;
+        // The way in changed (the queue shut or opened): stop and take the new one.
+        if (mine.haul.phase === 'toLoader' && mine.haul.route !== pts) break;
+      }
+      mine.drive({ throttle: -1, steer: 0, lift: 0, tilt: 0 });
+      mine.simulate(cam, 0.5);
+      return st();
+    };
+    // Backing in: the rear axle along pts (the drill's route while reversing) at up to vmax; stop at its end.
+    window.__back = (pts, vmax, seconds) => {
+      const dt = 1 / 30;
+      const p = { path: pts, i: -1, reverse: true };
+      k.dir = -1;
+      let t = 0;
+      while (t < seconds) {
+        const g = pursue(k, p, 3.5);
+        const vT = Math.min(vmax, Math.sqrt(2 * 0.6 * Math.max(0, g.remain - 0.1)));
+        const sp = -k.v;
+        let thr = sp < vT - 0.1 ? 0.8 : sp > vT + 0.1 ? -0.7 : 0.15;
+        if (g.remain < 0.12) thr = -1;
+        mine.drive({ throttle: thr, steer: g.steer, lift: 0, tilt: 0 });
+        mine.simulate(cam, dt * 3, dt);
+        t += dt * 3;
+        if (g.remain < 0.15 && Math.abs(k.v) < 0.03) break;
       }
       mine.drive({ throttle: -1, steer: 0, lift: 0, tilt: 0 });
       mine.simulate(cam, 0.5);
@@ -77,13 +86,30 @@ export async function haul(browser, url, r, cycles = 3) {
   };
   const phase = () => page.evaluate(() => window.__vow.mine.haul.phase);
 
+  const kinds = await page.evaluate(async () => (await import('/src/scene/mine/haul.ts')).DUMPS);
   for (let c = 0; c < cycles; c++) {
-    // To the loader and spot.
-    await page.evaluate(() => {
+    // To the loader: queue at the bar while truck 21 is in, on to the spot at the loader's one blast.
+    const q = await page.evaluate(() => {
       const mine = window.__vow.mine;
+      const h = mine.haul;
       mine.truck.dir = 1;
-      return window.__follow(mine.haul.route, 2.6, 150);
+      const out = { shut: false, waited: 0, toQueue: null };
+      for (let n = 0; n < 8 && h.phase === 'toLoader'; n++) {
+        out.at = window.__follow(h.route, 2.6, 150);
+        if (h.phase !== 'toLoader') break;
+        if (h.queueShutNow) {
+          // Stopped short of the bar (the way in changed under way): on to it first.
+          if (mine.truck.x > -16.4 + 1.5) continue;
+          if (!out.shut) out.toQueue = mine.truck.x;
+          out.shut = true;
+          for (; out.waited < 240 && h.queueShutNow; out.waited++) window.__wait(1);
+        } else if (Math.hypot(mine.truck.x + 46.4, mine.truck.z + 172) < 3) break;
+      }
+      return out;
     });
+    await flush();
+    if (c === 0 || c === 2)
+      r.check(q.shut && Math.abs(q.toQueue - -16.4) < 1.2 && q.waited > 3 && q.waited < 240, `load ${c + 1}: queued at the bar while truck 21 was loaded (${q.waited} s), then called in`, JSON.stringify(q));
     await page.evaluate(() => {
       window.__vow.mine.truck.dir = 0;
       return window.__wait(3, () => window.__vow.mine.haul.phase !== 'toLoader');
@@ -113,8 +139,9 @@ export async function haul(browser, url, r, cycles = 3) {
     await flush();
     r.check(pay.after >= 35 && pay.after <= 41.1, `load ${c + 1}: payload in the band (${pay.before.toFixed(1)} → ${pay.after.toFixed(1)} t)`);
     if (c === 1) r.check(pay.before > 41.05 && pay.after < pay.before, 'load 2: overloaded, horn, skimmed back into the band', JSON.stringify(pay));
-    // Pull away, then follow the route to the bay.
-    await page.evaluate(() => {
+    // Pull away, then follow the route to the dump: into the bay, or past the square or slot to back in.
+    const kind = kinds[c];
+    const back = await page.evaluate((kind) => {
       const mine = window.__vow.mine;
       const cam = window.__vow.camera;
       const k = mine.truck;
@@ -123,9 +150,16 @@ export async function haul(browser, url, r, cycles = 3) {
         mine.drive({ throttle: k.v < 1.5 ? 0.5 : 0, steer: 0, lift: 0, tilt: 0 });
         mine.simulate(cam, 0.1);
       }
-      return window.__follow(mine.haul.route, 3.5, 200);
-    });
+      const there = window.__follow(mine.haul.route, 3.5, 200);
+      if (kind === 'bay') return null;
+      k.dir = -1;
+      mine.simulate(cam, 0.3);
+      const phase = mine.haul.phase;
+      if (phase !== 'backing') return { phase, there };
+      return { phase, there, at: window.__back(mine.haul.route, 1.3, 120) };
+    }, kind);
     await flush();
+    if (back) r.check(back.phase === 'backing', `load ${c + 1}: past the ${kind === 'paddock' ? 'square' : 'slot'}, R: backing in`, JSON.stringify(back));
     // Tip, then lower the body.
     await page.evaluate(() => {
       const mine = window.__vow.mine;
@@ -146,10 +180,92 @@ export async function haul(browser, url, r, cycles = 3) {
     });
     await flush();
     const res = await page.evaluate((c) => window.__vow.mine.haul.results[c] ?? null, c);
-    r.check(!!res && res.dumpErr < 2 && res.score > 0.8, `load ${c + 1}: dumped in the bay, scored`, JSON.stringify(res));
+    if (kind === 'edge') r.check(!!res && res.kind === 'edge' && res.dumpErr > -0.1 && res.dumpErr < 1.8 && !res.touched && !res.climbed && res.square < 12 && res.score > 0.8, `load ${c + 1}: backed square to the berm, stopped short of it, tipped over the edge, scored`, JSON.stringify(res));
+    else r.check(!!res && res.kind === kind && res.dumpErr < 2 && res.score > 0.8, `load ${c + 1}: dumped ${kind === 'bay' ? 'in the bay' : 'in the paddock square'}, scored`, JSON.stringify(res));
   }
   const end = await page.evaluate(() => ({ phase: window.__vow.mine.haul.phase, loads: window.__vow.mine.haul.results.length, score: window.__vow.mine.haul.score }));
   if (cycles === 3) r.check(end.phase === 'done' && end.loads === 3, 'the drill completes after three loads', JSON.stringify(end));
   console.log(`  average score ${Math.round(end.score * 100)} %`);
+  await page.close();
+}
+
+// The dumps' and the queue's own rules, set up directly: pulling past the queue bar while truck 21 is
+// loaded, backing into the berm and up onto it (too fast, too), truck 21 giving way when the truck
+// driven is at the loader first.
+export async function dumpRules(browser, url, r) {
+  r.section('the queue, the berm, giving way');
+  const page = await openMine(browser, url, r, { width: 480, height: 270 });
+  page.setDefaultTimeout(600000);
+  const res = await page.evaluate(async () => {
+    const { rearAxle } = await import('/src/scene/mine/aitruck.ts');
+    const mine = window.__vow.mine;
+    const cam = window.__vow.camera;
+    window.__vow.screens.workspace.visible = false;
+    mine.switchMachine('truck', true);
+    mine.startHaul();
+    const h = mine.haul;
+    const k = mine.truck;
+    const charges = [];
+    h.onCharge = (rule, sev) => charges.push(`${rule}:${sev}`);
+    const out = {};
+    // 1. Past the bar while truck 21 is loaded.
+    out.shut = h.queueShutNow;
+    out.route = h.route[h.route.length - 1];
+    k.place(-10, -172, Math.PI / 2, mine.world);
+    k.dir = 1;
+    for (let i = 0; i < 60 && k.x > -21; i++) {
+      mine.drive({ throttle: 0.6, steer: 0, lift: 0, tilt: 0 });
+      mine.simulate(cam, 0.2);
+    }
+    mine.drive({ throttle: -1, steer: 0, lift: 0, tilt: 0 });
+    mine.simulate(cam, 1);
+    out.jump = charges.splice(0);
+    out.hint = h.card(k).lines[0].text;
+    // 2. Truck 21 loaded and away, parked at its stockpile.
+    k.place(14, -172, Math.PI / 2, mine.world);
+    for (let i = 0; i < 160 && h.ai.state !== 'parked'; i++) mine.simulate(cam, 1);
+    out.aiParked = h.ai.state;
+    out.open = !h.queueShutNow;
+    // 3. The truck driven at the loader first: truck 21, sent in, waits at its hold point.
+    k.place(-46.4, -172, Math.PI / 2, mine.world);
+    k.dir = 0;
+    h.aiDispatch = true;
+    for (let i = 0; i < 60 && h.ai.state !== 'waiting'; i++) mine.simulate(cam, 1);
+    out.waiting = h.ai.state;
+    out.stillShutForMe = h.queueShutNow;
+    // Gone (as if hauling to a dump): in it goes.
+    h.phase = 'toDump';
+    k.place(30, -194, -Math.PI / 2, mine.world);
+    for (let i = 0; i < 10 && h.ai.state === 'waiting'; i++) mine.simulate(cam, 1);
+    out.goes = h.ai.state;
+    // 4. The edge: back from 12 m out, fast, into the berm and on up it.
+    h.cycle = 2;
+    h.phase = 'toDump';
+    k.place(29, -205.6 + 12 + 7.35, Math.PI, mine.world);
+    k.payload = 38;
+    k.dir = -1;
+    charges.length = 0;
+    let rise = 0;
+    for (let i = 0; i < 120; i++) {
+      mine.drive({ throttle: 1, steer: 0, lift: 0, tilt: 0 });
+      mine.simulate(cam, 0.1, 1 / 30);
+      const ra = rearAxle(k);
+      rise = Math.max(rise, mine.ground.height(ra.x, ra.z) - mine.ground.height(29, -200));
+      if (charges.some((c) => c.startsWith('berm-climb'))) break;
+    }
+    mine.drive({ throttle: -1, steer: 0, lift: 0, tilt: 0 });
+    mine.simulate(cam, 0.5);
+    out.edge = { phase: h.phase, charges: charges.splice(0), rise: +rise.toFixed(2), alert: h.card(k).alert ?? '' };
+    return out;
+  });
+  const J = (o) => JSON.stringify(o);
+  r.check(res.shut && Math.abs(res.route[0] - -16.4) < 0.1, 'truck 21 at the loader: the way in stops at the queue bar', J(res));
+  r.check(res.jump.includes('queue-jump:moderate') && /queue bar/.test(res.hint), 'pulled past the bar while it was loaded: charged, told to stop', J(res.jump) + res.hint);
+  r.check(res.aiParked === 'parked' && res.open, 'truck 21 loaded, away, tipped on its stockpile and parked; the queue open', J(res));
+  r.check(res.waiting === 'waiting' && !res.stillShutForMe, 'sent back in while the truck driven is at the loader: truck 21 waits its turn', J(res));
+  r.check(res.goes === 'spotting', 'the loader free again: truck 21 goes in', J(res));
+  const c = res.edge.charges;
+  r.check(res.edge.phase === 'backing' && c.includes('reverse-fast:minor') && c.includes('berm-touch:minor') && c.includes('berm-climb:critical'), 'backing fast into the berm and up it: reverse-fast, berm-touch, berm-climb (critical)', J(res.edge));
+  r.check(/ON THE BERM/.test(res.edge.alert), 'on the berm: the card says stop', J(res.edge));
   await page.close();
 }

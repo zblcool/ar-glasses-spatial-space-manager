@@ -32,7 +32,7 @@ export const ZONES: readonly SpeedZone[] = [
   { name: 'training yard', x: -61, z: -8.75, r: 24, limit: 8 },
   // The pit floor: the wheel loader at the muck pile, and the dump bays (the haul drill's).
   { name: 'loading area', x: -46.4, z: -172, r: 25, limit: 10 },
-  { name: 'dump', x: 46, z: -186, r: 32, limit: 10 },
+  { name: 'dump', x: 46, z: -186, r: 36, limit: 10 },
 ];
 
 export interface Limit {
