@@ -9,6 +9,7 @@ import {
   DataUtils,
   DirectionalLight,
   FogExp2,
+  Group,
   Matrix4,
   Raycaster,
   Mesh,
@@ -21,6 +22,7 @@ import {
   PerspectiveCamera,
   PMREMGenerator,
   Quaternion,
+  RingGeometry,
   Scene,
   ShaderChunk,
   SpotLight,
@@ -51,6 +53,7 @@ import { SpillRocks } from './spill';
 import { Clods } from './clods';
 import { EX30, EX30_BUCKET_M3, EX30_EYE, Excavator30, isoControls } from './excavator30';
 import { LOAD_TARGET, LoadDrill, type LoadResult } from './loadout';
+import { DOZER_WALKAROUND, SopRun } from './sop';
 import { Digger, DIG_RATE, TRAVEL_TOP, type DigControls, type DigSoil } from './digger';
 import { EXC, EXC_PASSES, TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
@@ -357,6 +360,13 @@ export class MineScene {
   private digPourTo: '' | 'truck' | 'ground' = '';
   /** The excavator's loading drill (loadout.ts): the truck on the cab's side, loaded to a target, scored. */
   readonly digLoad = new LoadDrill(EX30_BUCKET_M3);
+  /** The pre-start walk-around (sop.ts) and its AR markers on the dozer (a ring each, filling as it is looked at). */
+  readonly walk = new SopRun(DOZER_WALKAROUND);
+  private readonly walkMarks = new Group();
+  private readonly walkEye = new Vector3();
+  private readonly walkGaze = new Vector3();
+  private readonly walkInv = new Matrix4();
+  private readonly walkCam = new Matrix4();
   private digLoadShown = -100;
   private digPoured = 0;
   private readonly digInv = new Matrix4();
@@ -593,6 +603,28 @@ export class MineScene {
     this.mountDisplay(kit);
     // The machine on its own layer (glass in see-through, out of its own cameras); its screens stay solid.
     this.dozer.group.traverse((o) => o.layers.set(o.userData.overlay ? LAYER_OVERLAY : LAYER_MACHINE));
+    // The walk-around's checkpoints: an AR ring at each (amber to do, cyan next, green checked), a disc
+    // inside it filling while the gaze holds; on the overlay layer, drawn over the machine.
+    this.walkMarks.name = 'walkaround-marks';
+    this.walkMarks.visible = false;
+    const ring = new RingGeometry(0.2, 0.26, 40);
+    const disc = new CircleGeometry(0.19, 32);
+    for (const st of DOZER_WALKAROUND.steps) {
+      const g = new Group();
+      g.name = `walk-${st.id}`;
+      g.position.set(...st.at);
+      const mat = () => new MeshBasicMaterial({ color: '#ffb21a', transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, toneMapped: false, fog: false });
+      const r = new Mesh(ring, mat());
+      const d = new Mesh(disc, mat());
+      d.material.opacity = 0.45;
+      for (const m of [r, d]) {
+        m.renderOrder = 20;
+        m.layers.set(LAYER_OVERLAY);
+        g.add(m);
+      }
+      this.walkMarks.add(g);
+    }
+    this.dozer.group.add(this.walkMarks);
     this.scene.add(this.dozer.group, this.surround.decal);
     this.adt = buildAdt(kit);
     this.scene.add(this.adt.group);
@@ -1944,6 +1976,13 @@ export class MineScene {
         disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
       },
       {
+        id: 'walkaround',
+        label: 'Pre-start walk-around · dozer',
+        sub: 'Engine off, out of the cab: walk round it and look at each of ten checkpoints (tracks, hoses, lights, fuel, extinguisher…)',
+        value: this.walk.active ? 'Now' : this.walk.finished ? '✓ done' : '',
+        disabled: site,
+      },
+      {
         id: 'digload',
         label: 'Excavator drill · load the truck',
         sub: `The truck on the cab's side: load it to ${LOAD_TARGET} t · scored on full passes, cycle time, no knocks, an even load`,
@@ -1998,6 +2037,7 @@ export class MineScene {
       if (this.digLoad.active) this.digLoad.stop();
       if (this.machine !== 'excavator') this.switchMachine('excavator', true);
     } else if (id === 'digload') this.startDigLoad();
+    else if (id === 'walkaround') this.startWalkaround();
     else if (id === 'assess') this.toggleAssessment();
     else if (id === 'quiz') this.startQuiz(this.course);
     else if (id === 'tour') {
@@ -2006,6 +2046,62 @@ export class MineScene {
         this.onToast('Guided tour ended · the training menu (T) starts it again');
       } else this.tour.start(this.tourCtx());
     }
+  }
+
+  /**
+   * The pre-start walk-around: out of the cab (the engine stays off) into the chase view, close in and low,
+   * as if standing beside the dozer; walk round it (J / L, or your own feet with the glasses' 6DoF) and
+   * look at each checkpoint until its ring fills.
+   */
+  startWalkaround(): void {
+    if (this.haul.active) this.haul.stop();
+    if (this.training.current >= 0) this.training.stop();
+    this.digLoad.stop();
+    if (this.machine !== 'dozer' && !this.switchMachine('dozer', true)) return;
+    if (this.vehicle.engine !== 'off') {
+      this.onToast('Shut the engine off for the walk-around (E)');
+      return;
+    }
+    this.view.set({ mode: 'chase', chaseDist: 8, chaseEl: 6 });
+    this.walk.start(this.t);
+    this.onToast(`Walk-around: look at each ring until it fills · J / L to go round · first: ${DOZER_WALKAROUND.steps[0].label}`);
+  }
+
+  /** Each frame: the gaze checks the walk-around's steps, and the rings show where they stand. */
+  private updateWalk(head: Camera, t: number, dt: number): void {
+    const w = this.walk;
+    const shown = w.active && this.machine === 'dozer' && this.view.mode !== 'cab';
+    this.walkMarks.visible = shown;
+    if (!w.active) return;
+    if (this.machine !== 'dozer') {
+      w.stop();
+      return;
+    }
+    const g = this.dozer.group;
+    g.updateMatrixWorld(true);
+    this.walkInv.copy(g.matrixWorld).invert();
+    // The eye in the mine (the view's frame on the head's), then in the dozer's frame.
+    const M = this.walkCam.multiplyMatrices(this.view.cab, head.matrixWorld);
+    const eye = this.walkEye.setFromMatrixPosition(M).applyMatrix4(this.walkInv);
+    const gaze = this.walkGaze.set(0, 0, -1).transformDirection(M).transformDirection(this.walkInv);
+    const got = this.view.mode === 'cab' ? -1 : w.update(t, dt, eye, gaze);
+    if (got >= 0) {
+      const steps = DOZER_WALKAROUND.steps;
+      const n = w.next;
+      this.onToast(w.finished ? `Walk-around done: ${steps.length} checks in ${Math.round(w.endT - w.startT)} s · into the cab (U) and start up` : `✓ ${steps[got].label.split(':')[0]} · ${w.count} of ${steps.length} · next: ${steps[n].label.split(':')[0]}`);
+    }
+    // The rings face the eye; next in the round cyan, checked green, the rest amber.
+    const camW = this.walkEye.setFromMatrixPosition(M);
+    this.walkMarks.children.forEach((m, i) => {
+      m.lookAt(camW);
+      const [ring, disc] = m.children as [Mesh<RingGeometry, MeshBasicMaterial>, Mesh<CircleGeometry, MeshBasicMaterial>];
+      const col = w.done[i] ? '#41f08a' : i === w.next ? '#41f0ff' : '#ffb21a';
+      ring.material.color.set(col);
+      disc.material.color.set(col);
+      const f = w.fillOf(i);
+      disc.scale.setScalar(Math.max(0.001, f));
+    });
+    if (w.finished) this.walkMarks.visible = this.view.mode !== 'cab';
   }
 
   /**
@@ -2567,6 +2663,7 @@ export class MineScene {
     this.rain.update(dt, this.camPos, this.weather.rain && this.view.mode !== 'table');
     this.followSun();
     head.updateMatrixWorld();
+    this.updateWalk(head, t, dt);
     this.hear(head, dt);
     this.renderer.shadowMap.needsUpdate = true;
     this.mirrorsDue = truckNow && this.view.mode === 'cab' && !this.replay;

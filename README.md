@@ -186,7 +186,7 @@ The Windows package is a self-contained folder: `Viture Open Walker.exe` (Electr
 ```bash
 cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
-npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 52 min, 328 checks)
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 56 min, 332 checks)
 npm run test:e2e -- keys          # one part: keys · journey · haul
 npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · aar · trainees · quiz · scenario · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
@@ -586,6 +586,21 @@ The cab is built like the class's: a roof window with guard bars over the seat, 
 The score stays on the card for half a minute and the menu row shows the best this session. The trainee book and the assessed run don't include the excavator yet. The truck is the articulated one you can drive; the rigid haul trucks are loaded by the big excavator, not this one.
 
 ### Operator assistance, safety and training (Dozer Cab)
+
+**Pre-start walk-around (training menu).** The menu's **Pre-start walk-around · dozer** row takes you out of the cab (the engine must be off) into the chase view, close in and low, with ten checkpoints on the dozer ringed in AR (`scene/mine/sop.ts`, a general engine for procedures of steps with checkpoints on a machine):
+
+- blade (cutting edge, end bits);
+- work lights;
+- lift cylinder hoses on the left;
+- left track (shoes, rollers, idler);
+- fuel tank and its sight gauge;
+- ripper;
+- right track;
+- fire extinguisher behind the seat;
+- right engine side (oil, coolant);
+- tilt cylinder hoses on the right push arm.
+
+Go round the machine (**J** / **L**, and your own head and steps with the glasses' 6DoF) and look at each ring: it fills while your gaze holds on it, and after about a second it turns green. It only counts from that checkpoint's side of the machine, near enough, and looked at squarely. The next one in the usual round is cyan, the rest amber. A toast keeps count (*✓ Blade · 1 of 10 · next: Work lights*) and says when all ten are done and how long it took; the menu row is then ticked. [docs/sop/walkaround.jpg](docs/sop/walkaround.jpg) shows the rings. Still to come (the next part of this block): a view standing on the ground at eye height to walk round in (today the chase view's eye is higher than a person's), faults planted on the machine to find and report (a leaking hose, a low gauge), a score, the truck's and the excavator's walk-arounds, and the assessed run's walk-around check taken from it.
 
 **AR guidance (O).** What a machine-control system and a spotter would tell the operator, drawn in the mine where it applies, not on a screen to look down at (`scene/mine/guidance.ts`). It is on the overlay layer, so the 360° cameras never see it. **O** turns it off and on.
 

@@ -34,6 +34,7 @@ import { rules as rulesSection } from './rules.mjs';
 import { realism as realismSection } from './realism.mjs';
 import { drills as drillsSection } from './drills.mjs';
 import { excavator as excavatorSection } from './excavator.mjs';
+import { walkaround as walkaroundSection } from './walkaround.mjs';
 
 // Page conditions, as expressions.
 const machineIs = (m) => (m === 'truck' ? inTruck : inDozer);
@@ -54,6 +55,7 @@ export const SECTIONS = {
   realism: realismSection,
   drills: drillsSection,
   excavator: excavatorSection,
+  walkaround: walkaroundSection,
   aar: aarSection,
   trainees: traineesSection,
   quiz: quizSection,
