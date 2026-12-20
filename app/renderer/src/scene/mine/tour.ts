@@ -3,7 +3,7 @@ export interface TourCtx {
   t: number;
   driving: boolean;
   running: boolean;
-  machine: 'dozer' | 'truck';
+  machine: 'dozer' | 'truck' | 'excavator';
   /** The driven machine's position (m). */
   x: number;
   z: number;

@@ -27,7 +27,9 @@ export interface GuideState {
   assessing: boolean;
   replaying: boolean;
   /** Which machine is driven; for the truck: body angle (deg), payload and rated payload (t), the band to load to. */
-  machine: 'dozer' | 'truck';
+  machine: 'dozer' | 'truck' | 'excavator';
+  /** The excavator: travelling (the left stick drives the tracks) or digging. */
+  travel: boolean;
   body: number;
   payload: number;
   /** The truck's retarder is on. */
@@ -54,9 +56,13 @@ interface Section {
   rows: Row[];
   /** In the truck, these rows instead. */
   truck?: Row[];
+  /** In the excavator, these rows instead (else the truck's, else the dozer's). */
+  excavator?: Row[];
 }
 
-const rowsOf = (sec: Section, s: GuideState) => (s.machine === 'truck' && sec.truck ? sec.truck : sec.rows);
+const rowsOf = (sec: Section, s: GuideState) =>
+  s.machine === 'excavator' ? (sec.excavator ?? sec.truck ?? sec.rows) : s.machine === 'truck' && sec.truck ? sec.truck : sec.rows;
+const MACHINE_NAME = { dozer: 'Dozer', truck: 'Truck', excavator: 'Excavator' } as const;
 
 const onOff = (b: boolean) => (b ? 'On' : 'Off');
 
@@ -74,7 +80,8 @@ const COLUMNS: Section[][] = [
         { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Blade tilt', pad: 'R stick ↔', drive: true },
         { keys: ['Q', 'E'], codes: ['KeyQ', 'KeyE'], label: 'Gear down / up', pad: 'LB RB', value: (s) => s.gear },
         { keys: ['R'], codes: ['KeyR'], label: 'Ripper down / up', pad: 'R3', value: (s) => (s.ripper ? 'Down' : 'Up') },
-        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: () => 'Dozer' },
+        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: (s) => MACHINE_NAME[s.machine] },
+        { keys: ['⇧M'], codes: [''], label: 'Excavator', pad: 'T menu' },
         { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back' },
         { keys: ['N'], codes: ['KeyN'], label: 'Sound on / off', pad: '' },
       ],
@@ -87,8 +94,21 @@ const COLUMNS: Section[][] = [
         { keys: ['R'], codes: ['KeyR'], label: 'Retarder', pad: 'R3', value: (s) => onOff(s.retarder) },
         { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Steer left / right', pad: 'L stick ↔', drive: true },
         { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Body raise / lower', pad: 'R stick ↕', drive: true, value: (s) => `${Math.round(s.body)}°` },
-        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: () => 'Truck' },
+        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: (s) => MACHINE_NAME[s.machine] },
+        { keys: ['⇧M'], codes: [''], label: 'Excavator', pad: 'T menu' },
         { keys: ['⌫'], codes: ['Backspace'], label: 'Back to start', pad: 'Back' },
+        { keys: ['⇧N'], codes: [''], label: 'Sound on / off', pad: '' },
+      ],
+      excavator: [
+        { keys: ['Enter'], codes: ['Enter'], label: 'Drive / park', pad: 'Start', value: (s) => (s.driving ? (s.source === 'pad' ? 'Pad' : 'Driving') : 'Parked') },
+        { keys: ['R'], codes: ['KeyR'], label: 'Dig / travel', pad: 'R3', value: (s) => (s.travel ? 'Travel' : 'Dig') },
+        { keys: ['W', 'S'], codes: ['KeyW', 'KeyS'], label: 'Stick out / in · travel', pad: 'L stick ↕', drive: true },
+        { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Swing left / right · turn', pad: 'L stick ↔', drive: true },
+        { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Boom up / down', pad: 'R stick ↓ ↑', drive: true },
+        { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Bucket curl / dump', pad: 'R stick ↔', drive: true },
+        { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: (s) => MACHINE_NAME[s.machine] },
+        { keys: ['⇧M'], codes: [''], label: 'Excavator', pad: 'T menu' },
+        { keys: ['⌫'], codes: ['Backspace'], label: 'Back to its stand', pad: 'Back' },
         { keys: ['⇧N'], codes: [''], label: 'Sound on / off', pad: '' },
       ],
     },
@@ -218,7 +238,7 @@ export class KeyGuide {
     let held = '';
     for (const col of COLUMNS) for (const s of col) for (const r of rowsOf(s, state)) for (const c of r.codes) held += c && state.held(c) ? '1' : '0';
     const st = state;
-    const sig = [st.driving, st.source, st.view, st.seeThrough, st.drill, st.gear, Math.round(st.push * 20), st.slow, st.ripper, st.lights, st.belt, st.guidance, st.grade, st.assessing, st.replaying, st.machine, Math.round(st.body), st.payload.toFixed(1), held].join('|');
+    const sig = [st.driving, st.source, st.view, st.seeThrough, st.drill, st.gear, Math.round(st.push * 20), st.slow, st.ripper, st.lights, st.belt, st.guidance, st.grade, st.assessing, st.replaying, st.machine, st.travel, Math.round(st.body), st.payload.toFixed(1), held].join('|');
     if (sig === this.sig) return;
     this.sig = sig;
     this.draw(state);
@@ -236,7 +256,7 @@ export class KeyGuide {
     g.fillText('Keys', PAD, 52);
     g.fillStyle = 'rgba(255,255,255,0.5)';
     g.font = `500 24px ${UI_FONT}`;
-    g.fillText(s.machine === 'truck' ? 'ARTICULATED TRUCK' : 'DOZER CAB', PAD + 104, 56);
+    g.fillText(s.machine === 'truck' ? 'ARTICULATED TRUCK' : s.machine === 'excavator' ? 'EXCAVATOR CAB' : 'DOZER CAB', PAD + 104, 56);
     const chip = s.driving ? (s.source === 'pad' ? '● Driving · gamepad' : '● Driving · keys') : '○ Parked · Enter to drive';
     g.font = `600 24px ${UI_FONT}`;
     const cw = g.measureText(chip).width + 36;

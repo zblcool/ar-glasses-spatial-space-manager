@@ -100,7 +100,7 @@ export class TrainingPanel {
     g.fillText('Training', PAD, 56);
     g.fillStyle = 'rgba(255,255,255,0.5)';
     g.font = `500 24px ${UI_FONT}`;
-    g.fillText(m.machine === 'truck' ? 'IN THE ARTICULATED TRUCK' : 'IN THE DOZER', PAD + 172, 60);
+    g.fillText(m.machine === 'truck' ? 'IN THE ARTICULATED TRUCK' : m.machine === 'excavator' ? 'IN THE EXCAVATOR' : 'IN THE DOZER', PAD + 172, 60);
     if (m.who) {
       // The trainee in the seat, and what the course asks next.
       g.textAlign = 'right';

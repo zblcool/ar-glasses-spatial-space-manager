@@ -33,6 +33,7 @@ import { scenario as scenarioSection } from './scenario.mjs';
 import { rules as rulesSection } from './rules.mjs';
 import { realism as realismSection } from './realism.mjs';
 import { drills as drillsSection } from './drills.mjs';
+import { excavator as excavatorSection } from './excavator.mjs';
 
 // Page conditions, as expressions.
 const machineIs = (m) => (m === 'truck' ? inTruck : inDozer);
@@ -48,10 +49,11 @@ async function driveOff(page, truck) {
 }
 
 export const SECTIONS = {
-  // (How real the dozer is: realism.mjs. The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs. Scenarios: scenario.mjs. The berm, slot and ramp drills: drills.mjs.)
+  // (How real the dozer is: realism.mjs. The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs. Scenarios: scenario.mjs. The berm, slot and ramp drills: drills.mjs. The excavator: excavator.mjs.)
   rules: rulesSection,
   realism: realismSection,
   drills: drillsSection,
+  excavator: excavatorSection,
   aar: aarSection,
   trainees: traineesSection,
   quiz: quizSection,
@@ -283,7 +285,7 @@ export const SECTIONS = {
     await padPress(page, 8);
     m = await menu();
     s = await state(page);
-    r.check(sel0 === 'haul' && sel1 === 'quiz' && !m.open && s.kx === 14, 'pad: B opens, d-pad chooses, Back closes (not ⌫)', `${sel0} ${sel1} ${J(m)} ${J(s)}`);
+    r.check(sel0 === 'haul' && sel1 === 'dig' && !m.open && s.kx === 14, 'pad: B opens, d-pad chooses (the excavator row after the haul), Back closes (not ⌫)', `${sel0} ${sel1} ${J(m)} ${J(s)}`);
     // Not while moving.
     await page.evaluate(() => (window.__padOn = false));
     await press(page, 'Enter');

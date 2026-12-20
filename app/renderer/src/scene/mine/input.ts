@@ -24,6 +24,8 @@ export type DriveEvent =
   | 'instructor'
   | 'site'
   | 'machine'
+  /** ⇧M: into the excavator (in it, back to the dozer). */
+  | 'digger'
   | 'neutral'
   | 'parked'
   // The training menu (T), while it is open.
@@ -48,7 +50,7 @@ export interface LookControls {
 
 /**
  * Camera keys (and Y, the 360 view; G, the assessed run; ⇧G, its replay; O, the AR guidance;
- * P, the instructor's console; ⇧P, a site survey; M, the other machine).
+ * P, the instructor's console; ⇧P, a site survey; M, the other machine; ⇧M, the excavator).
  */
 const LOOK_KEYS = new Set(['KeyU', 'KeyZ', 'KeyI', 'KeyK', 'KeyJ', 'KeyL', 'KeyY', 'KeyG', 'KeyO', 'KeyP', 'KeyM']);
 
@@ -241,7 +243,7 @@ export class DriveInput {
       } else if (c === 'KeyP') {
         if (!e.repeat) this.events.push(e.shiftKey ? 'site' : 'instructor');
       } else if (c === 'KeyM') {
-        if (!e.repeat) this.events.push('machine');
+        if (!e.repeat) this.events.push(e.shiftKey ? 'digger' : 'machine');
       } else this.lookKeys.add(c === 'KeyZ' && e.shiftKey ? 'ZoomIn' : c);
       e.preventDefault();
       e.stopImmediatePropagation();

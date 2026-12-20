@@ -129,7 +129,7 @@ export interface Observed {
   /** On-grade share of the drill on, or null. */
   drill: { name: string; score: number } | null;
   /** Which machine is driven; the truck's body angle (rad, 0 down); the speed limit where it is (km/h, Infinity: none) and its zone. */
-  machine: 'dozer' | 'truck';
+  machine: 'dozer' | 'truck' | 'excavator';
   body: number;
   limit: number;
   zone: string;

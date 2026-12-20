@@ -89,7 +89,7 @@ export interface GuidanceState {
   edgeCount: number;
   card: Card;
   /** The machine: the truck has no blade (no lightbars, halo or cut path). */
-  machine: 'dozer' | 'truck';
+  machine: 'dozer' | 'truck' | 'excavator';
   /** Where distances to hazards are measured from (mine frame x, z). */
   focus: [number, number];
   /** A way to drive (the truck): chevrons along these points (mine frame x, z), in this colour. */

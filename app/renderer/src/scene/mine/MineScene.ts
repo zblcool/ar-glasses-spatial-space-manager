@@ -47,7 +47,8 @@ import { CabMount, DOZER_MOUNT, TRUCK_MOUNT } from './mount';
 import { Props } from './props';
 import { SpillRocks } from './spill';
 import { Clods } from './clods';
-import { EX30, Excavator30, isoControls } from './excavator30';
+import { EX30, EX30_EYE, Excavator30, isoControls } from './excavator30';
+import { Digger, DIG_RATE, TRAVEL_TOP, type DigControls } from './digger';
 import { EXC, EXC_PASSES, TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
@@ -139,6 +140,11 @@ const BEYOND_RIM = 40;
 const TIP_ROLL = (33 * Math.PI) / 180;
 /** The articulated truck, parked to begin with on the bench beside the dozer (on its right, off the haul road), facing the same way. */
 const TRUCK_PARK = { x: 9, z: -3, yaw: 0 };
+/** Where the 30 t excavator stands at the start: on the floor ahead and left of the dozer, 10 m clear of anything, 20 m off the haul road. */
+export const DIG_PARK = { x: -14, z: -6, yaw: 0.4 };
+/** The three machines you can sit in (M: the dozer and the truck; ⇧M or the training menu: the excavator). */
+export type Machine = 'dozer' | 'truck' | 'excavator';
+const DIG_EYE = new Vector3(...EX30_EYE);
 /** The truck goes over at this side slope; tipping with its body up (the load high), much sooner. */
 const TRUCK_TIP = (26 * Math.PI) / 180;
 const TRUCK_TIP_BODY = (14 * Math.PI) / 180;
@@ -202,7 +208,7 @@ export type InstructorCommand =
   | { type: 'replayRecord'; record: RunRecord }
   | { type: 'site'; name: string; data: ArrayBuffer }
   | { type: 'pit' }
-  | { type: 'machine'; to: 'dozer' | 'truck' }
+  | { type: 'machine'; to: Machine }
   | { type: 'rule'; id: string; on: boolean }
   /** The replay (after-action review): play / pause, go to a time, step (s), jump to the next / previous mark, the speed. */
   | { type: 'replayCtl'; play?: boolean; seek?: number; step?: number; jump?: 1 | -1; rate?: number }
@@ -273,7 +279,7 @@ export interface MineSnapshot {
   replay: { t: number; duration: number; rate: number; playing: boolean; operator: string; score: number; passed: boolean; marks: Mark[]; notes: Note[] } | null;
   hasRecord: boolean;
   /** The machine driven ('dozer' fills the dozer block with the truck's numbers when in the truck). */
-  machine: 'dozer' | 'truck';
+  machine: Machine;
   truck: { payload: number; rated: number; body: number; dir: string; limit: number; zone: string; retarder: boolean };
   /** The rule groups (assessment RULES) and whether each is on. */
   rules: Array<{ id: string; label: string; on: boolean }>;
@@ -336,7 +342,11 @@ export class MineScene {
   /** The articulated truck: the other machine (M climbs across). */
   readonly truck = new Hauler();
   /** Which machine the operator sits in. */
-  machine: 'dozer' | 'truck' = 'dozer';
+  machine: Machine = 'dozer';
+  /** The 30 t excavator's physics (where it stands, its joints, its tracks); `ex30` is its model. */
+  readonly digger = new Digger();
+  private readonly digCmd: DigControls = { swing: 0, boom: 0, stick: 0, bucket: 0, left: 0, right: 0 };
+  private digLeft = -10;
   /** The machine driven, this frame (the truck: midway along it): for the ground, people, the chase view. */
   private readonly act = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, pitch: 0, roll: 0 };
   private readonly machineBoxes_: RoadBox[] = [];
@@ -344,6 +354,8 @@ export class MineScene {
   /** The task card rides in whichever cab: the truck's is shifted to its eye. */
   private readonly cardMatrix = new Matrix4();
   private readonly cardShift = new Matrix4().makeTranslation(ADT_EYE.x - EYE.x, ADT_EYE.y - EYE.y, ADT_EYE.z - EYE.z);
+  /** The card in the excavator's cab: where it is in the dozer's, from the seated eye (it swings with the upper). */
+  private readonly digCardShift = new Matrix4().makeTranslation(DIG_EYE.x - EYE.x, DIG_EYE.y - EYE.y, DIG_EYE.z - EYE.z);
   private lastTip = 0;
   private parkedHintAt = -10;
   /** The speed limit where the machine is (zones.ts), the zone last seen, the retarder hint's last time. */
@@ -357,6 +369,7 @@ export class MineScene {
   private tourChecked = false;
   /** Last "selector in N" hint (the accelerator pressed in N). */
   private gasHintAt = -10;
+  private digHitAt = -10;
   /** When each machine was last left (its moving parts and screens settle, then stop being drawn). */
   private dozerLeft = -1;
   private truckLeft = 0;
@@ -534,6 +547,8 @@ export class MineScene {
     this.spill = new SpillRocks(rock);
     this.scene.add(this.spill.mesh);
     this.ex30 = new Excavator30(kit);
+    this.ex30.group.matrixAutoUpdate = false;
+    this.scene.add(this.ex30.group);
     this.lumps = new Clods();
     this.scene.add(this.lumps.mesh);
     // The load off the tail is blasted rock with its fines: clods of it go with each rock.
@@ -583,6 +598,8 @@ export class MineScene {
     }
     this.vehicle.place(0, 0, 0, this.world);
     this.truck.place(TRUCK_PARK.x, TRUCK_PARK.z, TRUCK_PARK.yaw, this.world);
+    this.digger.place(DIG_PARK.x, DIG_PARK.z, DIG_PARK.yaw, this.world);
+    this.digger.pose(this.ex30);
     const v = this.vehicle;
     this.subject = { x: 0, y: 0, z: 0, yaw: 0, matrix: v.matrix, height: (x, z) => ground.drawnHeight(x, z) };
     this.surroundState = { matrix: v.matrix, x: 0, y: 0, z: 0, yaw: 0, reversing: false, height: (x, z) => ground.drawnHeight(x, z) };
@@ -1188,7 +1205,7 @@ export class MineScene {
   /** Dev: drive with these commands instead of keys and pads (null = hand back). */
   drive(c: Partial<Controls> | null): void {
     this.input.override = c;
-    if (c) (this.machine === 'truck' ? this.truck : this.vehicle).runEngine();
+    if (c) (this.machine === 'truck' ? this.truck : this.machine === 'excavator' ? this.digger : this.vehicle).runEngine();
   }
 
   /** Dev: put the machine driven somewhere (mine frame), facing yaw (0 = -Z); the truck by its front axle. */
@@ -1197,6 +1214,11 @@ export class MineScene {
     this.truckMount.reset();
     if (this.machine === 'truck') {
       this.truck.place(x, z, yaw, this.world);
+      return;
+    }
+    if (this.machine === 'excavator') {
+      this.digger.place(x, z, yaw, this.world);
+      this.digger.pose(this.ex30);
       return;
     }
     this.vehicle.place(x, z, yaw, this.world);
@@ -1224,6 +1246,8 @@ export class MineScene {
     g.assessing = this.assessment.active;
     g.replaying = !!this.replay;
     g.machine = this.machine;
+    g.travel = this.digger.travel;
+    if (this.machine === 'excavator') g.gear = this.digger.travel ? 'Travel' : 'Dig';
     if (this.machine === 'truck') {
       const k = this.truck;
       g.gear = k.gearLabel;
@@ -1253,6 +1277,7 @@ export class MineScene {
     assessing: false,
     replaying: false,
     machine: 'dozer',
+    travel: false,
     body: 0,
     payload: 0,
     retarder: false,
@@ -1263,6 +1288,36 @@ export class MineScene {
 
   /** Dev: what the dozer is doing. */
   state(): Record<string, number | string | boolean> {
+    if (this.machine === 'excavator') {
+      const d = this.digger;
+      const tip = this.ex30.toothTip(this.tmp);
+      const r = (x: number, n = 1000) => Math.round(x * n) / n;
+      return {
+        machine: 'excavator',
+        x: r(d.x),
+        z: r(d.z),
+        y: r(d.y),
+        yaw: r(d.yaw, 1e4),
+        pitch: r((d.pitch * 180) / Math.PI, 100),
+        roll: r((d.roll * 180) / Math.PI, 100),
+        speed: r(d.v),
+        turn: r(d.w, 1e4),
+        swing: r(d.swing, 1e4),
+        boom: r(d.boom, 1e4),
+        stick: r(d.stick, 1e4),
+        bucket: r(d.bucket, 1e4),
+        tipX: r(tip.x),
+        tipY: r(tip.y),
+        tipZ: r(tip.z),
+        tipGround: r(this.world.support(tip.x, tip.z)),
+        travel: d.travel,
+        engine: d.engine,
+        rpm: Math.round(d.rpm),
+        blocked: d.blocked ?? 'none',
+        grounded: d.grounded,
+        driving: this.input.driving,
+      };
+    }
     if (this.machine === 'truck') {
       const k = this.truck;
       return {
@@ -1398,7 +1453,14 @@ export class MineScene {
       this.switchMachine();
       return;
     }
+    if (e === 'digger') {
+      // ⇧M: into the excavator (in it, back to the dozer).
+      this.menu.close();
+      this.switchMachine(this.machine === 'excavator' ? 'dozer' : 'excavator');
+      return;
+    }
     if (this.machine === 'truck' && this.truckEvent(e)) return;
+    if (this.machine === 'excavator' && this.digEvent(e)) return;
     switch (e) {
       case 'start': {
         const starting = v.startEngine();
@@ -1444,7 +1506,7 @@ export class MineScene {
         // A drive or blade key while parked: say how to drive (not every press).
         if (this.t - this.parkedHintAt > 4) {
           this.parkedHintAt = this.t;
-          this.onToast(`${this.machine === 'truck' ? 'Truck' : 'Dozer'} parked · Enter to drive (or a gamepad) · Tab: control center`);
+          this.onToast(`${this.machine === 'truck' ? 'Truck' : this.machine === 'excavator' ? 'Excavator' : 'Dozer'} parked · Enter to drive (or a gamepad) · Tab: control center`);
         }
         break;
       case 'seeThrough': {
@@ -1515,6 +1577,67 @@ export class MineScene {
         this.onToast(v.ripperDown ? 'Ripper down: drive forward slowly in 1st to break up rock · never reverse with it in the ground · R: raise' : 'Ripper up · R: lower it');
         break;
     }
+  }
+
+  /** The excavator's own keys (the rest are shared with the dozer); true if handled. */
+  private digEvent(e: DriveEvent): boolean {
+    const d = this.digger;
+    switch (e) {
+      case 'start': {
+        const starting = d.startEngine();
+        const how =
+          this.input.source === 'pad'
+            ? 'Excavator (gamepad, ISO): left stick swing ↔ and stick ↕ · right stick boom ↕ and bucket ↔ · R3: travel · Start: park'
+            : 'Excavator (ISO): A/D swing · W/S stick out/in · ↑↓ boom · ←→ bucket curl/dump · R: travel (W/S, A/D drive the tracks) · Esc: park';
+        this.onToast(starting ? `Starting the engine… · ${how}` : how);
+        return true;
+      }
+      case 'stop':
+        this.onToast('Excavator parked: levers locked · Enter to drive');
+        return true;
+      case 'ripper':
+        // R: the travel pedals (the left stick and W / S / A / D drive the tracks) or back to digging.
+        d.travel = !d.travel;
+        this.onToast(
+          d.travel
+            ? `Travel: W/S both tracks, A/D turn (left stick on a pad) · the right stick still works the boom and bucket${d.reversedTravel ? ' · ⚠ the tracks\' drive end is in front of you: the levers work backwards' : ''} · R: dig`
+            : 'Dig: the left stick swings and works the stick again · R: travel',
+        );
+        return true;
+      case 'gearUp':
+      case 'gearDown':
+        this.onToast('The excavator has no gears: R switches between digging and travel');
+        return true;
+      case 'neutral':
+      case 'sound':
+        this.sound.muted = !this.sound.muted;
+        this.onToast(this.sound.muted ? 'Sound off · N: on' : 'Sound on · N: off');
+        return true;
+      case 'reset':
+        this.tipped = false;
+        this.tipT = 0;
+        d.place(DIG_PARK.x, DIG_PARK.z, DIG_PARK.yaw, this.world);
+        d.swing = 0;
+        d.boom = 0.1;
+        d.stick = 0.1;
+        d.bucket = 0.6;
+        d.pose(this.ex30);
+        this.onToast('Excavator back at its stand');
+        return true;
+      case 'grade':
+        return true;
+      case 'seeThrough':
+      case 'camera':
+        this.onToast("The 360° cameras and see-through are the dozer's · M: back to the dozer");
+        return true;
+      case 'assess':
+      case 'replay':
+        this.onToast("The assessed run and its replay are the dozer's and the truck's for now; the excavator's drills come next · M: another machine");
+        return true;
+      case 'redrill':
+        return true;
+    }
+    return false;
   }
 
   /** The truck's own keys (the rest are shared with the dozer); true if handled. */
@@ -1640,6 +1763,13 @@ export class MineScene {
       })),
       { id: 'haul', label: 'Haul drill · articulated truck', sub: 'Spot at the loader, check the payload, tip in the bay: three loads', value: haul ? 'Now' : did('truck', HAUL_DRILL), disabled: site ?? held('truck', 'drill') },
       {
+        id: 'dig',
+        label: 'Excavator · free digging (30 t)',
+        sub: 'Climb into the excavator: ISO sticks, R for the tracks · its drills come next (⇧M)',
+        value: this.machine === 'excavator' ? 'Now' : '',
+        disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
+      },
+      {
         id: 'quiz',
         label: `Theory quiz · ${this.courseDefs[this.course].title.toLowerCase()}`,
         sub: `Five questions on this machine's safety rules · ${QUIZ_PASS} right to pass${tr ? ' · the course\'s first stage' : ''}`,
@@ -1680,6 +1810,11 @@ export class MineScene {
       this.onToast('Free driving · T: the training menu');
     } else if (id.startsWith('drill:')) this.startDrill(+id.slice(6));
     else if (id === 'haul') this.startHaul();
+    else if (id === 'dig') {
+      if (this.haul.active) this.haul.stop();
+      if (this.training.current >= 0) this.training.stop();
+      if (this.machine !== 'excavator') this.switchMachine('excavator', true);
+    }
     else if (id === 'assess') this.toggleAssessment();
     else if (id === 'quiz') this.startQuiz(this.course);
     else if (id === 'tour') {
@@ -1697,7 +1832,7 @@ export class MineScene {
     return {
       t: this.t,
       driving: this.input.driving,
-      running: (truck ? k.engine : v.engine) === 'running',
+      running: (truck ? k.engine : this.machine === 'excavator' ? this.digger.engine : v.engine) === 'running',
       machine: this.machine,
       x: truck ? k.x : v.x,
       z: truck ? k.z : v.z,
@@ -1882,7 +2017,7 @@ export class MineScene {
    * Climb across to the other machine (M): only at a standstill. The one left
    * is shut down where it stands; the view is put back in the new cab.
    */
-  switchMachine(to?: 'dozer' | 'truck', force = false): boolean {
+  switchMachine(to?: Machine, force = false): boolean {
     const next = to ?? (this.machine === 'dozer' ? 'truck' : 'dozer');
     if (next === this.machine) return true;
     if (this.replay) {
@@ -1893,7 +2028,15 @@ export class MineScene {
       this.onToast(`The truck is in the built-in pit: ${BACK_TO_PIT}`);
       return false;
     }
-    const moving = this.machine === 'truck' ? this.truck.speed : Math.abs(this.vehicle.speed);
+    if (next === 'excavator' && this.terrain.site) {
+      this.onToast(`The excavator is in the built-in pit: ${BACK_TO_PIT}`);
+      return false;
+    }
+    if (next === 'excavator' && this.assessment.active) {
+      this.onToast('The assessed run is for the dozer and the truck: finish it (G) before the excavator');
+      return false;
+    }
+    const moving = this.machine === 'truck' ? this.truck.speed : this.machine === 'excavator' ? this.digger.speed : Math.abs(this.vehicle.speed);
     if (!force && moving > 0.3) {
       this.onToast('Stop before you climb out (M)');
       return false;
@@ -1912,6 +2055,11 @@ export class MineScene {
       k.dir = 0;
       this.truckLeft = this.t;
       if (this.haul.active) this.haul.stop();
+    } else if (this.machine === 'excavator') {
+      const d = this.digger;
+      d.stopEngine();
+      d.travel = false;
+      this.digLeft = this.t;
     } else {
       const v = this.vehicle;
       v.engine = 'off';
@@ -1926,8 +2074,10 @@ export class MineScene {
     if (this.assessment.active) this.assessment.note(this.obs, next === 'truck' ? 'Climbed into the articulated truck' : 'Climbed into the dozer');
     this.onToast(
       next === 'truck'
-        ? 'In the articulated truck ADT-12 · Enter: start · E: forward · W gas, S brake · ↑↓ body · T: training menu (the haul drill) · M: back to the dozer'
-        : 'In the dozer DZ-07 · Enter: start · M: the truck',
+        ? 'In the articulated truck ADT-12 · Enter: start · E: forward · W gas, S brake · ↑↓ body · T: training menu (the haul drill) · M: back to the dozer · ⇧M: the excavator'
+        : next === 'excavator'
+          ? 'In the excavator EX-30 · Enter: start · ISO sticks: A/D swing, W/S stick, ↑↓ boom, ←→ bucket · R: travel · M: back to the dozer'
+          : 'In the dozer DZ-07 · Enter: start · M: the truck · ⇧M: the excavator',
     );
     return true;
   }
@@ -1984,7 +2134,7 @@ export class MineScene {
     this.input.twoPedals = this.machine === 'truck';
     this.input.replaying = !!this.replay;
     // The trainee's time in the simulator (live, on screen).
-    if (this.trainees.current && !this.replay && this.input.enabled && this.trainees.seat(this.course, dt)) this.saveTrainees();
+    if (this.trainees.current && !this.replay && this.input.enabled && this.machine !== 'excavator' && this.trainees.seat(this.course, dt)) this.saveTrainees();
     this.input.flying = !!this.replay && this.view.mode === 'free';
     const c = this.input.poll(dt);
     Object.assign(this.view.fly, this.input.fly);
@@ -1995,8 +2145,10 @@ export class MineScene {
     this.view.adjust(this.input.look, dt, t);
     const truck = this.machine === 'truck';
     const engaged = (this.input.driving || !!this.input.override) && !this.tipped && !this.replay;
-    v.engaged = !truck && engaged;
+    const digging = this.machine === 'excavator';
+    v.engaged = this.machine === 'dozer' && engaged;
     k.engaged = truck && engaged;
+    this.digger.engaged = digging && engaged;
     this.locate();
 
     // What the machine driven can run into: near obstacles, the trucks where they are now, the other machine.
@@ -2007,11 +2159,13 @@ export class MineScene {
       for (const o of this.props.obstacles) if (Math.abs(o.x - a.x) < 45 && Math.abs(o.z - a.z) < 45) this.obstacles.push(o);
       this.traffic.obstacles(this.obstacles);
       this.haul.obstacles(this.obstacles);
-      if (truck) {
+      if (this.machine !== 'dozer') {
         const fp = v.footprint(0);
         fp.name = 'dozer';
         this.obstacles.push(fp);
-      } else k.boxes(this.obstacles);
+      }
+      if (!truck) k.boxes(this.obstacles);
+      if (!digging) this.obstacles.push(this.digger.footprint(0));
     }
     this.workers.obstacles(this.obstacles);
     this.lightVehicles.obstacles(this.obstacles);
@@ -2035,6 +2189,15 @@ export class MineScene {
         spilled += k.spilled;
       }
       k.spilled = spilled;
+    } else if (digging) {
+      const d = this.digger;
+      Digger.map(c, d.travel, this.digCmd);
+      const n = Math.max(1, Math.ceil(dt * 60 - 1e-6));
+      for (let i = 0; i < n; i++) d.step(dt / n, this.digCmd, this.world, this.ex30);
+      if (d.blocked === 'machine' && t - this.digHitAt > 4) {
+        this.digHitAt = t;
+        this.onToast('Something in the way of the tracks: back off, or swing round it');
+      }
     } else {
       // Drive in steps of at most 1/60 s; the soil moves at a steady 30 Hz whatever the frame rate,
       // so it slumps and spills the same on every headset.
@@ -2050,6 +2213,7 @@ export class MineScene {
       }
     }
     const truckNow = this.machine === 'truck';
+    const dozerNow = this.machine === 'dozer';
     this.locate();
     const b = v.blade;
     // The haul drill: the loader, the spot, the payload, the dump.
@@ -2062,13 +2226,13 @@ export class MineScene {
     this.lightVehicles.update(dt, this.pose(), (x, z) => this.ground.height(x, z));
     // Rain soaks the ground (less grip, longer to stop); dry weather dries it slowly.
     this.wet = this.weather.rain ? Math.min(1, this.wet + dt / 40) : Math.max(0, this.wet - dt / 180);
-    v.wet = k.wet = this.wet;
+    v.wet = k.wet = this.digger.wet = this.wet;
     if (this.scenario && !this.replay) for (const e of this.scenario.tick(dt)) this.scenarioDo(e.act, e.at);
     this.tipping(dt);
-    if (pit && !truckNow) this.props.update(dt, this.tmp.set(v.x, v.y, v.z), v.yaw, v.y, b);
+    if (pit && dozerNow) this.props.update(dt, this.tmp.set(v.x, v.y, v.z), v.yaw, v.y, b);
 
     // Track prints under each track's middle.
-    if (!truckNow) {
+    if (dozerNow) {
       const fx = -Math.sin(v.yaw);
       const fz = -Math.cos(v.yaw);
       const h = (x: number, z: number) => this.ground.height(x, z);
@@ -2085,7 +2249,7 @@ export class MineScene {
     // The dozer: pose, blade, sticks, belts, monitor (settled, then left alone while it stands shut down).
     const dz = this.dozer;
     dz.group.matrix.copy(v.matrix);
-    if (!truckNow || t - this.dozerLeft < 0.6) {
+    if (dozerNow || t - this.dozerLeft < 0.6) {
       const at = this.attitude;
       at.pitch = v.pitch;
       at.roll = v.roll;
@@ -2124,7 +2288,7 @@ export class MineScene {
     this.training.update(t);
     const sv = this.surround;
     sv.info = this.training.info(b, t);
-    if (!truckNow) {
+    if (dozerNow) {
       const ss = this.surroundState;
       ss.x = v.x;
       ss.y = v.y;
@@ -2143,10 +2307,11 @@ export class MineScene {
     }
 
     if (truckNow) this.truckEffects(dt);
-    else this.effects(dt);
+    else if (dozerNow) this.effects(dt);
+    this.updateDigger(t, dt);
     // The load's rocks off the tail (and lying on the pile after, whichever machine is driven).
     this.spill.update(dt, truckNow && !this.replay ? this.truck.spilled : 0, this.truck.rear, this.truck.tip, this.world);
-    this.lumps.update(dt, this.world, truckNow ? null : this.vehicle.blade);
+    this.lumps.update(dt, this.world, dozerNow ? this.vehicle.blade : null);
     this.placeCamera(head.position, dt);
     this.edges.update(t, a.x, a.y, a.z);
     this.observe(head, dt);
@@ -2168,7 +2333,7 @@ export class MineScene {
     this.renderer.shadowMap.needsUpdate = true;
     this.mirrorsDue = truckNow && this.view.mode === 'cab' && !this.replay;
     const dark = this.ghostsOn && (this.weather.night || this.weather.dusk) && this.view.mode === 'cab' && !this.eyeOverride;
-    this.ghosts.dozer.update(dark && !truckNow);
+    this.ghosts.dozer.update(dark && dozerNow);
     this.ghosts.truck.update(dark && truckNow);
   }
 
@@ -2184,6 +2349,15 @@ export class MineScene {
       a.speed = k.v;
       a.pitch = k.pitch;
       a.roll = Math.abs(k.rollF) > Math.abs(k.rollR) ? k.rollF : k.rollR;
+    } else if (this.machine === 'excavator') {
+      const d = this.digger;
+      a.x = d.x;
+      a.z = d.z;
+      a.y = d.y;
+      a.yaw = d.yaw;
+      a.speed = d.v;
+      a.pitch = d.pitch;
+      a.roll = d.roll;
     } else {
       const v = this.vehicle;
       a.x = v.x;
@@ -2208,6 +2382,9 @@ export class MineScene {
     this.truck.boxes(tmp);
     const moving = this.truck.speed > 0.3;
     for (const o of tmp) out.push({ x: o.x, y: o.y0 + 1, z: o.z, yaw: o.yaw ?? 0, hx: o.hx ?? 0, hz: o.hz ?? 0, moving });
+    const d = this.digger;
+    const df = d.footprint(0);
+    out.push({ x: d.x, y: d.y, z: d.z, yaw: d.yaw, hx: df.hx ?? 0, hz: df.hz ?? 0, moving: d.speed > 0.2 || Math.abs(d.w) > 0.05 });
     return out;
   }
 
@@ -2326,6 +2503,10 @@ export class MineScene {
       const k = this.truck;
       k.v = 0;
       k.shake = Math.min(1.5, k.shake + knock);
+    } else if (this.machine === 'excavator') {
+      const d = this.digger;
+      d.vL = d.vR = 0;
+      d.shake = Math.min(1.5, d.shake + knock);
     } else {
       const v = this.vehicle;
       v.v = 0;
@@ -2428,6 +2609,33 @@ export class MineScene {
       speedLimit('truck', k.x, k.z, !!this.terrain.site, loadedDown, this.lim);
       o.faults.hydraulic = k.hydraulicFault;
       o.faults.overheat = k.overheat;
+    } else if (this.machine === 'excavator') {
+      // The excavator: lift is the boom, tilt the swing (no assessed run in it yet: what the zones and people need).
+      const d = this.digger;
+      o.x = d.x;
+      o.y = d.y;
+      o.z = d.z;
+      o.yaw = d.yaw;
+      o.pitch = d.pitch;
+      o.roll = d.roll;
+      o.speed = d.v;
+      o.v = d.v;
+      o.gear = 1;
+      o.lift = d.boom;
+      o.tilt = d.swing;
+      o.ripper = 0;
+      o.load = 0;
+      o.rpm = d.rpm;
+      o.engine = d.engine;
+      o.blocked = d.blocked === 'machine' ? 'hit' : d.blocked === 'steep' ? 'slope' : d.blocked === 'edge' ? 'edge' : 'none';
+      o.bladeGap = 1;
+      o.body = 0;
+      o.gas = o.brakePedal = 0;
+      o.dir = d.v < -0.05 ? -1 : 1;
+      o.retarder = o.loaded = false;
+      speedLimit('dozer', d.x, d.z, !!this.terrain.site, false, this.lim);
+      o.faults.hydraulic = d.hydraulicFault;
+      o.faults.overheat = d.overheat;
     } else {
       o.x = v.x;
       o.y = v.y;
@@ -2536,8 +2744,9 @@ export class MineScene {
     st.route = truck && this.haul.active ? this.haul.route : null;
     st.routeColour = this.haul.routeColour;
     if (truck) st.matrix = this.cardMatrix.multiplyMatrices(this.truck.front, this.cardShift);
+    else if (this.machine === 'excavator') st.matrix = this.cardMatrix.multiplyMatrices(this.ex30.upper.matrixWorld, this.digCardShift);
     else st.matrix = v.matrix;
-    if (truck) {
+    if (this.machine !== 'dozer') {
       st.endL = st.endR = null;
     } else if (info && (info.bladeL !== null || info.bladeR !== null)) {
       st.endL = info.bladeL;
@@ -2564,7 +2773,7 @@ export class MineScene {
       st.tolerance = 0.03;
       st.against = 'ground';
     }
-    const drill = !truck && this.training.current >= 0;
+    const drill = this.machine === 'dozer' && this.training.current >= 0;
     st.cut = drill ? this.training.cutAt : null;
     st.fill = drill ? this.training.fillAt : null;
     const hz = this.hazardList;
@@ -2576,7 +2785,7 @@ export class MineScene {
     seen.clear();
     for (const o of this.obstacles) {
       if (!o.name || !MACHINES.test(o.name) || hz.length >= 8 || seen.has(o.name)) continue;
-      const d = truck ? this.truck.gap(o.x, o.z) : Math.hypot(o.x - v.x, o.z - v.z);
+      const d = truck ? this.truck.gap(o.x, o.z) : Math.hypot(o.x - a.x, o.z - a.z);
       if (d > 40) continue;
       if (/articulated|loader|dozer/i.test(o.name)) seen.add(o.name);
       hz.push({ x: o.x, y: o.y0, z: o.z, r: Math.max(o.hx ?? 2, o.hz ?? 2, o.r ?? 2) + 1.5, level: d < (truck ? 6 : 15) ? 1 : 0, label: `${o.name.toUpperCase()} ${d.toFixed(0)} m` });
@@ -2618,17 +2827,19 @@ export class MineScene {
     const ac = this.act;
     const a = this.assessment;
     const lines: CardLine[] = [];
-    let title = truck ? 'ARTICULATED TRUCK ADT-12' : 'DOZER DZ-07';
+    const dig = this.machine === 'excavator';
+    const d = this.digger;
+    let title = truck ? 'ARTICULATED TRUCK ADT-12' : dig ? 'EXCAVATOR EX-30' : 'DOZER DZ-07';
     let alert: string | undefined;
     // Alarms.
     const down = this.workers.list.find((w) => w.state === 'down');
     const close = this.workers.detection ? this.workers.list.filter((w) => w.state !== 'down' && w.level >= 2) : [];
-    const hyd = truck ? k.hydraulicFault : v.hydraulicFault;
-    const hot = truck ? k.overheat : v.overheat;
+    const hyd = truck ? k.hydraulicFault : dig ? d.hydraulicFault : v.hydraulicFault;
+    const hot = truck ? k.overheat : dig ? d.overheat : v.overheat;
     const roll = Math.abs(ac.roll) * 57.3;
     if (this.tipped) alert = 'ROLLED OVER · STAY BELTED IN · CALL FOR HELP';
     else if (down) alert = 'PERSON STRUCK · STOP · PARK · CALL IT IN';
-    else if (hyd) alert = truck ? 'HYDRAULIC FAILURE · STOP · BODY DOWN · PARK' : 'HYDRAULIC FAILURE · STOP · BLADE DOWN · PARK';
+    else if (hyd) alert = truck ? 'HYDRAULIC FAILURE · STOP · BODY DOWN · PARK' : dig ? 'HYDRAULIC FAILURE · STOP · BUCKET DOWN · PARK' : 'HYDRAULIC FAILURE · STOP · BLADE DOWN · PARK';
     else if (hot) alert = 'ENGINE OVERHEATING · STOP · IDLE · PARK';
     else if (close.length) alert = `PERSON ${sideOf(ac.x, ac.z, ac.yaw, close[0].x, close[0].z).toUpperCase()} · STOP`;
     else if (truck && k.tip > BODY_UP && roll > 6) alert = `BODY UP ON A ${Math.round(roll)}° SIDE SLOPE · LOWER IT`;
@@ -2656,6 +2867,14 @@ export class MineScene {
     } else if (truck) {
       lines.push({ text: `Payload ${k.payload.toFixed(1)} t of ${ADT.rated} t · body ${Math.round((k.tip * 180) / Math.PI)}° · ${k.gearLabel}` });
       lines.push({ text: 'T: training menu, the haul drill (load at the loader, dump in the bay) · M: back to the dozer', colour: '#9fb8c4' });
+    } else if (dig) {
+      const deg = (r: number) => Math.round((r * 180) / Math.PI);
+      const sw = ((deg(d.swing) % 360) + 540) % 360 - 180;
+      lines.push({ text: `${d.travel ? 'TRAVEL' : 'DIG'} · swing ${sw > 0 ? '+' : ''}${sw}° · boom ${deg(d.boom)}° · stick ${deg(d.stick)}° · bucket ${deg(d.bucket)}°` });
+      if (d.travel && d.reversedTravel) lines.push({ text: 'Drive end in front: the travel levers work backwards', colour: '#ffb21a' });
+      else if (d.blocked === 'ground') lines.push({ text: 'Teeth on the ground: digging comes in the next update', colour: '#ffb21a' });
+      lines.push({ text: d.travel ? 'R: back to digging · W/S, A/D: the tracks' : 'ISO: A/D swing · W/S stick · ↑↓ boom · ←→ bucket · R: travel', colour: '#9fb8c4' });
+      lines.push({ text: 'M: back to the dozer · T: training menu', colour: '#9fb8c4' });
     } else if (this.training.current >= 0) {
       const tr = this.training;
       title = `DRILL ${tr.current + 1} · ${tr.name.toUpperCase()} · ${Math.round(tr.score * 100)}% ON GRADE`;
@@ -2679,7 +2898,7 @@ export class MineScene {
     const le = this.lastEvent;
     if (le && t < le.until) lines.push({ text: le.text, colour: le.severity === 'critical' || le.severity === 'major' ? '#ff6a5a' : '#ffb21a' });
     if (this.message && t < this.message.until) lines.push({ text: `INSTRUCTOR: ${this.message.text}`, colour: '#7fd4ff' });
-    if (!a.active && this.training.current < 0 && !(truck && this.haul.active) && lines.length < 4) lines.push({ text: 'G: start an assessed run · O: hide this', colour: '#9fb8c4' });
+    if (!a.active && !dig && this.training.current < 0 && !(truck && this.haul.active) && lines.length < 4) lines.push({ text: 'G: start an assessed run · O: hide this', colour: '#9fb8c4' });
     return { title, lines: lines.slice(0, 6), alert };
   }
 
@@ -2736,9 +2955,11 @@ export class MineScene {
       return;
     }
     if (this.assessment.active) this.toggleAssessment();
+    // A run is the dozer's and the truck's: out of the excavator to play one.
+    if (this.machine === 'excavator') this.switchMachine('dozer', true);
     const v = this.vehicle;
     const k = this.truck;
-    if (!this.replay) this.livePose = { x: v.x, z: v.z, yaw: v.yaw, lift: v.lift, machine: this.machine, truck: { x: k.x, z: k.z, yawF: k.yawF, yawR: k.yawR, tip: k.tip } };
+    if (!this.replay) this.livePose = { x: v.x, z: v.z, yaw: v.yaw, lift: v.lift, machine: this.machine === 'truck' ? 'truck' : 'dozer', truck: { x: k.x, z: k.z, yawF: k.yawF, yawR: k.yawR, tip: k.tip } };
     this.input.stop();
     this.menu.close();
     this.replay = new Replay(rec);
@@ -3458,6 +3679,10 @@ export class MineScene {
       this.placeTruckCamera(headPos, dt);
       return;
     }
+    if (this.machine === 'excavator') {
+      this.placeDigCamera(headPos, dt);
+      return;
+    }
     const v = this.vehicle;
     const t = this.t;
     // Engine shake: a hum while it runs, a slow shudder on the starter, a shrug as it catches.
@@ -3484,6 +3709,57 @@ export class MineScene {
     s.z = v.z;
     s.yaw = v.yaw;
     s.matrix = v.matrix;
+    this.view.update(s, this.tmp, headPos, dt);
+    VIEW_SCALE.value = this.view.scale;
+    this.camPos.copy(headPos).applyMatrix4(this.view.cab);
+  }
+
+  /** The excavator's levers in the cab follow the commands (settled, then left alone while it stands shut down). */
+  private updateDigger(t: number, dt: number): void {
+    if (this.machine !== 'excavator' && t - this.digLeft > 0.6) return;
+    const d = this.digger;
+    const c = d.controls;
+    const e = this.ex30;
+    // The joysticks lean as pushed (up to 20 degrees): forward is -x rotation, right is -z.
+    const lean = 0.35;
+    const k = 1 - Math.exp(-dt * 14);
+    const ease = (o: { rotation: { x: number; z: number } }, fx: number, sx: number) => {
+      o.rotation.x += (-fx * lean - o.rotation.x) * k;
+      o.rotation.z += (-sx * lean - o.rotation.z) * k;
+    };
+    const travel = d.travel;
+    // Left: y the stick (forward out), x the swing (left is +swing); right: y forward lowers the boom, x right dumps.
+    ease(e.sticks[0], travel ? 0 : c.stick, travel ? 0 : -c.swing);
+    ease(e.sticks[1], -c.boom, -c.bucket);
+    ease(e.travel[0], c.left, 0);
+    ease(e.travel[1], c.right, 0);
+    e.group.updateMatrixWorld(true);
+  }
+
+  /** In the excavator's cab: the upper's pose (it swings with you), the seat; the engine's hum, the tracks, the bucket's knocks. */
+  private placeDigCamera(headPos: Vector3, dt: number): void {
+    const d = this.digger;
+    const t = this.t;
+    const on = d.engine === 'running' ? Math.min(1, d.rpm / 600) : 0;
+    const idle = on * (0.0003 + 0.0006 * Math.max(0, (d.rpm - 750) / 1150)) + (d.engine === 'cranking' ? 0.0006 * (1 + Math.sin(t * 2 * Math.PI * 9)) : 0) + 0.002 * d.puff * d.puff;
+    const run = Math.min(1, d.speed / TRAVEL_TOP + Math.abs(d.w));
+    const shoe = (t * Math.max(Math.abs(d.vL), Math.abs(d.vR)) * Math.PI * 2) / 0.19;
+    const knock = 0.03 * d.shake;
+    // The upper swinging: the cab rocks a little on the slew ring as it starts and stops.
+    const sway = 0.004 * (d.rate.swing / DIG_RATE.swing);
+    const e = this.eyeOverride ?? this.view.seatEye(this.eye, DIG_EYE);
+    this.tmp.set(
+      e.x + idle * Math.sin(t * 151) * Math.sin(t * 2.1) + sway + knock * (Math.random() - 0.5),
+      e.y + idle * 1.4 * Math.sin(t * 173 + 1) + 0.0008 * Math.sin(t * 1.7) + 0.002 * run * Math.abs(Math.sin(shoe)) + knock * (Math.random() - 0.5),
+      e.z + idle * Math.sin(t * 137 + 2) + knock * (Math.random() - 0.5),
+    );
+    const a = this.act;
+    const s = this.subject;
+    s.x = a.x;
+    s.y = a.y;
+    s.z = a.z;
+    s.yaw = a.yaw + d.swing;
+    s.matrix = this.ex30.upper.matrixWorld;
     this.view.update(s, this.tmp, headPos, dt);
     VIEW_SCALE.value = this.view.scale;
     this.camPos.copy(headPos).applyMatrix4(this.view.cab);
@@ -3528,6 +3804,11 @@ export class MineScene {
     if (this.machine === 'truck') {
       this.hearTruck(dt);
       this.hearAround(head, this.truck.front);
+      return;
+    }
+    if (this.machine === 'excavator') {
+      this.hearDig();
+      this.hearAround(head, this.ex30.upper.matrixWorld);
       return;
     }
     const v = this.vehicle;
@@ -3606,6 +3887,36 @@ export class MineScene {
   }
 
   private pourHeard = false;
+
+  /** The excavator: the engine behind the cab, the pumps and valves under the levers, the tracks, the teeth on the ground. */
+  private hearDig(): void {
+    const d = this.digger;
+    const sp = this.sp;
+    const c = d.controls;
+    const running = d.engine === 'running';
+    const r = d.rate;
+    const hyd = Math.min(1, Math.abs(r.boom) / DIG_RATE.boom + Math.abs(r.stick) / DIG_RATE.stick + Math.abs(r.bucket) / DIG_RATE.bucket + 0.6 * Math.abs(r.swing) / DIG_RATE.swing);
+    // A lever held with its joint at the end of its travel, or the teeth against the ground: the valve over relief.
+    const held = Math.max(Math.abs(c.boom) > 0.3 && Math.abs(r.boom) < 0.02 ? Math.abs(c.boom) : 0, Math.abs(c.stick) > 0.3 && Math.abs(r.stick) < 0.02 ? Math.abs(c.stick) : 0, Math.abs(c.bucket) > 0.3 && Math.abs(r.bucket) < 0.02 ? Math.abs(c.bucket) : 0);
+    const relief = running && d.engaged ? held : 0;
+    sp.rpm = d.rpm;
+    sp.fire = running ? 1 : 0;
+    sp.crank = d.engine === 'cranking' ? 1 : 0;
+    sp.load = running ? Math.min(1, 0.08 + 0.5 * hyd + 0.35 * relief + 0.3 * Math.min(1, d.speed / TRAVEL_TOP + Math.abs(d.w))) : 0;
+    sp.hyd = running ? hyd : 0;
+    sp.relief = relief;
+    sp.drive = Math.min(1, d.speed / TRAVEL_TOP + Math.abs(d.w) * 0.8);
+    sp.beltL = d.vL;
+    sp.beltR = d.vR;
+    sp.scrape = d.grounded && hyd > 0.05 ? 0.5 * hyd : 0;
+    sp.backup = running && d.engaged && d.v < -0.1 ? 1 : 0;
+    this.hornHeld = !this.replay && this.input.horn && d.engine !== 'off';
+    sp.horn = this.hornHeld ? 1 : 0;
+    const prox = this.workers.detection ? this.workers.level : -1;
+    sp.beep = d.engine === 'off' || this.replay ? 0 : prox >= 2 ? 2 : prox >= 1 || d.hydraulicFault || d.overheat ? 1 : 0;
+    if (d.shake > this.lastShake + 0.15) this.sound.hit(d.shake - this.lastShake);
+    this.lastShake = d.shake;
+  }
 
   /**
    * Where each part of the machine driven (its frame: m) and the machines round
