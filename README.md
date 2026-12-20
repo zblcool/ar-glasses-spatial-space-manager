@@ -587,20 +587,32 @@ The score stays on the card for half a minute and the menu row shows the best th
 
 ### Operator assistance, safety and training (Dozer Cab)
 
-**Pre-start walk-around (training menu).** The menu's **Pre-start walk-around · dozer** row takes you out of the cab (the engine must be off) into the chase view, close in and low, with ten checkpoints on the dozer ringed in AR (`scene/mine/sop.ts`, a general engine for procedures of steps with checkpoints on a machine):
+**Pre-start walk-around (training menu).** The menu's **Pre-start walk-around · dozer** row takes you out of the cab (the engine must be off) and onto the ground beside the dozer, on foot: life size, the eye 1.7 m over the ground, 1.5 m out from the machine. Ten checkpoints on the dozer are ringed in AR (`scene/mine/sop.ts`, a general engine for procedures of steps with checkpoints on a machine):
 
 - blade (cutting edge, end bits);
 - work lights;
 - lift cylinder hoses on the left;
 - left track (shoes, rollers, idler);
+- the fire extinguisher on the left walkway, by the steps up (the cab's own is checked from the seat);
 - fuel tank and its sight gauge;
 - ripper;
 - right track;
-- fire extinguisher behind the seat;
-- right engine side (oil, coolant);
+- right engine side (oil level in its sight gauge, coolant);
 - tilt cylinder hoses on the right push arm.
 
-Go round the machine (**J** / **L**, and your own head and steps with the glasses' 6DoF) and look at each ring: it fills while your gaze holds on it, and after about a second it turns green. It only counts from that checkpoint's side of the machine, near enough, and looked at squarely. The next one in the usual round is cyan, the rest amber. A toast keeps count (*✓ Blade · 1 of 10 · next: Work lights*) and says when all ten are done and how long it took; the menu row is then ticked. [docs/sop/walkaround.jpg](docs/sop/walkaround.jpg) shows the rings. Still to come (the next part of this block): a view standing on the ground at eye height to walk round in (today the chase view's eye is higher than a person's), faults planted on the machine to find and report (a leaking hose, a low gauge), a score, the truck's and the excavator's walk-arounds, and the assessed run's walk-around check taken from it.
+On foot, **J** / **L** walk round the machine at a walking pace (round a rounded outline, so the blade's corners are kept clear too), **Z** / **⇧Z** step further out or nearer (0.6–4 m), **I** / **K** stand up or crouch (eye 0.8–1.9 m, to look under the machine), and with the glasses' 6DoF your own head and steps move the eye as they are, not magnified. **U** climbs into the cab.
+
+Look at each ring: it fills while your gaze holds on it. It only counts from that checkpoint's side of the machine, within 4 m, and looked at squarely. Once it is full, report what you saw: **1** OK, **2** fault (the card asks, and nothing else is checked until you answer). The ring then turns green. The next one in the usual round is cyan, the rest amber.
+
+Each run plants one or two faults at random, on the machine where they would show (`scene/mine/sopfaults.ts`):
+
+- oil leaking from a left lift cylinder hose: wet on the fitting, drips, a pool on the fender and one on the ground beside the track;
+- shoe bolts backed out on the left track (heads standing proud, bright thread);
+- fuel low in the tank's sight gauge;
+- engine oil low in its sight gauge on the right hood door;
+- the fire extinguisher's gauge needle in the red.
+
+The gauges are always there at their right readings when nothing is wrong, so a low one has to be read, not just noticed. A toast keeps count (*✓ Blade: OK · 1 of 10 · next: Work lights*). At the end it gives the time, the faults found and the score (100, less 35 for each fault passed as OK and 10 for each false alarm). The card then lists each fault found, missed or falsely reported. [docs/sop/walkaround.jpg](docs/sop/walkaround.jpg) shows the rings on foot; [docs/sop/leak.jpg](docs/sop/leak.jpg) shows the leaking hose. Still to come (the next part of this block): the truck's and the excavator's walk-arounds, and the assessed run's walk-around check taken from this engine.
 
 **AR guidance (O).** What a machine-control system and a spotter would tell the operator, drawn in the mine where it applies, not on a screen to look down at (`scene/mine/guidance.ts`). It is on the overlay layer, so the 360° cameras never see it. **O** turns it off and on.
 

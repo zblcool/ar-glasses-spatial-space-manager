@@ -26,6 +26,8 @@ import { Simplex } from './noise';
  *    round, and in 6DoF walk round it (head movement is magnified);
  *  - table: the mine cut out as a sand table in front of you, to walk round;
  *  - free: in a replay only (the after-action review), a camera flown anywhere, life size.
+ * The chase view also has a walking form (a walk-around, walkRound()): standing on the ground beside the
+ * machine at eye height, life size, going round it at a chosen distance.
  */
 export type ViewMode = 'cab' | 'chase' | 'table' | 'free';
 const MODES: ViewMode[] = ['cab', 'chase', 'table'];
@@ -76,6 +78,21 @@ const SKIRT_PER_M = 60;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
+/** Walking round: the eye's height over the ground, and the distance kept from the machine (m), as allowed. */
+export const WALK_EYE = 1.7;
+const WALK_EYE_RANGE = [0.8, 1.9] as const;
+const WALK_GAP = 1.5;
+const WALK_GAP_RANGE = [0.6, 4] as const;
+/** Walking pace round the machine (m/s, J / L). */
+const WALK_PACE = 1.4;
+
+/** The machine's footprint, for walking round it (its own frame: half width, front and back z, m). */
+export interface WalkFootprint {
+  hx: number;
+  z0: number;
+  z1: number;
+}
+
 /** What the view needs of the scene each frame. */
 export interface ViewSubject {
   x: number;
@@ -121,6 +138,10 @@ export class ViewRig {
   private readonly aim = new Vector3();
   private lift = 0;
   private chaseFresh = true;
+  /** Walking round the machine (a walk-around; the chase view's other form), else null. */
+  walking: WalkFootprint | null = null;
+  walkGap = WALK_GAP;
+  walkEye = WALK_EYE;
   /** Table: the mine point at its centre, how it's turned. */
   private readonly centre = new Vector3();
   private tableYaw = 0;
@@ -192,6 +213,15 @@ export class ViewRig {
 
   next(): void {
     const p = this.prefs;
+    if (this.walking) {
+      // Done walking round: U climbs into the cab.
+      this.walking = null;
+      p.mode = 'cab';
+      this.chaseFresh = this.tableFresh = this.freeFresh = true;
+      save(p);
+      this.onToast('Cab view · Z / ⇧Z field of view · I / K seat forward / back · U: next view');
+      return;
+    }
     const modes: ViewMode[] = this.freeOk ? [...MODES, 'free'] : MODES;
     p.mode = modes[(modes.indexOf(p.mode) + 1) % modes.length];
     this.chaseFresh = this.tableFresh = this.freeFresh = true;
@@ -214,7 +244,22 @@ export class ViewRig {
     if (this.prefs.mode === 'free') this.set({ mode: 'chase' });
   }
 
+  /**
+   * Out of the cab onto the ground beside the machine (its footprint given): standing at eye height,
+   * `gap` off it, `az` round from straight behind (rad, + towards its right side, as in the chase view).
+   */
+  walkRound(fp: WalkFootprint, az = Math.PI, gap = WALK_GAP): void {
+    this.prefs.mode = 'chase';
+    this.walking = fp;
+    this.chaseAz = wrap(az);
+    this.walkGap = clamp(gap, WALK_GAP_RANGE[0], WALK_GAP_RANGE[1]);
+    this.walkEye = WALK_EYE;
+    this.chaseFresh = this.tableFresh = this.freeFresh = true;
+    this.onToast('On foot · J / L walk round · Z / ⇧Z further / nearer · I / K stand / crouch · U: into the cab');
+  }
+
   set(p: Partial<ViewPrefs>): void {
+    if (p.mode) this.walking = null;
     Object.assign(this.prefs, p);
     this.chaseFresh = this.tableFresh = this.freeFresh = true;
     clampPrefs(this.prefs, this.freeOk);
@@ -239,6 +284,13 @@ export class ViewRig {
       this.freeSpeed = clamp(this.freeSpeed * Math.exp(c.zoom * 0.9 * dt), FREE_SPEEDS[0], FREE_SPEEDS[1]);
       this.freePos.y += c.up * 6 * dt;
       this.freeYaw = wrap(this.freeYaw - c.side * 1.3 * dt);
+    } else if (p.mode === 'chase' && this.walking) {
+      const f = this.walking;
+      this.walkGap = clamp(this.walkGap * Math.exp(c.zoom * 0.9 * dt), WALK_GAP_RANGE[0], WALK_GAP_RANGE[1]);
+      this.walkEye = clamp(this.walkEye + c.up * 0.8 * dt, WALK_EYE_RANGE[0], WALK_EYE_RANGE[1]);
+      // At a walking pace round its outline (radians per second for about that many metres).
+      const r = (f.hx + (f.z1 - f.z0) / 2) / 2 + this.walkGap;
+      this.chaseAz = wrap(this.chaseAz + (c.side * WALK_PACE * dt) / r);
     } else if (p.mode === 'chase') {
       p.chaseDist *= Math.exp(c.zoom * 0.9 * dt);
       p.chaseEl += c.up * 30 * dt;
@@ -258,6 +310,7 @@ export class ViewRig {
       const cm = Math.round(p.seat * SEAT_STEP.z * 100);
       return `Cab: field of view ×${p.fov.toFixed(2)} · seat ${cm === 0 ? 'as built' : cm > 0 ? `${cm} cm back` : `${-cm} cm forward`}`;
     }
+    if (p.mode === 'chase' && this.walking) return `On foot: ${this.walkGap.toFixed(1)} m off the machine · eye ${this.walkEye.toFixed(1)} m · ${Math.round((this.chaseAz * 180) / Math.PI)}° round`;
     if (p.mode === 'chase') return `Chase: ${p.chaseDist.toFixed(0)} m · ${p.chaseEl.toFixed(0)}° up · ${Math.round((this.chaseAz * 180) / Math.PI)}° round`;
     if (p.mode === 'free') return `Free camera: ${this.freeSpeed.toFixed(0)} m/s`;
     return `Sand table: 1:${p.tableScale.toFixed(0)} · ${Math.round(2 * TABLE_HX * p.tableScale)} m across`;
@@ -285,6 +338,8 @@ export class ViewRig {
       this.far = 12000;
       this.shadowHalf = 14;
       this.shadowCentre.set(s.x - Math.sin(s.yaw) * 1.5, s.y + 2, s.z - Math.cos(s.yaw) * 1.5);
+    } else if (p.mode === 'chase' && this.walking) {
+      this.walk(s, this.walking);
     } else if (p.mode === 'chase') {
       this.chase(s, head, dt);
     } else if (p.mode === 'free') {
@@ -324,7 +379,8 @@ export class ViewRig {
     this.lift += (want - this.lift) * (1 - Math.exp(-dt * (want > this.lift ? 6 : 1.2)));
     y += this.lift;
     const eye = this.v.set(aim.x + bx, y, aim.z + bz);
-    this.m.lookAt(eye, aim, this.up);
+    // (lookAt sets the rotation only: clear what the matrix last held, or its translation goes along.)
+    this.m.identity().lookAt(eye, aim, this.up);
     this.cab.makeTranslation(eye.x, eye.y, eye.z).multiply(this.m);
     // Walk round it: head movement magnified (the eyes keep their own spacing).
     this.cab.multiply(this.m2.makeTranslation(head.x * (CHASE_AMP - 1), head.y * (CHASE_AMP - 1), head.z * (CHASE_AMP - 1)));
@@ -332,6 +388,35 @@ export class ViewRig {
     this.far = 12000;
     // Sharp shadows over what's in view round the dozer (in steps, so the box isn't resized every frame).
     this.shadowHalf = Math.max(16, Math.ceil((p.chaseDist * 0.9) / 8) * 8);
+    this.shadowCentre.set(s.x, s.y + 2, s.z);
+  }
+
+  /**
+   * On foot beside the machine: the eye at its height over the ground, `walkGap` outside the footprint
+   * (round a squircle about it, so the corners are kept clear too), `chaseAz` round from straight
+   * behind; facing in, at the machine's middle. Life size: the head's own movement, not magnified.
+   */
+  private walk(s: ViewSubject, f: WalkFootprint): void {
+    const a = this.chaseAz;
+    const cz = (f.z0 + f.z1) / 2;
+    const A = f.hx + this.walkGap;
+    const B = (f.z1 - f.z0) / 2 + this.walkGap;
+    const sa = Math.sin(a);
+    const ca = Math.cos(a);
+    const x = A * Math.sign(sa) * Math.sqrt(Math.abs(sa));
+    const z = cz + B * Math.sign(ca) * Math.sqrt(Math.abs(ca));
+    const eye = this.v.set(x, 0, z).applyMatrix4(s.matrix);
+    eye.y = s.height(eye.x, eye.z) + this.walkEye;
+    // Facing the nearest point of the machine's middle (a box inside it), a little below the eye.
+    const tx = clamp(x, -f.hx * 0.3, f.hx * 0.3);
+    const tz = clamp(z, cz - (f.z1 - f.z0) * 0.3, cz + (f.z1 - f.z0) * 0.3);
+    const aim = this.v2.set(tx, 0, tz).applyMatrix4(s.matrix);
+    aim.y = eye.y - 0.35 * Math.hypot(aim.x - eye.x, aim.z - eye.z) / 3;
+    this.m.identity().lookAt(eye, aim, this.up);
+    this.cab.makeTranslation(eye.x, eye.y, eye.z).multiply(this.m);
+    this.near = 0.05;
+    this.far = 12000;
+    this.shadowHalf = 16;
     this.shadowCentre.set(s.x, s.y + 2, s.z);
   }
 

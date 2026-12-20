@@ -600,8 +600,9 @@ function body(b: Builder, d: Builder, k: Kit): void {
   b.box(k.yellow, [1.84, 0.84, 0.98], [0, 1.72, 1.46], [0, 0, 0], 0.06);
   b.cyl(k.darkSteel, 0.065, 0.065, 0.1, [-0.55, 2.19, 1.55], [0, 0, 0], 14);
   b.cyl(k.black, 0.085, 0.085, 0.05, [-0.55, 2.26, 1.55], [0, 0, 0], 16);
-  b.box(k.black, [0.06, 0.4, 0.02], [0.55, 1.72, 1.96]);
-  d.box(k.darkGlass, [0.03, 0.34, 0.01], [0.55, 1.72, 1.972]);
+  // (the sight gauge clear of the right rear light's reflector plate, x 0.35..0.85)
+  b.box(k.black, [0.06, 0.4, 0.02], [0.2, 1.72, 1.96]);
+  d.box(k.darkGlass, [0.03, 0.34, 0.01], [0.2, 1.72, 1.972]);
   d.cyl(k.darkSteel, 0.03, 0.03, 0.05, [-0.3, 1.32, 1.93], [Math.PI / 2, 0, 0], 8);
   for (const x of [-0.9, 0.9]) for (const z of [1.08, 1.84]) d.bolt(k.darkSteel, [x, 1.31, z], [0, 1, 0], 0.035);
   for (const x of [-0.6, 0.6]) {

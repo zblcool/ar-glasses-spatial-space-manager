@@ -28,6 +28,9 @@ export type DriveEvent =
   | 'digger'
   | 'neutral'
   | 'parked'
+  /** The walk-around's report on the checkpoint just looked at (1 / 2, while one awaits it). */
+  | 'walkOk'
+  | 'walkFault'
   // The training menu (T), while it is open.
   | 'menuUp'
   | 'menuDown'
@@ -136,6 +139,8 @@ export class DriveInput {
    * Enter / E / T / Space and pad A / B pick, Esc / ⌫ and pad Back close; the machine stands still.
    */
   menuOpen = false;
+  /** A walk-around checkpoint awaits its report (set by the mine): 1 = OK, 2 = fault. */
+  walkReport = false;
   /** A gamepad answered the last poll. */
   padConnected = false;
   /**
@@ -230,6 +235,12 @@ export class DriveInput {
         e.stopImmediatePropagation();
         return;
       }
+    }
+    if (this.walkReport && !e.shiftKey && (c === 'Digit1' || c === 'Numpad1' || c === 'Digit2' || c === 'Numpad2')) {
+      if (!e.repeat) this.events.push(c.endsWith('1') ? 'walkOk' : 'walkFault');
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
     }
     if (LOOK_KEYS.has(c)) {
       if (c === 'KeyU') {

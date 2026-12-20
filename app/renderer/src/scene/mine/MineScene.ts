@@ -54,6 +54,7 @@ import { Clods } from './clods';
 import { EX30, EX30_BUCKET_M3, EX30_EYE, Excavator30, isoControls } from './excavator30';
 import { LOAD_TARGET, LoadDrill, type LoadResult } from './loadout';
 import { DOZER_WALKAROUND, SopRun } from './sop';
+import { buildDozerChecks, type SopChecks } from './sopfaults';
 import { Digger, DIG_RATE, TRAVEL_TOP, type DigControls, type DigSoil } from './digger';
 import { EXC, EXC_PASSES, TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
@@ -85,7 +86,7 @@ import { BAND, HaulDrill } from './haul';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
 import { Workers, type DozerPose, type WorkerEvent, type WorkerScript } from './workers';
 import { CAPACITY, CARRY_LIFT, PITCH_MAX, RIPPER_DEPTH, RIPPER_Z, ROLL_MAX, footprintDistance, sideOf, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
-import { ViewRig, type ViewPrefs, type ViewSubject } from './view';
+import { ViewRig, type ViewPrefs, type ViewSubject, type WalkFootprint } from './view';
 
 /** Sun: from behind and to the left of the dozer's start, mid-morning. */
 const SUN_ELEVATION = 36;
@@ -367,6 +368,11 @@ export class MineScene {
   private readonly walkGaze = new Vector3();
   private readonly walkInv = new Matrix4();
   private readonly walkCam = new Matrix4();
+  /** The dozer's footprint to walk round (its frame), its checked parts (gauges, and the faults planted there). */
+  private readonly walkFoot: WalkFootprint = { hx: 2.5, z0: -5.1, z1: 3 };
+  private walkChecks!: SopChecks;
+  /** When the walk-around finished (s), for the card's result. */
+  private walkShown = -100;
   private digLoadShown = -100;
   private digPoured = 0;
   private readonly digInv = new Matrix4();
@@ -605,10 +611,18 @@ export class MineScene {
     this.dozer.group.traverse((o) => o.layers.set(o.userData.overlay ? LAYER_OVERLAY : LAYER_MACHINE));
     // The walk-around's checkpoints: an AR ring at each (amber to do, cyan next, green checked), a disc
     // inside it filling while the gaze holds; on the overlay layer, drawn over the machine.
+    const fb = new Box3().setFromObject(this.dozer.group);
+    this.walkFoot.hx = Math.max(-fb.min.x, fb.max.x);
+    this.walkFoot.z0 = fb.min.z;
+    this.walkFoot.z1 = fb.max.z;
+    this.walkChecks = buildDozerChecks(kit);
+    this.walkChecks.group.traverse((o) => o.layers.set(LAYER_MACHINE));
+    this.dozer.group.add(this.walkChecks.group);
     this.walkMarks.name = 'walkaround-marks';
     this.walkMarks.visible = false;
     const ring = new RingGeometry(0.2, 0.26, 40);
-    const disc = new CircleGeometry(0.19, 32);
+    // (the fill a thin ring inside it, growing out: the centre stays clear, to see what is checked)
+    const disc = new RingGeometry(0.15, 0.19, 40);
     for (const st of DOZER_WALKAROUND.steps) {
       const g = new Group();
       g.name = `walk-${st.id}`;
@@ -1708,6 +1722,10 @@ export class MineScene {
         this.sound.muted = !this.sound.muted;
         this.onToast(this.sound.muted ? 'Engine sound off · N: on' : 'Engine sound on · N: off');
         break;
+      case 'walkOk':
+      case 'walkFault':
+        this.walkReport(e === 'walkOk' ? 'ok' : 'fault');
+        break;
       case 'parked':
         // A drive or blade key while parked: say how to drive (not every press).
         if (this.t - this.parkedHintAt > 4) {
@@ -2050,10 +2068,11 @@ export class MineScene {
 
   /**
    * The pre-start walk-around: out of the cab (the engine stays off) into the chase view, close in and low,
-   * as if standing beside the dozer; walk round it (J / L, or your own feet with the glasses' 6DoF) and
-   * look at each checkpoint until its ring fills.
+   * as if standing beside the dozer; walk round it (J / L, or your own feet with the glasses' 6DoF),
+   * look at each checkpoint until its ring fills, and report it: 1 OK, 2 fault. One or two faults are
+   * planted at random (`faults`: which, by step id, or how many; dev and tests).
    */
-  startWalkaround(): void {
+  startWalkaround(faults: string[] | number = 1 + Math.floor(Math.random() * 2)): void {
     if (this.haul.active) this.haul.stop();
     if (this.training.current >= 0) this.training.stop();
     this.digLoad.stop();
@@ -2062,9 +2081,12 @@ export class MineScene {
       this.onToast('Shut the engine off for the walk-around (E)');
       return;
     }
-    this.view.set({ mode: 'chase', chaseDist: 8, chaseEl: 6 });
-    this.walk.start(this.t);
-    this.onToast(`Walk-around: look at each ring until it fills · J / L to go round · first: ${DOZER_WALKAROUND.steps[0].label}`);
+    if (this.input.driving) this.input.stop();
+    this.view.walkRound(this.walkFoot);
+    this.walk.start(this.t, faults);
+    this.walkChecks.show(this.walk.faulty.map((f, i) => (f ? DOZER_WALKAROUND.steps[i].id : '')).filter(Boolean));
+    this.walkShown = -100;
+    this.onToast(`Walk-around on foot: look at each ring until it fills, then 1 OK or 2 fault · J / L go round · first: ${DOZER_WALKAROUND.steps[0].label}`);
   }
 
   /** Each frame: the gaze checks the walk-around's steps, and the rings show where they stand. */
@@ -2072,9 +2094,17 @@ export class MineScene {
     const w = this.walk;
     const shown = w.active && this.machine === 'dozer' && this.view.mode !== 'cab';
     this.walkMarks.visible = shown;
-    if (!w.active) return;
+    if (!w.active) {
+      // Off to work: the faults are put right (the backed-out bolts would not ride round with the track).
+      if (this.walkChecks.shown.length && this.vehicle.engine === 'running') this.walkChecks.show([]);
+      if (w.finished) this.walkMarks.visible = this.view.mode !== 'cab' && this.machine === 'dozer';
+      return;
+    }
+    this.input.walkReport = w.active && w.pending >= 0;
     if (this.machine !== 'dozer') {
       w.stop();
+      this.input.walkReport = false;
+      if (this.view.walking) this.view.set({ mode: 'chase' });
       return;
     }
     const g = this.dozer.group;
@@ -2086,15 +2116,14 @@ export class MineScene {
     const gaze = this.walkGaze.set(0, 0, -1).transformDirection(M).transformDirection(this.walkInv);
     const got = this.view.mode === 'cab' ? -1 : w.update(t, dt, eye, gaze);
     if (got >= 0) {
-      const steps = DOZER_WALKAROUND.steps;
-      const n = w.next;
-      this.onToast(w.finished ? `Walk-around done: ${steps.length} checks in ${Math.round(w.endT - w.startT)} s · into the cab (U) and start up` : `✓ ${steps[got].label.split(':')[0]} · ${w.count} of ${steps.length} · next: ${steps[n].label.split(':')[0]}`);
+      this.onToast(`${DOZER_WALKAROUND.steps[got].label.split(':')[0]}: 1 OK · 2 fault`);
+      this.input.walkReport = true;
     }
     // The rings face the eye; next in the round cyan, checked green, the rest amber.
     const camW = this.walkEye.setFromMatrixPosition(M);
     this.walkMarks.children.forEach((m, i) => {
       m.lookAt(camW);
-      const [ring, disc] = m.children as [Mesh<RingGeometry, MeshBasicMaterial>, Mesh<CircleGeometry, MeshBasicMaterial>];
+      const [ring, disc] = m.children as [Mesh<RingGeometry, MeshBasicMaterial>, Mesh<RingGeometry, MeshBasicMaterial>];
       const col = w.done[i] ? '#41f08a' : i === w.next ? '#41f0ff' : '#ffb21a';
       ring.material.color.set(col);
       disc.material.color.set(col);
@@ -2102,6 +2131,21 @@ export class MineScene {
       disc.scale.setScalar(Math.max(0.001, f));
     });
     if (w.finished) this.walkMarks.visible = this.view.mode !== 'cab';
+  }
+
+  /** The operator's report on the checkpoint just looked at (1 OK, 2 fault). */
+  private walkReport(r: 'ok' | 'fault'): void {
+    const w = this.walk;
+    const i = w.report(this.t, r);
+    if (i < 0) return;
+    this.input.walkReport = false;
+    const steps = DOZER_WALKAROUND.steps;
+    const name = (k: number) => steps[k].label.split(':')[0];
+    if (w.finished) {
+      const sc = w.score();
+      this.walkShown = this.t;
+      this.onToast(`Walk-around done: ${steps.length} checks in ${Math.round(w.endT - w.startT)} s · faults found ${sc.found} of ${sc.faults}${sc.falseAlarms ? ` · ${sc.falseAlarms} false alarm${sc.falseAlarms > 1 ? 's' : ''}` : ''} · score ${sc.score}/100 · U: into the cab`);
+    } else this.onToast(`${r === 'ok' ? '✓' : '⚠'} ${name(i)}: ${r === 'ok' ? 'OK' : 'fault reported'} · ${w.count} of ${steps.length} · next: ${name(w.next)}`);
   }
 
   /**
@@ -3192,7 +3236,28 @@ export class MineScene {
       lines.push({ text: `${r.playing ? 'Space pause' : 'PAUSED · Space play'} · ↑ ↓ marks · U free camera · ⇧G stop`, colour: '#9fb8c4' });
       return { title, lines, alert: undefined };
     }
-    if (a.active && a.phase === 'prestart') {
+    const W = this.walk;
+    if (this.machine === 'dozer' && (W.active || (W.finished && this.t - this.walkShown < 30))) {
+      const steps = W.proc.steps;
+      const name = (k: number) => steps[k].label.split(':')[0];
+      title = `WALK-AROUND · ${W.count} OF ${steps.length}`;
+      if (W.active) {
+        if (W.pending >= 0) lines.push({ text: `${steps[W.pending].label} · 1 OK · 2 fault`, colour: '#41f0ff' });
+        else if (W.next >= 0) lines.push({ text: `Next: ${steps[W.next].label}`, colour: '#41f0ff' });
+        const rep = W.reports.map((r, k) => (r === 'fault' ? name(k) : '')).filter(Boolean);
+        if (rep.length) lines.push({ text: `Faults reported: ${rep.join(', ')}`, colour: '#ffb21a' });
+        lines.push({ text: 'On foot · J / L walk round · Z / ⇧Z further / nearer · I / K stand / crouch · U: into the cab', colour: '#9fb8c4' });
+      } else {
+        const sc = W.score();
+        lines.push({ text: `Done in ${Math.round(W.endT - W.startT)} s · faults found ${sc.found} of ${sc.faults} · score ${sc.score}/100`, colour: sc.score >= 70 ? '#41f08a' : '#ffb21a' });
+        W.faulty.forEach((f, k) => {
+          const r = W.reports[k];
+          if (f && r === 'ok') lines.push({ text: `Missed: ${steps[k].fault}`, colour: '#ff6a5a' });
+          else if (!f && r === 'fault') lines.push({ text: `False alarm: ${name(k)} was OK`, colour: '#ffb21a' });
+          else if (f) lines.push({ text: `Found: ${steps[k].fault}`, colour: '#41f08a' });
+        });
+      }
+    } else if (a.active && a.phase === 'prestart') {
       title = 'PRE-START CHECKS';
       for (const k of a.checks) if (!k.optional || this.dim) lines.push({ text: k.label, done: k.done });
     } else if (truck && this.haul.active) {
