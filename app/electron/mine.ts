@@ -19,6 +19,7 @@ function runName(operator: string, started: string): string {
  * - `run:open` reads one back (open dialog) for replay; `run:folder` shows the folder;
  * - `training:save` writes a trainee's training record (HTML to print and sign, CSV) to <userData>/training/;
  * - `scenario:save` writes a scenario from the console's editor (JSON) to <userData>/scenarios/;
+ * - `clip:save` writes a clip of the operator's view the instructor recorded (WebM) to <userData>/clips/;
  * - `site:open` reads a survey file the user picks (the renderer can't name a path),
  *   `site:sample` one of the samples shipped with the app;
  * - `instructor:*` opens the instructor's console (a second window, for the laptop's
@@ -81,6 +82,19 @@ export function registerMineIpc(opts: {
     const name = file.replace(/\.json$/i, '').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 120) || 'scenario';
     const out = path.join(dir, `${name}.json`);
     await writeFile(out, json);
+    return out;
+  });
+  // A clip of the operator's view the instructor recorded (WebM, at most 200 MB), next to the runs; the folder shows it.
+  ipcMain.handle('clip:save', async (_e, file: string, data: unknown): Promise<string | null> => {
+    // (an ArrayBuffer, or a view of one, as the IPC hands it over)
+    const buf = data instanceof ArrayBuffer ? Buffer.from(data) : ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : null;
+    if (typeof file !== 'string' || !buf || buf.byteLength > 200 * 1024 * 1024) return null;
+    const dir = path.join(path.dirname(runsDir), 'clips');
+    await mkdir(dir, { recursive: true });
+    const name = file.replace(/\.webm$/i, '').replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 120) || 'clip';
+    const out = path.join(dir, `${name}.webm`);
+    await writeFile(out, buf);
+    shell.showItemInFolder(out);
     return out;
   });
   ipcMain.on('run:folder', () => {

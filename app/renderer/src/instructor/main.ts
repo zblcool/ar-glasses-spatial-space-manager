@@ -46,6 +46,20 @@ document.querySelector('#app')!.innerHTML = `
     <div id="hud" class="hud"></div>
   </section>
   <aside>
+    <div class="card" id="lcard">
+      <h2>Operator's view <span id="lsub" class="sub">what the trainee sees, live</span></h2>
+      <div class="row">
+        <button id="live" class="toggle" title="The operator's view, a few pictures a second, with where they look">Watch live</button>
+        <button id="rec" disabled title="Record the live view (with the gaze and the clock on it) as a clip to show other trainees">● Record</button>
+        <button id="clipplay" class="quiet" disabled title="Play the last clip recorded here">Play last clip</button>
+      </div>
+      <div id="lwrap" class="lwrap" hidden>
+        <canvas id="lcv" title="Click: a marker there in the operator's view, and they are told where to look"></canvas>
+      </div>
+      <div id="llook" class="llook"></div>
+      <div id="lclip" class="lclip"></div>
+      <video id="lvideo" class="lvideo" controls hidden></video>
+    </div>
     <div class="card" id="tcard">
       <h2>Trainee <span id="tsub" class="sub"></span></h2>
       <div class="row">
@@ -259,6 +273,8 @@ vow.onInstructorState((m) => {
       send({ type: 'trainees' });
     }
     traineeLive(snap);
+  } else if (msg.kind === 'frame') {
+    liveFrame(msg);
   } else if (msg.kind === 'trainees') {
     book = msg.book;
     courseDefs = msg.courses;
@@ -915,6 +931,153 @@ $('#sitefile').onclick = async () => {
   if (f) send({ type: 'site', name: f.name, data: f.data });
 };
 $('#pit').onclick = () => send({ type: 'pit' });
+
+// ---- the operator's view, live ---------------------------------------------------
+// Pictures from the cab (only while this asks: again every 2 s), drawn with the line of sight (the
+// picture's middle: the glasses follow the head) and where the operator looks; a click points at that
+// spot for the operator (an AR marker in their view). Record makes a clip of it (WebM) to show others.
+
+let liveOn = false;
+let liveAsk = 0;
+let liveLast: (ConsoleMessage & { kind: 'frame' }) | null = null;
+let livePts: Array<{ u: number; v: number; at: number }> = [];
+let recorder: MediaRecorder | null = null;
+let recChunks: Blob[] = [];
+let recStart = 0;
+let clipUrl = '';
+const lcv = $<HTMLCanvasElement>('#lcv');
+const lg = lcv.getContext('2d')!;
+const liveImg = new Image();
+
+function setLive(on: boolean): void {
+  liveOn = on;
+  $('#live').classList.toggle('on', on);
+  $('#live').textContent = on ? 'Stop watching' : 'Watch live';
+  ($('#rec') as HTMLButtonElement).disabled = !on && !recorder;
+  $('#lwrap').hidden = !on;
+  if (!on && recorder) stopRec();
+  liveAsk = 0;
+  send({ type: 'live', on });
+  if (!on) $('#llook').textContent = '';
+}
+
+/** A picture from the cab: drawn, with the gaze, the clock, a point just made, REC while recording. */
+function liveFrame(f: ConsoleMessage & { kind: 'frame' }): void {
+  if (!liveOn) return;
+  liveLast = f;
+  liveImg.onload = () => {
+    if (lcv.width !== f.w || lcv.height !== f.h) {
+      lcv.width = f.w;
+      lcv.height = f.h;
+    }
+    lg.drawImage(liveImg, 0, 0, f.w, f.h);
+    // The line of sight: the middle of the picture.
+    const cx = f.w / 2;
+    const cy = f.h / 2;
+    lg.strokeStyle = 'rgba(120, 200, 255, .9)';
+    lg.lineWidth = 1.5;
+    lg.beginPath();
+    lg.arc(cx, cy, 9, 0, Math.PI * 2);
+    for (const [a, b] of [[-22, -12], [12, 22]]) {
+      lg.moveTo(cx + a, cy);
+      lg.lineTo(cx + b, cy);
+      lg.moveTo(cx, cy + a);
+      lg.lineTo(cx, cy + b);
+    }
+    lg.stroke();
+    // Points made in the last few seconds.
+    const now = performance.now();
+    livePts = livePts.filter((p) => now - p.at < 3000);
+    lg.strokeStyle = '#ff4fd8';
+    lg.lineWidth = 2.5;
+    for (const p of livePts) {
+      lg.beginPath();
+      lg.arc(p.u * f.w, p.v * f.h, 10 + ((now - p.at) / 3000) * 10, 0, Math.PI * 2);
+      lg.stroke();
+    }
+    // The clock and where they look, along the bottom; REC at the top.
+    lg.fillStyle = 'rgba(0, 0, 0, .55)';
+    lg.fillRect(0, f.h - 20, f.w, 20);
+    lg.fillStyle = '#e8eef2';
+    lg.font = '12px system-ui, sans-serif';
+    lg.fillText(`${clock(f.t)} · ${f.machine} · looking ${f.look}`, 6, f.h - 6);
+    if (recorder) {
+      lg.fillStyle = '#ff3b30';
+      lg.beginPath();
+      lg.arc(12, 12, 5, 0, Math.PI * 2);
+      lg.fill();
+      lg.fillStyle = '#fff';
+      lg.fillText(`REC ${clock((now - recStart) / 1000)}`, 22, 16);
+    }
+  };
+  liveImg.src = f.img;
+  $('#llook').textContent = `Looking ${f.look} · head ${f.yaw > 0 ? `${f.yaw}° left` : f.yaw < 0 ? `${-f.yaw}° right` : 'straight'}, ${f.pitch >= 0 ? `${f.pitch}° up` : `${-f.pitch}° down`} · ${f.view} view`;
+}
+
+lcv.addEventListener('click', (e) => {
+  if (!liveLast) return;
+  const r = lcv.getBoundingClientRect();
+  const u = (e.clientX - r.left) / r.width;
+  const v = (e.clientY - r.top) / r.height;
+  livePts.push({ u, v, at: performance.now() });
+  send({ type: 'point', id: liveLast.id, u, v });
+});
+
+function startRec(): void {
+  if (recorder || typeof MediaRecorder === 'undefined') return;
+  // VP8: light enough to encode beside the console on a busy laptop (the picture is only 400 px).
+  const type = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+  recorder = new MediaRecorder(lcv.captureStream(10), type ? { mimeType: type, videoBitsPerSecond: 1_500_000 } : undefined);
+  recChunks = [];
+  recStart = performance.now();
+  recorder.ondataavailable = (e) => e.data.size && recChunks.push(e.data);
+  recorder.onstop = async () => {
+    const blob = new Blob(recChunks, { type: 'video/webm' });
+    recorder = null;
+    $('#rec').textContent = '● Record';
+    $('#rec').classList.remove('on');
+    ($('#rec') as HTMLButtonElement).disabled = !liveOn;
+    if (!blob.size) {
+      // No picture came in while it ran (the cab paused, or the encoder gave nothing): nothing to keep.
+      $('#lclip').textContent = 'Nothing was recorded: no picture came from the cab while it ran';
+      (window as unknown as { __lastClip?: { size: number; where: string | null } }).__lastClip = { size: 0, where: null };
+      return;
+    }
+    if (clipUrl) URL.revokeObjectURL(clipUrl);
+    clipUrl = URL.createObjectURL(blob);
+    ($('#clipplay') as HTMLButtonElement).disabled = false;
+    const who = (seated()?.name ?? 'operator').replace(/[^A-Za-z0-9]+/g, '-');
+    const name = `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${who}.webm`;
+    const where = await vow.saveClip(name, await blob.arrayBuffer());
+    $('#lclip').textContent = where ? `Clip saved (${(blob.size / 1e6).toFixed(1)} MB, ${clock((performance.now() - recStart) / 1000)}): ${where}` : 'The clip could not be saved';
+    (window as unknown as { __lastClip?: { size: number; where: string | null } }).__lastClip = { size: blob.size, where };
+  };
+  recorder.start(1000);
+  $('#rec').textContent = '■ Stop recording';
+  $('#rec').classList.add('on');
+  $('#lclip').textContent = 'Recording the operator\'s view…';
+}
+
+function stopRec(): void {
+  if (!recorder || recorder.state === 'inactive') return;
+  recorder.requestData();
+  recorder.stop();
+}
+
+$('#live').onclick = () => setLive(!liveOn);
+$('#rec').onclick = () => (recorder ? stopRec() : startRec());
+$('#clipplay').onclick = () => {
+  const v = $<HTMLVideoElement>('#lvideo');
+  v.hidden = false;
+  v.src = clipUrl;
+  void v.play();
+};
+// Keep the pictures coming while watching (the cab stops a few seconds after the last ask).
+setInterval(() => {
+  if (!liveOn) return;
+  liveAsk++;
+  send({ type: 'live', on: true });
+}, 2000);
 
 // ---- scenarios ---------------------------------------------------------------
 // The editor holds a draft; the list holds the samples and the ones saved here (this console's

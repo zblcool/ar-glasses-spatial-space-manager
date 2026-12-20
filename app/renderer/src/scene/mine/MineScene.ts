@@ -53,6 +53,7 @@ import { SpillRocks } from './spill';
 import { Clods } from './clods';
 import { EX30, EX30_BUCKET_M3, EX30_EYE, Excavator30, isoControls } from './excavator30';
 import { LOAD_TARGET, LoadDrill, type LoadResult } from './loadout';
+import { LiveView, lookWords, POINT_FOR, type LiveFrame } from './live';
 import { DOZER_WALKAROUND, EXCAVATOR_WALKAROUND, SopRun, TRUCK_WALKAROUND, type SopProcedure } from './sop';
 import { buildDozerChecks, buildExcavatorChecks, buildTruckChecks, type SopChecks } from './sopfaults';
 import { Digger, DIG_RATE, TRAVEL_TOP, type DigControls, type DigSoil } from './digger';
@@ -243,7 +244,11 @@ export type InstructorCommand =
   | TraineeCommand
   | { type: 'trainees' }
   /** The theory quiz for a course (on false: leave it). */
-  | { type: 'quiz'; on: boolean; course?: Course };
+  | { type: 'quiz'; on: boolean; course?: Course }
+  /** The live view: send pictures (asked again every couple of seconds while wanted). */
+  | { type: 'live'; on: boolean }
+  /** The instructor points at (u, v) (0..1 across, down) on live picture `id`: a marker there in the operator's view. */
+  | { type: 'point'; id: number; u: number; v: number };
 
 /** The console's training-management commands. */
 export type TraineeCommand =
@@ -274,6 +279,8 @@ export interface ReplayView {
 /** From the cab to the instructor's console. */
 export type ConsoleMessage =
   | { kind: 'snapshot'; snap: MineSnapshot }
+  /** What the operator sees (live.ts): a picture a few times a second, while the console asks. */
+  | LiveFrame
   /** `whole`: the whole site (else the close-up round the machine). */
   | { kind: 'map'; whole: boolean; cx: number; cz: number; half: number; n: number; heights: number[]; lo: number; hi: number; site: string }
   /** The trainees (sent when the book changes, or when the console asks). */
@@ -532,6 +539,8 @@ export class MineScene {
   readonly guidance: Guidance;
   private readonly edges: EdgeScan;
   readonly workers = new Workers();
+  /** The instructor watching live, and pointing (live.ts). */
+  readonly live = new LiveView(LAYER_OVERLAY);
   readonly assessment = new Assessment();
   /** Training management: the trainees, their courses and logs. */
   readonly trainees = new TraineeBook(loadTrainees());
@@ -648,6 +657,11 @@ export class MineScene {
     this.ex30 = new Excavator30(kit);
     this.ex30.group.matrixAutoUpdate = false;
     this.scene.add(this.ex30.group);
+    // The instructor's marker; what a point on the live picture can land on, by name.
+    this.scene.add(this.live.marker);
+    this.dozer.group.userData.label = 'the dozer';
+    this.adt.group.userData.label = 'the truck';
+    this.ex30.group.userData.label = 'the excavator';
     // The walk-arounds: each machine's checked parts on it, and its AR rings (on the overlay layer,
     // drawn over the machine; placed each frame where their step's part of the machine is).
     {
@@ -2782,6 +2796,7 @@ export class MineScene {
     this.followSun();
     head.updateMatrixWorld();
     this.updateWalk(head, t, dt);
+    if (this.live.pointing) this.live.update(t, this.camPos, this.heightAt(this.live.marker.position.x, this.live.marker.position.z));
     this.hear(head, dt);
     this.renderer.shadowMap.needsUpdate = true;
     this.mirrorsDue = truckNow && this.view.mode === 'cab' && !this.replay;
@@ -3932,6 +3947,12 @@ export class MineScene {
       case 'reset':
         this.onEvent('reset');
         break;
+      case 'live':
+        this.live.want(this.t, !!c.on);
+        break;
+      case 'point':
+        this.instructorPoint(Number(c.id), Number(c.u), Number(c.v));
+        break;
       case 'message':
         this.message = { text: c.text, until: this.t + 20 };
         this.onToast(`Instructor: ${c.text}`);
@@ -3960,6 +3981,40 @@ export class MineScene {
         if (c.record && Array.isArray(c.record.track) && c.record.track.length) this.toggleReplay(c.record);
         break;
     }
+  }
+
+  /**
+   * Right after the frame is drawn (`src` the canvas, side by side in `stereo`): a picture of it to the
+   * console, if it wants them and one is due.
+   */
+  captureLive(src: HTMLCanvasElement, stereo: boolean): void {
+    if (!this.live.on) return;
+    const o = this.obs;
+    const deg = (r: number) => Math.round((r * 180) / Math.PI);
+    const f = this.live.capture(this.t, src, stereo, this.cam, { look: lookWords(o.headYaw, o.headPitch, this.view.mode), yaw: deg(o.headYaw), pitch: deg(o.headPitch), view: this.view.mode, machine: this.machine });
+    if (f) this.onConsole(f);
+  }
+
+  /**
+   * The instructor pointed at (u, v) on live picture `id`: a marker there in the mine for a while, and
+   * the operator told which way to look for it.
+   */
+  instructorPoint(id: number, u: number, v: number): void {
+    if (![id, u, v].every(Number.isFinite) || u < 0 || u > 1 || v < 0 || v > 1) return;
+    const hit = this.live.locate(id, u, v, [this.dozer.group, this.adt.group, this.ex30.group, this.props.group], (x, z) => this.heightAt(x, z), this.view.mode === 'cab' ? 2.6 : 0.3);
+    if (!hit) {
+      this.onToast('Instructor pointed at the sky: nothing marked');
+      return;
+    }
+    this.live.show(this.t, hit.at, hit.what);
+    // Which way from where the operator faces now.
+    const f = this.tmp.set(0, 0, -1).transformDirection(this.cam.matrixWorld);
+    const to = hit.at.clone().sub(this.camPos);
+    const a = Math.atan2(f.x * to.z - f.z * to.x, f.x * to.x + f.z * to.z);
+    const where = Math.abs(a) < 0.5 ? 'ahead' : Math.abs(a) > 2.4 ? 'behind you' : a > 0 ? 'to your right' : 'to your left';
+    const dist = Math.round(to.length());
+    this.message = { text: `look at the marker: ${hit.what}, ${where}, ${dist} m`, until: this.t + POINT_FOR };
+    this.onToast(`Instructor: look here · ${hit.what}, ${where} (${dist} m)`);
   }
 
   private mapWanted = true;

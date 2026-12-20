@@ -94,6 +94,14 @@ const browserFallback: VowApi = {
     download(`${base}.csv`, csv, 'text/csv');
     return `${base}.html (downloaded)`;
   },
+  saveClip: async (file, data) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([data], { type: 'video/webm' }));
+    a.download = file;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    return `${file} (downloaded)`;
+  },
   saveScenario: async (file, json) => {
     download(file, json, 'application/json');
     return `${file} (downloaded)`;

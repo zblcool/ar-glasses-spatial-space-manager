@@ -687,6 +687,8 @@ async function boot() {
       renderer.setViewport(0, 0, size.x, size.y);
       draw(camera);
     }
+    // What the operator sees, for the instructor's console (only while it asks): taken while the frame is still there.
+    if (withMine) mine!.captureLive(renderer.domElement, stereo);
     overlay.frame();
   });
 

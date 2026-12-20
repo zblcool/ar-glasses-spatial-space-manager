@@ -263,6 +263,7 @@ export class Props {
       const mine = list.filter((_, i) => i % 2 === gi);
       const im = new InstancedMesh(geo, mat, mine.length);
       im.name = 'rocks';
+      im.userData.label = 'the rocks';
       im.castShadow = true;
       im.receiveShadow = true;
       mine.forEach((rk, i) => {

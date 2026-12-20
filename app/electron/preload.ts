@@ -43,6 +43,7 @@ const api: VowApi = {
   showRuns: () => ipcRenderer.send('run:folder'),
   saveTraining: (base, html, csv) => ipcRenderer.invoke('training:save', base, html, csv),
   saveScenario: (file, json) => ipcRenderer.invoke('scenario:save', file, json),
+  saveClip: (file, data) => ipcRenderer.invoke('clip:save', file, data),
   openSite: () => ipcRenderer.invoke('site:open'),
   readSiteSample: (name) => ipcRenderer.invoke('site:sample', name),
   openInstructor: () => ipcRenderer.send('instructor:open'),

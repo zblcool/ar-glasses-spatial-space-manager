@@ -245,6 +245,8 @@ export interface VowApi {
   saveTraining(base: string, html: string, csv: string): Promise<string | null>;
   /** Scenario editor: save a scenario (JSON) under <userData>/scenarios/; its path, or null. */
   saveScenario(file: string, json: string): Promise<string | null>;
+  /** A clip the instructor recorded of the operator's view (WebM): <userData>/clips/ in the app, a download in a browser. Where it went. */
+  saveClip(file: string, data: ArrayBuffer): Promise<string | null>;
   /** Pick a site survey (GeoTIFF DEM, point cloud, LandXML); null if cancelled. */
   openSite(): Promise<SiteFile | null>;
   /** One of the sample surveys shipped with the app, by file name; null if there is no such sample. */
