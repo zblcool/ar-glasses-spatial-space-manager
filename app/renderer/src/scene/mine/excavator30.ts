@@ -472,7 +472,9 @@ export class Excavator30 {
   sizes(): Record<'trackLength' | 'width' | 'gauge' | 'tailSwing' | 'cabTop' | 'clearance' | 'boom' | 'stick' | 'reach' | 'digHeight' | 'digDepth' | 'dumpHeight' | 'bucket' | 'eye', number> {
     const box = new Box3();
     for (const o of this.under.children) {
+      // (its meshes: not what is hung on it, such as the walk-around's checked parts)
       const g = (o as Mesh).geometry;
+      if (!(o as Mesh).isMesh || !g) continue;
       g.computeBoundingBox();
       box.union(g.boundingBox as Box3);
     }
