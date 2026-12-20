@@ -581,6 +581,168 @@ export class Ground {
 
   private readonly byMat = new Float32Array(SOILS.length);
 
+  /**
+   * An excavator's bucket in the ground (block 10): over the box x0..x1, z0..z1, `floor(x, z)` gives
+   * the bucket's underside where it is over that corner (null: not over it). Whatever stands above it
+   * is cut into the bucket, loose soil first, then the ground in place, which swells as it breaks up;
+   * hard ground gives way a share at a time and solid rock not at all, as under the dozer's blade.
+   * At most `room` m^3 (loose) goes in. Returns what went in (m^3, loose; its weight, t), what it
+   * mostly is, and how much stood above the bucket that would not go (full, or rock) (m^3).
+   */
+  carve(
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    floor: (x: number, z: number) => number | null,
+    room: number,
+  ): { loose: number; mass: number; soil: number; refused: number } {
+    const i0 = Math.floor(x0 / CELL);
+    const i1 = Math.ceil(x1 / CELL);
+    const j0 = Math.floor(z0 / CELL);
+    const j1 = Math.ceil(z1 / CELL);
+    const A = CELL * CELL;
+    const by = this.byMat.fill(0);
+    let got = 0;
+    let mass = 0;
+    let refused = 0;
+    let changed = false;
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const f = floor(i * CELL, j * CELL);
+        if (f === null) continue;
+        const t = this.tile(i >> TSHIFT, j >> TSHIFT);
+        const k = ((j & TMASK) << TSHIFT) | (i & TMASK);
+        const h = t.base[k] + t.delta[k];
+        const ex = h - f;
+        if (ex <= 0.004) continue;
+        const left = room - got;
+        if (left <= 1e-4) {
+          refused += ex * A;
+          continue;
+        }
+        // Loose soil on top goes as it is; then the ground in place, swelling (a share of it, if it is hard).
+        const lp = Math.min(t.loose[k], ex, left / A);
+        let bank = ex - lp;
+        const m = t.mat[k];
+        const give = SOILS[m].bite;
+        const share = give >= 1 ? 1 : give < 0.08 ? 0 : give;
+        refused += bank * (1 - share) * A;
+        bank *= share;
+        const swell = SOILS[m].swell;
+        const can = Math.max(0, Math.min(bank, (left / A - lp) / swell));
+        // What the bucket had no room left for stays, in its way.
+        refused += (bank - can) * A;
+        bank = can;
+        if (lp + bank <= 1e-5) continue;
+        t.delta[k] -= lp + bank;
+        t.loose[k] -= lp;
+        got += (lp + bank * swell) * A;
+        mass += (lp * SOILS[t.lmat[k]].density + bank * SOILS[m].density) * A;
+        by[t.lmat[k]] += lp;
+        by[looseOf(m)] += bank * swell;
+        changed = true;
+      }
+    }
+    if (changed) this.touch(i0, i1, j0, j1);
+    let soil = EARTH;
+    for (let m = 1; m < by.length; m++) if (by[m] > by[soil]) soil = m;
+    return { loose: got, mass, soil, refused };
+  }
+
+  /**
+   * Loose soil let go at (x, z): `vol` m^3 of `soil` (a loose kind) lands in a heap round it and
+   * slides until no slope is steeper than its angle of repose (as off the blade, over a few metres).
+   */
+  drop(x: number, z: number, vol: number, soil: number): void {
+    if (vol <= 0) return;
+    // A low cone about the bucket's width across, as it comes out of the mouth.
+    const R = 0.9 + Math.min(1.2, Math.sqrt(vol) * 0.5);
+    const ci = Math.round(x / CELL);
+    const cj = Math.round(z / CELL);
+    const n = Math.ceil(R / CELL);
+    let wsum = 0;
+    for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) wsum += Math.max(0, 1 - Math.hypot(i, j) * CELL / R);
+    const per = vol / (wsum * CELL * CELL);
+    for (let j = -n; j <= n; j++) {
+      for (let i = -n; i <= n; i++) {
+        const w = Math.max(0, 1 - (Math.hypot(i, j) * CELL) / R);
+        if (w <= 0) continue;
+        const t = this.tile((ci + i) >> TSHIFT, (cj + j) >> TSHIFT);
+        const k = (((cj + j) & TMASK) << TSHIFT) | ((ci + i) & TMASK);
+        const add = per * w;
+        if (add > t.loose[k]) t.lmat[k] = soil;
+        t.delta[k] += add;
+        t.loose[k] += add;
+      }
+    }
+    this.slump(x, z, R + 4);
+  }
+
+  /** Loose soil within r of (x, z) slides down to its angle of repose (a few passes). */
+  slump(x: number, z: number, r: number): void {
+    const n = Math.min((WIN - 1) >> 1, Math.ceil(r / CELL));
+    const i0 = Math.round(x / CELL) - n;
+    const j0 = Math.round(z / CELL) - n;
+    const ni = 2 * n + 1;
+    const { H, D, L, LM } = this;
+    for (let jj = 0; jj < ni; jj++) {
+      for (let ii = 0; ii < ni; ii++) {
+        const i = i0 + ii;
+        const j = j0 + jj;
+        const t = this.tile(i >> TSHIFT, j >> TSHIFT);
+        const kk = ((j & TMASK) << TSHIFT) | (i & TMASK);
+        const k = jj * ni + ii;
+        D[k] = t.delta[kk];
+        L[k] = t.loose[kk];
+        H[k] = t.base[kk] + D[k];
+        LM[k] = t.lmat[kk];
+      }
+    }
+    const flow = (a: number, c: number) => {
+      let hi = a;
+      let lo = c;
+      let dh = H[a] - H[c];
+      if (dh < 0) {
+        hi = c;
+        lo = a;
+        dh = -dh;
+      }
+      const rep = REPOSE[LM[hi]];
+      if (dh <= rep || L[hi] <= 1e-4) return;
+      const m = Math.min(L[hi], (dh - rep) * 0.24);
+      if (m > L[lo]) LM[lo] = LM[hi];
+      H[hi] -= m;
+      D[hi] -= m;
+      L[hi] -= m;
+      H[lo] += m;
+      D[lo] += m;
+      L[lo] += m;
+    };
+    for (let pass = 0; pass < 12; pass++) {
+      for (let jj = 0; jj < ni; jj++) {
+        for (let ii = 0; ii < ni; ii++) {
+          const k = jj * ni + ii;
+          if (ii + 1 < ni) flow(k, k + 1);
+          if (jj + 1 < ni) flow(k, k + ni);
+        }
+      }
+    }
+    for (let jj = 0; jj < ni; jj++) {
+      for (let ii = 0; ii < ni; ii++) {
+        const i = i0 + ii;
+        const j = j0 + jj;
+        const t = this.tile(i >> TSHIFT, j >> TSHIFT);
+        const kk = ((j & TMASK) << TSHIFT) | (i & TMASK);
+        const k = jj * ni + ii;
+        t.delta[kk] = D[k];
+        t.loose[kk] = L[k];
+        t.lmat[kk] = LM[k];
+      }
+    }
+    this.touch(i0, i0 + ni - 1, j0, j0 + ni - 1);
+  }
+
   /** Corner nearest (x, z) and its tile. */
   private corner(x: number, z: number): [Tile, number] {
     const i = Math.round(x / CELL);

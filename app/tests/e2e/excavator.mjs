@@ -1,8 +1,10 @@
-// The 30 t excavator you drive (block 10, part 2): climbing in (⇧M, the training menu, M back to the
+// The 30 t excavator you drive (block 10, parts 2 and 3): climbing in (⇧M, the training menu, M back to the
 // dozer), the ISO sticks on the keys moving each joint the right way, the joints stopping at the ends
 // of their travel and the teeth at the ground, travelling on its tracks (along the undercarriage, so
 // with the cab swung round the levers work backwards), stopping against another machine, the dozer
-// stopping against it, the cab view swinging with the upper, the key guide and the card, the sound.
+// stopping against it, the cab view swinging with the upper, the key guide and the card, the sound; and
+// digging: the bucket filling as it is dragged through the ground, the ground going down, carrying the
+// load round, tipping it out into a heap or into the truck.
 import { frames, menuOpen, press, pressUntil, toasts, until } from './lib.mjs';
 
 const J = (s) => ' ' + JSON.stringify(s).slice(0, 700);
@@ -47,7 +49,8 @@ export async function excavator(page, r) {
       ['Left', { tilt: -1 }],
       ['Right', { tilt: 1 }],
     ]) {
-      d.boom = 0.3;
+      // The arm up, clear of the heap in front of the stand.
+      d.boom = 0.6;
       d.stick = 0.2;
       d.bucket = 0.4;
       d.swing = 0;
@@ -84,7 +87,7 @@ export async function excavator(page, r) {
     mine.drive({ steer: -1 });
     mine.simulate(cam, 3);
     const swing = d.swing;
-    // Boom down with the stick out over flat ground: the teeth stop on it.
+    // Boom down with the stick out over flat ground: the teeth bite in, then stop (pressing alone doesn't fill it).
     d.swing = 0;
     d.stick = 0.6;
     d.bucket = 0.2;
@@ -93,7 +96,9 @@ export async function excavator(page, r) {
     mine.drive(null);
     mine.simulate(cam, 0.3);
     const s = mine.state();
-    return { up, swing, tipY: s.tipY, ground: s.tipGround, grounded: s.grounded, boom: d.boom };
+    const out = { up, swing, tipY: s.tipY, ground: s.tipGround, grounded: s.grounded, boom: d.boom, fill: d.fill, blocked: d.blocked };
+    d.empty(mine.ex30);
+    return out;
   });
   r.check(
     Math.abs(ends.up.boom - 0.8) < 1e-6 && Math.abs(ends.up.stick + 0.4) < 1e-6 && Math.abs(ends.up.bucket - 1.4) < 1e-6,
@@ -101,7 +106,11 @@ export async function excavator(page, r) {
     J(ends),
   );
   r.check(ends.swing > 2.6 && ends.swing < 3.15, `the upper swings at about the class's 10 rpm (${ends.swing.toFixed(2)} rad in 3 s)`, J(ends));
-  r.check(ends.grounded && ends.tipY > ends.ground - 0.07 && ends.tipY < ends.ground + 0.1 && ends.boom > -1.04, `boom held down: the teeth stop at the ground (${ends.tipY} m on ${ends.ground} m), not through it`, J(ends));
+  r.check(
+    ends.grounded && ends.fill > 0.05 && ends.fill <= 0.31 && ends.boom > -0.3,
+    `boom held down: the teeth bite in and stop (${ends.fill.toFixed(2)} m³ in: pressing alone doesn't fill it)`,
+    J(ends),
+  );
 
   // Travel (R): W along the tracks, D turns right; with the cab swung round, W still drives the tracks' way.
   await toasts(page);
@@ -209,5 +218,101 @@ export async function excavator(page, r) {
   );
   r.check(cab.card.title === 'EXCAVATOR EX-30' && cab.card.lines.some((l) => /swing .* boom .* stick .* bucket/.test(l)), `the card is the excavator's: ${cab.card.lines[0]}`, J(cab.card));
   r.check(cab.sp.fire === 1 && cab.sp.hyd > 0.3 && cab.sp.load > 0.3 && cab.sp.rpm > 1100, `the boom raised: the pumps heard (hyd ${cab.sp.hyd.toFixed(2)}), the engine up to ${cab.sp.rpm} rpm`, J(cab.sp));
+
+  // Digging (part 3): crowd and curl it through the ground and it fills; the ground goes down by what went in;
+  // curled up it carries the load round; tipped out, it lands in a heap, or in the truck under it.
+  const dig = await page.evaluate(() => {
+    const mine = window.__vow.mine;
+    const d = mine.digger;
+    const k = mine.truck;
+    const cam = window.__vow.camera;
+    const run = (c, s) => {
+      mine.drive(c);
+      mine.simulate(cam, s);
+    };
+    mine.teleport(-14, -6, 0.4);
+    d.swing = 0;
+    d.boom = 0.3;
+    d.stick = 0.6;
+    d.bucket = 0.6;
+    for (const j of Object.keys(d.rate)) d.rate[j] = 0;
+    run({}, 0.3);
+    const s0 = mine.state();
+    const box = [s0.tipX - 5, s0.tipZ - 5, s0.tipX + 5, s0.tipZ + 5];
+    const v0 = mine.soil(...box);
+    // Boom down to the ground, then the stick in and the bucket curling: the dig.
+    run({ lift: -1 }, 2.5);
+    run({ throttle: -1, lift: -0.3 }, 1.5);
+    run({ throttle: -1, tilt: -0.6, lift: -0.2 }, 1.5);
+    run({ throttle: -0.6, tilt: -1, lift: 0.3 }, 1.5);
+    const full = { fill: d.fill, mass: d.fillMass, soil: mine.state().fillSoil, dug: v0 - mine.soil(...box), blocked: d.blocked, card: mine.gs.card.lines.map((l) => l.text), load: mine.ex30.load.visible };
+    // Out of the ground, curled; swung a quarter turn left.
+    run({ tilt: -1, lift: 1, throttle: -0.5 }, 2);
+    run({ steer: -1, lift: 0.3 }, 1.5);
+    run(null, 0.5);
+    const carried = { fill: d.fill, up: mine.ex30.mouthUp(), swing: d.swing };
+    // Tipped out over the ground: a heap there.
+    const m = mine.ex30.mouth();
+    const hb = [m.x - 5, m.z - 5, m.x + 5, m.z + 5];
+    const h0 = mine.soil(...hb);
+    const poured0 = d.poured;
+    run({ tilt: 1 }, 3);
+    run(null, 0.5);
+    const heap = { fill: d.fill, rise: mine.soil(...hb) - h0, poured: d.poured - poured0, to: mine.state().pouredTo, load: mine.ex30.load.visible };
+    // Again, then over the truck parked across the arm: into its body, and its payload.
+    run({ tilt: -1, lift: -0.4 }, 1.5);
+    run({ steer: 1, lift: -0.3 }, 1.5);
+    d.swing = 0;
+    d.boom = 0.3;
+    d.stick = 0.6;
+    d.bucket = 0.6;
+    for (const j of Object.keys(d.rate)) d.rate[j] = 0;
+    run({}, 0.3);
+    run({ lift: -1 }, 2.5);
+    run({ throttle: -1, lift: -0.3 }, 1.5);
+    run({ throttle: -1, tilt: -0.6, lift: -0.2 }, 1.5);
+    run({ throttle: -0.6, tilt: -1, lift: 0.3 }, 1.5);
+    run({ tilt: -1, lift: 1, throttle: -0.5 }, 2);
+    run({ steer: -1, lift: 0.3 }, 1.5);
+    run(null, 0.5);
+    const before = { fill: d.fill, mass: d.fillMass };
+    const mouth = mine.ex30.mouth();
+    const body = mine.adt.group.getObjectByName('adt-body');
+    let tx = mouth.x;
+    let tz = mouth.z;
+    const yaw = d.yaw + d.swing + Math.PI / 2;
+    for (let i = 0; i < 4; i++) {
+      k.place(tx, tz, yaw, mine.world);
+      mine.truckLeft = mine.t;
+      run(null, 0.2);
+      const c = body.localToWorld(mouth.clone().set(0, 1, -2));
+      tx += mouth.x - c.x;
+      tz += mouth.z - c.z;
+    }
+    const p0 = k.payload;
+    run({ tilt: 1 }, 3);
+    run(null, 0.5);
+    const truck = { payload: k.payload - p0, to: mine.state().pouredTo, fill: d.fill, card: mine.gs.card.lines.map((l) => l.text), heap: mine.adt.group.getObjectByName('adt-load')?.visible };
+    k.payload = 0;
+    return { full, carried, heap, before, truck };
+  });
+  r.check(
+    dig.full.fill > 1.4 && dig.full.mass > 1.8 && dig.full.soil === 'Earth' && dig.full.load && dig.full.card.some((l) => /^Bucket 1\.\d\d of 1\.57 m³/.test(l)),
+    `boom down, stick in, curl: the bucket fills (${dig.full.fill.toFixed(2)} m³, ${dig.full.mass.toFixed(1)} t of ${dig.full.soil.toLowerCase()}), the load shows in it and on the card`,
+    J(dig.full),
+  );
+  r.check(Math.abs(dig.full.dug * 1.2 - dig.full.fill) < 0.12, `the ground goes down by what went in (${dig.full.dug.toFixed(2)} m³ in the bank, swelling to ${dig.full.fill.toFixed(2)} m³ loose)`, J(dig.full));
+  r.check(dig.full.blocked === 'ground' && dig.full.card.some((l) => /Bucket full/.test(l)), 'full, it takes no more: the arm stops in the ground and the card says to curl, lift and swing', J(dig.full));
+  r.check(dig.carried.fill > 1.0 && dig.carried.up > 0.2 && dig.carried.swing > 1.2, `curled up out of the ground, it carries the load round (${dig.carried.fill.toFixed(2)} m³ swung ${dig.carried.swing.toFixed(2)} rad)`, J(dig.carried));
+  r.check(
+    dig.heap.fill === 0 && !dig.heap.load && dig.heap.to === 'ground' && Math.abs(dig.heap.rise - dig.carried.fill) < 0.25 * dig.carried.fill,
+    `tipped out over the ground it empties into a heap (${dig.heap.rise.toFixed(2)} m³ there)`,
+    J(dig.heap),
+  );
+  r.check(
+    dig.truck.to === 'truck' && dig.truck.fill === 0 && Math.abs(dig.truck.payload - dig.before.mass) < 0.3 && dig.truck.heap && dig.truck.card.some((l) => /Into the truck: payload/.test(l)),
+    `tipped out over the truck's body: its payload goes up ${dig.truck.payload.toFixed(2)} t (the bucket held ${dig.before.mass.toFixed(2)} t) and the load shows in it`,
+    J(dig.truck),
+  );
   await frames(page, 2);
 }

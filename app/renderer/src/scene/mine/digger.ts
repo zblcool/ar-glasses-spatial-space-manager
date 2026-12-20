@@ -1,5 +1,6 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
-import { EX30, isoControls, type Excavator30 } from './excavator30';
+import { EX30, EX30_BUCKET_M3, isoControls, type Excavator30 } from './excavator30';
+import { SOILS } from './soil';
 import { boxesOverlap, IDLE, type Controls, type EngineState, type Obstacle, type World } from './vehicle';
 
 /**
@@ -40,8 +41,29 @@ const CORNERS: Array<[number, number]> = [
   [-EX30.gauge / 2, EX30.idlerZ],
   [EX30.gauge / 2, EX30.idlerZ],
 ];
-/** The bucket's teeth may go this far under the surface before they stop (m): they bite, they don't cut (yet). */
-const BITE = 0.05;
+/** How fast the arm can cut ordinary earth into the bucket (m^3 loose a second, at full pressure), and the share of that pushed teeth first. */
+const CUT_RATE = 0.85;
+const SLAB = 0.2;
+/** As much as pressing down alone gets into the bucket (m^3). */
+const PRESS_FILL = 0.3;
+/** Ground standing above the bucket that won't go in (it is full, or it is rock) before the bucket stops (m^3). */
+const REFUSE = 0.01;
+/** Half the bucket's width (m), for what it cuts. */
+const HALF_W = EX30.bucketWidth / 2;
+/** The bucket holds its load while its mouth faces up this much (the y of its normal); below, it pours. */
+const HOLD_UP = 0.2;
+/** How fast a load pours with the bucket tipped right over (m^3/s): a full bucket in about a second. */
+const POUR_RATE = 1.8;
+
+/** Where the excavator cuts and lets go of soil (the mine's ground and the truck). */
+export interface DigSoil {
+  /** Cut what stands above floor(x, z) over the box into the bucket, at most room m^3 (loose); see Ground.carve. */
+  carve(x0: number, z0: number, x1: number, z1: number, floor: (x: number, z: number) => number | null, room: number): { loose: number; mass: number; soil: number; refused: number };
+  /** The top of anything hard at (x, z) the bucket can't cut (a boulder); -Infinity where there is none. */
+  hard(x: number, z: number): number;
+  /** `vol` m^3 (loose) weighing `mass` t of `soil` let go at p: into the truck under it, or onto the ground. */
+  pour(p: Vector3, vol: number, mass: number, soil: number): void;
+}
 
 export interface DigControls {
   swing: number;
@@ -93,6 +115,18 @@ export class Digger {
   hydraulicFault = false;
   overheat = false;
   readonly brakeFade = false;
+  /** In the bucket: loose m^3, its weight (t), what it mostly is; how fast it is cutting (m^3/s, smoothed). */
+  fill = 0;
+  fillMass = 0;
+  fillSoil = 0;
+  cutRate = 0;
+  /** Soil cut and poured since it was placed (m^3, loose): for the tests and the card. */
+  dug = 0;
+  poured = 0;
+  private pending = 0;
+  private pendingMass = 0;
+  private readonly outlinePts: Vector3[] = [];
+  private readonly mouthAt = new Vector3();
   /** The commands this step (for the levers in the cab and the sound). */
   readonly controls: DigControls = { swing: 0, boom: 0, stick: 0, bucket: 0, left: 0, right: 0 };
   private readonly q = new Quaternion();
@@ -141,6 +175,7 @@ export class Digger {
     this.yaw = yaw;
     this.vL = this.vR = 0;
     for (const k of ['swing', 'boom', 'stick', 'bucket'] as const) this.rate[k] = 0;
+    this.fill = this.fillMass = this.pending = this.pendingMass = this.cutRate = this.refusedWas = 0;
     this.settle(w, 1);
     this.updateMatrix();
   }
@@ -169,7 +204,7 @@ export class Digger {
    * the tracks (stopped by obstacles, the edge and slopes too steep), and the ground under it.
    * `model` is posed to check the teeth (and left posed).
    */
-  step(dt: number, cmd: DigControls, w: World, model: Excavator30): void {
+  step(dt: number, cmd: DigControls, w: World, model: Excavator30, soil?: DigSoil): void {
     this.engineT += dt;
     if (this.engine === 'cranking' && this.engineT >= CRANK_T) {
       this.engine = 'running';
@@ -177,6 +212,7 @@ export class Digger {
       this.puff = 1;
     }
     this.puff *= Math.exp(-dt * 1.6);
+    this.groundAt = w.support;
     const running = this.engine === 'running';
     const c = this.controls;
     if (running && this.engaged) Object.assign(c, cmd);
@@ -201,12 +237,64 @@ export class Digger {
     if (this.stick === EX30.stick[0] || this.stick === EX30.stick[1]) r.stick = 0;
     if (this.bucket === EX30.bucket[0] || this.bucket === EX30.bucket[1]) r.bucket = 0;
 
-    // The teeth against the ground: a move that takes them deeper stops there (digging comes next).
+    // The bucket in the ground: what stands above its underside goes into it (as much as it holds); what
+    // won't go (it's full, or it's rock) stops the move, as does anything else under the teeth.
     this.grounded = false;
     const before = this.toothDepth(model, w);
+    const was = this.tipWas.copy(this.tip);
     this.pose(model);
+    let cut = 0;
+    let stop = false;
+    // Only a bucket on the move cuts (one standing in a heap, or set down on it, takes nothing).
+    const moved = Math.abs(this.boom - keep[1]) + Math.abs(this.stick - keep[2]) + Math.abs(this.bucket - keep[3]) + Math.abs(this.swing - keep[0]) * 4 > 1e-5;
+    if (soil && moved) {
+      // Dragged with its teeth and mouth leading, it fills (the slice it sweeps goes in) as fast as the
+      // pumps can cut it; pushed teeth first, or mouth first broadside, it only bites a little; led by its
+      // back, the ground just stops it. More in the way than it can cut this step: the step is cut short.
+      model.toothTip(this.tipNow);
+      const dp = this.tipNow.sub(was);
+      const len = dp.length();
+      const mouthLead = len > 1e-6 ? dp.dot(model.mouthNormal(this.nv)) / len : 0;
+      const teethLead = len > 1e-6 ? dp.dot(model.teethDir(this.nv)) / len : 0;
+      let way = mouthLead > 0.15 && teethLead > 0 ? 1 : mouthLead > 0.15 || (teethLead > 0.3 && mouthLead > -0.2) ? SLAB : 0;
+      // Straight down it is the boom pressing with the machine's weight behind it, not the crowd: it only
+      // bites in (a few tenths of a cubic metre), then the stick and the curl have to do the work.
+      const press = dp.y < -0.8 * len;
+      if (press) way = Math.min(way, SLAB);
+      const bite = Math.min(1.3, Math.max(0.05, w.bank(was.x, was.z).bite));
+      const free = Math.max(0, (press ? PRESS_FILL : EX30_BUCKET_M3) - this.fill);
+      const room = Math.min(free, CUT_RATE * bite * way * dt);
+      const ahead = this.carve(model, soil, 0).refused;
+      if (ahead > this.refusedWas + room + REFUSE) {
+        const f = Math.max(0, Math.min(1, (room + REFUSE * 0.5) / (ahead - this.refusedWas)));
+        this.swing = keep[0] + (this.swing - keep[0]) * f;
+        this.boom = keep[1] + (this.boom - keep[1]) * f;
+        this.stick = keep[2] + (this.stick - keep[2]) * f;
+        this.bucket = keep[3] + (this.bucket - keep[3]) * f;
+        this.pose(model);
+        // The pumps at their relief: the levers ask for more than the arm gives.
+        if (f < 0.5) this.blocked = 'ground';
+      }
+      const res = this.carve(model, soil, room);
+      cut = res.loose;
+      // What it can't take stops it only going further in: backing out of it (or less into it) is free.
+      if (res.refused > this.refusedWas + REFUSE) stop = true;
+      else this.refusedWas = res.refused;
+      if (cut > 0) {
+        this.fill += cut;
+        this.fillMass += res.mass;
+        this.dug += cut;
+        if (cut > 0.3 * this.fill || this.fill < 0.05) this.fillSoil = res.soil;
+        this.grounded = true;
+      }
+    }
     const depth = this.toothDepth(model, w);
-    if (depth > BITE && depth > before + 1e-4) {
+    // Without soil to cut (a test), the teeth stop at the ground; with it, only at what's hard (a boulder).
+    if (soil) {
+      const rock = soil.hard(this.tip.x, this.tip.z) - this.tip.y;
+      if (!stop && rock > 0.05 && rock > soil.hard(was.x, was.z) - was.y + 1e-4) stop = true;
+    } else if (!stop && depth > 0.05 && depth > before + 1e-4) stop = true;
+    if (stop) {
       [this.swing, this.boom, this.stick, this.bucket] = keep;
       r.boom = Math.max(0, r.boom);
       r.stick = r.stick * 0.2;
@@ -216,6 +304,33 @@ export class Digger {
       this.shake = Math.max(this.shake, 0.08 * Math.min(1, Math.abs(c.boom) + Math.abs(c.stick) + Math.abs(c.bucket)));
       this.pose(model);
     } else if (depth > -0.02) this.grounded = true;
+    // How fast it is cutting (smoothed): for the engine and the sound.
+    this.cutRate += (cut / Math.max(dt, 1e-4) - this.cutRate) * Math.min(1, dt * 8);
+
+    // The load: held while the mouth faces up (or the ground holds it in); tipped, it pours out (into the truck, or onto the ground).
+    if (this.fill > 0 && cut === 0 && depth < -0.05) {
+      const up = model.mouthUp();
+      if (up < HOLD_UP) {
+        const out = Math.min(this.fill, POUR_RATE * dt * Math.min(1, (HOLD_UP - up) / 0.6 + 0.15));
+        const m = (this.fillMass * out) / this.fill;
+        this.fill -= out;
+        this.fillMass -= m;
+        this.pending += out;
+        this.pendingMass += m;
+        if (this.fill < 1e-3) {
+          this.pending += this.fill;
+          this.pendingMass += this.fillMass;
+          this.fill = this.fillMass = 0;
+        }
+      }
+    }
+    if (this.pending > 0 && (this.pending >= 0.12 || this.fill === 0)) {
+      model.mouth(this.mouthAt);
+      soil?.pour(this.mouthAt, this.pending, this.pendingMass, this.fillSoil);
+      this.poured += this.pending;
+      this.pending = this.pendingMass = 0;
+    }
+    model.setLoad(this.fill / EX30_BUCKET_M3, SOILS[this.fillSoil].loose);
 
     // The tracks: each to its lever, then the move checked.
     const top = TRAVEL_TOP * (this.wet > 0.5 ? 0.85 : 1);
@@ -246,7 +361,7 @@ export class Digger {
 
     // The engine: up with the levers (the hydraulics' demand), down at idle.
     const demand = running && this.engaged ? Math.max(Math.abs(c.swing) * 0.8, Math.abs(c.boom), Math.abs(c.stick) * 0.8, Math.abs(c.bucket) * 0.6, Math.abs(c.left), Math.abs(c.right)) : 0;
-    let rpmT = IDLE + 1150 * demand;
+    let rpmT = IDLE + 1150 * demand - 300 * Math.min(1, this.cutRate);
     if (this.overheat) rpmT = Math.min(rpmT, 1300);
     let rate = 2.5;
     if (this.engine === 'off') {
@@ -270,6 +385,84 @@ export class Digger {
     model.group.matrix.copy(this.matrix);
     model.group.matrixWorldNeedsUpdate = true;
     model.setPose(this.swing, this.boom, this.stick, this.bucket);
+  }
+
+  /**
+   * Cut with the bucket where it is: its side profile, swept across its width, is the floor; the ground
+   * above that floor goes into it. Works in the arm's vertical plane (the upper's heading through the pin).
+   */
+  private carve(model: Excavator30, soil: DigSoil, room: number): { loose: number; mass: number; soil: number; refused: number } {
+    const P = model.outline(this.outlinePts);
+    const m = model.upper.matrixWorld.elements;
+    // The arm's heading (the upper's -z, level) and its side.
+    let ax = -m[8];
+    let az = -m[10];
+    const al = Math.hypot(ax, az) || 1;
+    ax /= al;
+    az /= al;
+    const sx = -az;
+    const sz = ax;
+    const o = P[0];
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let z0 = Infinity;
+    let z1 = -Infinity;
+    let lowest = Infinity;
+    const S = this.sBuf;
+    for (let i = 0; i < P.length; i++) {
+      S[i] = (P[i].x - o.x) * ax + (P[i].z - o.z) * az;
+      lowest = Math.min(lowest, P[i].y);
+      for (const k of [-HALF_W, HALF_W]) {
+        x0 = Math.min(x0, P[i].x + sx * k);
+        x1 = Math.max(x1, P[i].x + sx * k);
+        z0 = Math.min(z0, P[i].z + sz * k);
+        z1 = Math.max(z1, P[i].z + sz * k);
+      }
+    }
+    // Nothing to do while the bucket is clear above everything under it (the common case: quick).
+    let top = -Infinity;
+    for (const [x, z] of [
+      [x0, z0],
+      [x1, z0],
+      [x0, z1],
+      [x1, z1],
+      [(x0 + x1) / 2, (z0 + z1) / 2],
+    ])
+      top = Math.max(top, this.groundAt(x, z));
+    if (top < lowest - 1.5) return { loose: 0, mass: 0, soil: 0, refused: 0 };
+    const n = P.length;
+    const floor = (x: number, z: number): number | null => {
+      const dx = x - o.x;
+      const dz = z - o.z;
+      if (Math.abs(dx * sx + dz * sz) > HALF_W) return null;
+      const q = dx * ax + dz * az;
+      let y = Infinity;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        const a = S[i];
+        const b = S[j];
+        if ((q < a && q < b) || (q > a && q > b) || a === b) continue;
+        const t = (q - a) / (b - a);
+        y = Math.min(y, P[i].y + (P[j].y - P[i].y) * t);
+      }
+      return y === Infinity ? null : y;
+    };
+    return soil.carve(x0, z0, x1, z1, floor, room);
+  }
+
+  private readonly sBuf = new Float32Array(16);
+  private readonly tipWas = new Vector3();
+  /** What stood above the bucket that would not go in, at the last pose it was allowed (m^3). */
+  private refusedWas = 0;
+  private readonly tipNow = new Vector3();
+  private readonly nv = new Vector3();
+  /** The ground's height for the quick check (set by step from the world). */
+  private groundAt: (x: number, z: number) => number = () => -Infinity;
+
+  /** Empty the bucket at once (a reset). */
+  empty(model?: Excavator30): void {
+    this.fill = this.fillMass = this.pending = this.pendingMass = this.cutRate = this.refusedWas = 0;
+    if (model) model.setLoad(0, SOILS[0].loose);
   }
 
   /** How far the middle tooth is under whatever is there (m; - above it). */

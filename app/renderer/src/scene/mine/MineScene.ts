@@ -47,8 +47,8 @@ import { CabMount, DOZER_MOUNT, TRUCK_MOUNT } from './mount';
 import { Props } from './props';
 import { SpillRocks } from './spill';
 import { Clods } from './clods';
-import { EX30, EX30_EYE, Excavator30, isoControls } from './excavator30';
-import { Digger, DIG_RATE, TRAVEL_TOP, type DigControls } from './digger';
+import { EX30, EX30_BUCKET_M3, EX30_EYE, Excavator30, isoControls } from './excavator30';
+import { Digger, DIG_RATE, TRAVEL_TOP, type DigControls, type DigSoil } from './digger';
 import { EXC, EXC_PASSES, TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
@@ -346,6 +346,39 @@ export class MineScene {
   /** The 30 t excavator's physics (where it stands, its joints, its tracks); `ex30` is its model. */
   readonly digger = new Digger();
   private readonly digCmd: DigControls = { swing: 0, boom: 0, stick: 0, bucket: 0, left: 0, right: 0 };
+  /** Where the excavator's bucket last let go: 'truck' (into the ADT's body), 'ground', or ''. */
+  private digPourTo: '' | 'truck' | 'ground' = '';
+  private digPoured = 0;
+  private readonly digInv = new Matrix4();
+  private readonly digV = new Vector3();
+  /** The excavator's bucket against the mine: it cuts the ground, and lets go into the truck or onto the ground. */
+  private readonly digSoil: DigSoil = {
+    carve: (x0, z0, x1, z1, floor, room) => {
+      const res = this.ground.carve(x0, z0, x1, z1, floor, room);
+      if (res.loose > 0) this.marks.erase(x0, z0, x1, z1, (x, z) => this.ground.height(x, z));
+      return res;
+    },
+    hard: (x, z) => (this.terrain.site ? -Infinity : this.props.supportAt(x, z)),
+    pour: (p, vol, mass, soil) => {
+      // Over the truck's body (inside its sides, between the headboard and the tail, above its floor)?
+      const body = this.adt.group.getObjectByName('adt-body');
+      if (body) {
+        const q = this.digV.copy(p).applyMatrix4(this.digInv.copy(body.matrixWorld).invert());
+        if (Math.abs(q.x) < BODY.inner && q.z > BODY.front && q.z < BODY.tail && q.y > BODY.floor - 0.3 && q.y < BODY.side + 4) {
+          const k = this.truck;
+          k.payload += mass;
+          k.shake = Math.min(1.2, k.shake + mass * 0.06);
+          // Parked, the truck's model isn't redrawn: keep it up to date while it is being loaded.
+          this.truckLeft = this.t;
+          this.digPourTo = 'truck';
+          return;
+        }
+      }
+      this.ground.drop(p.x, p.z, vol, soil);
+      this.marks.erase(p.x - 4, p.z - 4, p.x + 4, p.z + 4, (x, z) => this.ground.height(x, z));
+      this.digPourTo = 'ground';
+    },
+  };
   private digLeft = -10;
   /** The machine driven, this frame (the truck: midway along it): for the ground, people, the chase view. */
   private readonly act = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, pitch: 0, roll: 0 };
@@ -1315,6 +1348,14 @@ export class MineScene {
         rpm: Math.round(d.rpm),
         blocked: d.blocked ?? 'none',
         grounded: d.grounded,
+        fill: r(d.fill),
+        fillMass: r(d.fillMass),
+        fillSoil: SOILS[d.fillSoil].name,
+        dug: r(d.dug),
+        poured: r(d.poured),
+        pouredTo: this.digPourTo,
+        mouthUp: r(this.ex30.mouthUp()),
+        cutting: d.cutRate > 0.05,
         driving: this.input.driving,
       };
     }
@@ -2193,7 +2234,7 @@ export class MineScene {
       const d = this.digger;
       Digger.map(c, d.travel, this.digCmd);
       const n = Math.max(1, Math.ceil(dt * 60 - 1e-6));
-      for (let i = 0; i < n; i++) d.step(dt / n, this.digCmd, this.world, this.ex30);
+      for (let i = 0; i < n; i++) d.step(dt / n, this.digCmd, this.world, this.ex30, this.digSoil);
       if (d.blocked === 'machine' && t - this.digHitAt > 4) {
         this.digHitAt = t;
         this.onToast('Something in the way of the tracks: back off, or swing round it');
@@ -2872,7 +2913,16 @@ export class MineScene {
       const sw = ((deg(d.swing) % 360) + 540) % 360 - 180;
       lines.push({ text: `${d.travel ? 'TRAVEL' : 'DIG'} · swing ${sw > 0 ? '+' : ''}${sw}° · boom ${deg(d.boom)}° · stick ${deg(d.stick)}° · bucket ${deg(d.bucket)}°` });
       if (d.travel && d.reversedTravel) lines.push({ text: 'Drive end in front: the travel levers work backwards', colour: '#ffb21a' });
-      else if (d.blocked === 'ground') lines.push({ text: 'Teeth on the ground: digging comes in the next update', colour: '#ffb21a' });
+      if (!d.travel) {
+        const full = d.fill >= EX30_BUCKET_M3 - 0.05;
+        const pct = Math.round((100 * d.fill) / EX30_BUCKET_M3);
+        lines.push({
+          text: d.fill > 0.02 ? `Bucket ${d.fill.toFixed(2)} of ${EX30_BUCKET_M3.toFixed(2)} m³ (${pct}%) · ${d.fillMass.toFixed(1)} t ${SOILS[d.fillSoil].name.toLowerCase()}` : 'Bucket empty',
+          colour: full ? '#41f08a' : undefined,
+        });
+        if (d.blocked === 'ground') lines.push({ text: full ? 'Bucket full: curl it in, lift, swing to the truck or the pile' : 'Too hard for the bucket here: dig elsewhere, or rip it first', colour: '#ffb21a' });
+        else if (this.digPourTo === 'truck' && d.fill < 0.05) lines.push({ text: `Into the truck: payload ${this.truck.payload.toFixed(1)} t`, colour: '#41f0ff' });
+      }
       lines.push({ text: d.travel ? 'R: back to digging · W/S, A/D: the tracks' : 'ISO: A/D swing · W/S stick · ↑↓ boom · ←→ bucket · R: travel', colour: '#9fb8c4' });
       lines.push({ text: 'M: back to the dozer · T: training menu', colour: '#9fb8c4' });
     } else if (this.training.current >= 0) {
@@ -3898,7 +3948,9 @@ export class MineScene {
     const hyd = Math.min(1, Math.abs(r.boom) / DIG_RATE.boom + Math.abs(r.stick) / DIG_RATE.stick + Math.abs(r.bucket) / DIG_RATE.bucket + 0.6 * Math.abs(r.swing) / DIG_RATE.swing);
     // A lever held with its joint at the end of its travel, or the teeth against the ground: the valve over relief.
     const held = Math.max(Math.abs(c.boom) > 0.3 && Math.abs(r.boom) < 0.02 ? Math.abs(c.boom) : 0, Math.abs(c.stick) > 0.3 && Math.abs(r.stick) < 0.02 ? Math.abs(c.stick) : 0, Math.abs(c.bucket) > 0.3 && Math.abs(r.bucket) < 0.02 ? Math.abs(c.bucket) : 0);
-    const relief = running && d.engaged ? held : 0;
+    // Or the bucket in the ground with more in its way than it can cut: the arm slowed to a crawl.
+    const crawl = d.blocked === 'ground' ? 0.8 * Math.max(Math.abs(c.boom), Math.abs(c.stick), Math.abs(c.bucket)) : 0;
+    const relief = running && d.engaged ? Math.max(held, crawl) : 0;
     sp.rpm = d.rpm;
     sp.fire = running ? 1 : 0;
     sp.crank = d.engine === 'cranking' ? 1 : 0;
@@ -3908,7 +3960,10 @@ export class MineScene {
     sp.drive = Math.min(1, d.speed / TRAVEL_TOP + Math.abs(d.w) * 0.8);
     sp.beltL = d.vL;
     sp.beltR = d.vR;
-    sp.scrape = d.grounded && hyd > 0.05 ? 0.5 * hyd : 0;
+    // The teeth through the ground, and soil sliding out of the bucket.
+    const pour = Math.min(1, (d.poured - this.digPoured) * 8);
+    this.digPoured = d.poured;
+    sp.scrape = Math.min(1, (d.grounded && hyd > 0.05 ? 0.3 * hyd : 0) + 0.7 * Math.min(1, d.cutRate) + pour);
     sp.backup = running && d.engaged && d.v < -0.1 ? 1 : 0;
     this.hornHeld = !this.replay && this.input.horn && d.engine !== 'off';
     sp.horn = this.hornHeld ? 1 : 0;

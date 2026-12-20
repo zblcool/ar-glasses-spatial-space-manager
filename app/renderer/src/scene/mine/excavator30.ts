@@ -1,4 +1,4 @@
-import { Box3, Group, Mesh, Object3D, Vector3 } from 'three';
+import { Box3, Color, Group, Mesh, MeshStandardMaterial, Object3D, Vector3 } from 'three';
 import { Builder, prismX, type V3 } from './build';
 import type { Kit } from './materials';
 import { Strut } from './vehicles';
@@ -13,6 +13,18 @@ import { Strut } from './vehicles';
  * Built in its own frame: ground at y = 0, facing -Z, x to the right, the swing axis at x = z = 0.
  * Joints: swing (rad, + to the left), boom (up +), stick (out +), bucket (curled +, tipped out -).
  */
+/**
+ * The bucket's own frame: its shape was drawn [z, y] about its pin facing -Z, as a shovel's would be; a
+ * backhoe's opens towards the machine, so each point is mirrored front to back and turned (curl, as a
+ * backhoe's, tips its teeth towards the cab: rotation -). Lengths unchanged, so its capacity too.
+ */
+const BK_TURN = 0.67;
+const bk = (z: number, y: number): [number, number] => [y * Math.sin(BK_TURN) - z * Math.cos(BK_TURN), y * Math.cos(BK_TURN) + z * Math.sin(BK_TURN)];
+const bk3 = (x: number, y: number, z: number): V3 => {
+  const [zz, yy] = bk(z, y);
+  return [x, yy, zz];
+};
+
 export const EX30 = {
   /** Track centres apart (m), the shoes' width, the idler and sprocket centres (z), the belt's radius round them. */
   gauge: 2.59,
@@ -34,15 +46,17 @@ export const EX30 = {
   /** Swing speed (rad/s): about 10 rpm, as the class's sheets give. */
   swingRate: (10 * 2 * Math.PI) / 60,
   /** The bucket's side profile, [z, y] about its pin, the middle tooth's tip, and its width. */
-  bucketSide: [
-    [0.15, 0.1],
-    [0.18, -0.8],
-    [-0.3, -1.1],
-    [-1.15, -0.95],
-    [-0.8, -0.3],
-    [-0.2, 0.2],
-  ] as Array<[number, number]>,
-  tooth: [0, -0.9, -1.3] as V3,
+  bucketSide: (
+    [
+      [0.15, 0.1],
+      [0.18, -0.8],
+      [-0.3, -1.1],
+      [-1.15, -0.95],
+      [-0.8, -0.3],
+      [-0.2, 0.2],
+    ] as Array<[number, number]>
+  ).map(([z, y]) => bk(z, y)),
+  tooth: bk3(0, -0.9, -1.3),
   bucketWidth: 1.4,
   /** The cab, in the upper: x from, x to, z front, z back, floor and roof heights over the upper's underside. */
   cab: { x0: -1.49, x1: -0.49, z0: -1.6, z1: 0.2, floor: 0.42, roof: 1.98 },
@@ -59,6 +73,11 @@ export const EX30_BUCKET_M3 = (() => {
   }
   return (Math.abs(a) / 2) * EX30.bucketWidth;
 })();
+
+/** Where the load sits in the bucket (z, y): it grows from here. The mouth's outward normal in the bucket (x, y, z). */
+const EX30_LOAD_BASE: [number, number] = bk(-0.35, -0.95);
+const EX30_MOUTH_N: V3 = bk3(0, 0.64, -0.77);
+const EX30_MOUTH: V3 = bk3(0, -0.375, -0.675);
 
 /** Where the seated eye is in the upper (m): over the seat, 1.22 m above the cab floor. */
 export const EX30_EYE: V3 = [(EX30.cab.x0 + EX30.cab.x1) / 2, EX30.cab.floor + 1.22, -0.4];
@@ -85,6 +104,9 @@ export class Excavator30 {
   /** The two joysticks (pivots at their bases) and the two travel levers, for the hands to move. */
   readonly sticks: [Object3D, Object3D] = [new Object3D(), new Object3D()];
   readonly travel: [Object3D, Object3D] = [new Object3D(), new Object3D()];
+  /** The soil in the bucket (shown scaled to how full it is). */
+  readonly load: Mesh;
+  private readonly v = new Vector3();
 
   constructor(k: Kit) {
     this.group.name = 'excavator30';
@@ -218,9 +240,9 @@ export class Excavator30 {
 
     // ---- bucket: the opening faces -Z at 0 ----
     this.bucket.position.set(...E.bucketPin);
-    const bk = new Builder(1.5);
+    const bb = new Builder(1.5);
     const half = E.bucketWidth / 2;
-    bk.add(
+    bb.add(
       k.yellow,
       prismX(
         [
@@ -232,18 +254,29 @@ export class Excavator30 {
           [-0.35, -0.95],
           [-0.03, -0.7],
           [-0.03, 0.05],
-        ],
+        ].map(([z, y]) => bk(z, y)),
         -half,
         half,
         0.03,
       ),
     );
-    for (const s of [-1, 1]) bk.add(k.yellow, prismX(E.bucketSide, s < 0 ? -half - 0.05 : half, s < 0 ? -half : half + 0.05));
-    for (let i = 0; i < 5; i++) bk.box(k.wornSteel, [0.1, 0.09, 0.28], [-0.56 + i * 0.28, -0.96, -1.22], [0.12, 0, 0]);
-    bk.box(k.wornSteel, [E.bucketWidth, 0.05, 0.12], [0, -0.97, -1.08]);
-    for (const s of [-1, 1]) bk.box(k.wornSteel, [0.07, 0.26, 0.3], [s * (half + 0.03), -0.85, -0.95], [0.4, 0, 0]);
-    bk.cyl(k.darkSteel, 0.13, 0.13, 0.5, [0, 0, 0], [0, 0, Math.PI / 2]);
-    this.bucket.add(bk.build('excavator30-bucket', false));
+    for (const s of [-1, 1]) bb.add(k.yellow, prismX(E.bucketSide, s < 0 ? -half - 0.05 : half, s < 0 ? -half : half + 0.05));
+    for (let i = 0; i < 5; i++) bb.box(k.wornSteel, [0.1, 0.09, 0.28], bk3(-0.56 + i * 0.28, -0.96, -1.22), [BK_TURN - 0.12, 0, 0]);
+    bb.box(k.wornSteel, [E.bucketWidth, 0.05, 0.12], bk3(0, -0.97, -1.08), [BK_TURN, 0, 0]);
+    for (const s of [-1, 1]) bb.box(k.wornSteel, [0.07, 0.26, 0.3], bk3(s * (half + 0.03), -0.85, -0.95), [BK_TURN - 0.4, 0, 0]);
+    bb.cyl(k.darkSteel, 0.13, 0.13, 0.5, [0, 0, 0], [0, 0, Math.PI / 2]);
+    this.bucket.add(bb.build('excavator30-bucket', false));
+    // The load: the bucket's own profile a little inside its shell, shrunk towards the bottom as it empties.
+    const c0 = EX30_LOAD_BASE;
+    const inner = E.bucketSide.map(([z, y]) => [c0[0] + (z - c0[0]) * 0.92, c0[1] + (y - c0[1]) * 0.92] as [number, number]);
+    const lg = prismX(inner, -half + 0.04, half - 0.04);
+    lg.translate(0, -c0[1], -c0[0]);
+    this.load = new Mesh(lg, new MeshStandardMaterial({ color: 0x8f6e4e, roughness: 0.97, metalness: 0 }));
+    this.load.name = 'excavator30-load';
+    this.load.position.set(0, c0[1], c0[0]);
+    this.load.castShadow = true;
+    this.load.visible = false;
+    this.bucket.add(this.load);
     this.stick.add(this.bucket);
 
     // ---- cylinders: two lifting the boom, one on the stick, one on the bucket; each sized for its pins' travel ----
@@ -275,7 +308,7 @@ export class Excavator30 {
     };
     for (const x of [-0.32, 0.32]) strut(pin(this.upper, [0.15 + x, 0.45, -1.2]), pin(this.boom, [x, 1.6, -2.8]), 'boom', 0.1, x < 0 ? 'boom-left' : 'boom-right');
     strut(pin(this.boom, [0, 2.75, -2.7]), pin(this.stick, [0, 0.62, 0.42]), 'stick', 0.1, 'stick');
-    strut(pin(this.stick, [0, 0.35, 0.25]), pin(this.bucket, [0, 0.32, 0.28]), 'bucket', 0.085, 'bucket');
+    strut(pin(this.stick, [0, 0.35, -0.25]), pin(this.bucket, bk3(0, 0.32, 0.28)), 'bucket', 0.085, 'bucket');
     this.setPose(0, 0, 0, 0);
   }
 
@@ -284,7 +317,7 @@ export class Excavator30 {
     this.upper.rotation.y = swing;
     this.boom.rotation.x = boom;
     this.stick.rotation.x = stick;
-    this.bucket.rotation.x = bucket;
+    this.bucket.rotation.x = -bucket;
     this.group.updateMatrixWorld(true);
     if (struts) for (const s of this.struts) s.update();
   }
@@ -296,12 +329,50 @@ export class Excavator30 {
   }
 
   get pose(): [number, number, number, number] {
-    return [this.upper.rotation.y, this.boom.rotation.x, this.stick.rotation.x, this.bucket.rotation.x];
+    return [this.upper.rotation.y, this.boom.rotation.x, this.stick.rotation.x, -this.bucket.rotation.x];
   }
 
   /** The middle tooth's tip in the group's parent frame. */
   toothTip(out = new Vector3()): Vector3 {
     return out.set(...EX30.tooth).applyMatrix4(this.bucket.matrixWorld);
+  }
+
+  /** Show the load: `fill` 0..1 of the heaped capacity, in the soil's colour. */
+  setLoad(fill: number, colour: Color): void {
+    const f = Math.max(0, Math.min(1.1, fill));
+    this.load.visible = f > 0.02;
+    const k = Math.sqrt(f);
+    this.load.scale.set(1, k, k);
+    (this.load.material as MeshStandardMaterial).color.copy(colour);
+  }
+
+  /** How far the bucket's mouth faces up (the y of its outward normal in the world, -1..1): a load stays in while it is up. */
+  mouthUp(): number {
+    return this.v.set(0, EX30_MOUTH_N[1], EX30_MOUTH_N[2]).transformDirection(this.bucket.matrixWorld).y;
+  }
+
+  /** The mouth's outward normal and the teeth's pointing (from the pin), in the world (unit vectors). */
+  mouthNormal(out = new Vector3()): Vector3 {
+    return out.set(...EX30_MOUTH_N).transformDirection(this.bucket.matrixWorld);
+  }
+  teethDir(out = new Vector3()): Vector3 {
+    return out.set(...EX30.tooth).transformDirection(this.bucket.matrixWorld);
+  }
+
+  /** The middle of the bucket's mouth in the world: where a load pours from. */
+  mouth(out = new Vector3()): Vector3 {
+    return out.set(...EX30_MOUTH).applyMatrix4(this.bucket.matrixWorld);
+  }
+
+  /** The bucket's side profile in the world, at its middle (x = 0 in the bucket): its underside cuts the ground. */
+  outline(out: Vector3[]): Vector3[] {
+    // In order round it, the teeth (they go in first) between the bottom and the lip.
+    const p = EX30.bucketSide;
+    const pts: Array<[number, number]> = [p[0], p[1], p[2], [EX30.tooth[2], EX30.tooth[1]], p[3], p[4], p[5]];
+    while (out.length < pts.length) out.push(new Vector3());
+    out.length = pts.length;
+    for (let i = 0; i < pts.length; i++) out[i].set(0, pts[i][1], pts[i][0]).applyMatrix4(this.bucket.matrixWorld);
+    return out;
   }
 
   /** Its working range over its joints' travel, as a spec sheet draws it (see vehicles.ts Excavator.workRange). */
@@ -326,6 +397,8 @@ export class Excavator30 {
           depth = Math.min(depth, tip.y);
         }
         this.setJoints(0, boom, stick, EX30.bucket[0], false);
+        // Only where, tipped right out, its mouth faces down: it lets the whole load go there (see digger.ts).
+        if (this.mouthUp() >= 0) continue;
         let low = Infinity;
         for (const o of shell.children) {
           const pos = (o as Mesh).geometry.getAttribute('position');
