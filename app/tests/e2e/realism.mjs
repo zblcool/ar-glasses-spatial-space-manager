@@ -564,6 +564,62 @@ const brightness = (page, glare, box) =>
     { glare, box },
   );
 
+/**
+ * After dark the lit dials and screens show in the cab glass (scene/mine/cabghost.ts): mirrored
+ * through each pane, seen only through it, as bright as glass reflects. At their true strength they
+ * are a few levels at most, under the frame's noise, so the frame is compared with them turned up
+ * twentyfold (looking back at the rear window): brighter with them than without, by far more than
+ * two frames with them differ. Only in the cab you sit in, only at night (none by day or outside).
+ */
+async function ghosts(page, r) {
+  const night = await page.evaluate(async () => {
+    const m = window.__vow.mine;
+    m.view.set({ mode: 'cab' });
+    Object.assign(window.__vow.mock, { yaw: 160, pitch: 0 });
+    const tick = () => new Promise((res) => requestAnimationFrame(res));
+    for (let i = 0; i < 6; i++) await tick();
+    const grab = async (on) => {
+      m.glassGhosts(on, 20);
+      await tick();
+      await tick();
+      const url = await new Promise((res) => requestAnimationFrame(() => res(m.renderer.domElement.toDataURL())));
+      const img = new Image();
+      await new Promise((res) => {
+        img.onload = res;
+        img.src = url;
+      });
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      return g.getImageData(0, 0, c.width, c.height).data;
+    };
+    const net = (x, y) => {
+      let s = 0;
+      for (let i = 0; i < x.length; i += 4) s += (x[i] + x[i + 1] + x[i + 2] - y[i] - y[i + 1] - y[i + 2]) / 3;
+      return Math.round((s / (x.length / 4)) * 1000) / 1000;
+    };
+    const a = await grab(true);
+    const b = await grab(false);
+    const a2 = await grab(true);
+    const info = m.glassGhosts(true, 1);
+    m.view.set({ mode: 'chase' });
+    await tick();
+    await tick();
+    const chase = m.glassGhosts().shown.length;
+    m.view.set({ mode: 'cab' });
+    Object.assign(window.__vow.mock, { yaw: 0, pitch: 0 });
+    return { gain: net(a, b), noise: net(a2, a), shown: info.shown.length, dozerPairs: info.dozer.pairs.length, truckPairs: info.truck.pairs.length, pairs: info.dozer.pairs, chase };
+  });
+  r.check(
+    night.shown === night.dozerPairs && night.dozerPairs >= 4 && night.truckPairs >= 4 && night.chase === 0 && night.gain > 0.05 && night.gain > 5 * Math.abs(night.noise),
+    `at night the dozer's lit screens and dials show in its glass (${night.shown} images in its panes; none from outside), turned up 20× the frame is ${night.gain} levels brighter for them (two frames differ by ${night.noise})`,
+    J(night),
+  );
+  return night;
+}
+
 async function lighting(page, r) {
   const day = await page.evaluate(() => window.__vow.mine.lighting());
   // The cab glass reflects the sky (a few per cent face on, more at a slant): the windscreen and the
@@ -581,7 +637,8 @@ async function lighting(page, r) {
     glass[name] = Math.round((on - off) * 10) / 10;
   }
   await page.evaluate(() => Object.assign(window.__vow.mock, { yaw: 0, pitch: 0 }));
-  r.check(glass.windscreen >= 1 && glass.door >= 1 && glass.windscreen < 25 && glass.door < 25 && day.glare === 1, `the cab glass reflects the sky: the windscreen ${glass.windscreen} and the door glass ${glass.door} levels brighter for it (of 255)`, J({ glass, glare: day.glare }));
+  glass.ghostsByDay = await page.evaluate(() => window.__vow.mine.glassGhosts().shown.length);
+  r.check(glass.ghostsByDay === 0 && glass.windscreen >= 1 && glass.door >= 1 && glass.windscreen < 25 && glass.door < 25 && day.glare === 1, `the cab glass reflects the sky: the windscreen ${glass.windscreen} and the door glass ${glass.door} levels brighter for it (of 255); by day no screens are drawn in it`, J({ glass, glare: day.glare }));
   const attr = await page.evaluate(() => {
     const out = {};
     window.__vow.mine.scene.traverse((o) => {
@@ -633,6 +690,7 @@ async function lighting(page, r) {
     `night: stars out, lamps lit (light towers too), and the reflective tape on the dozer, the truck and the loader shines in the work lights (${lit.on}) and not without them`,
     J({ night, lit }),
   );
+  await ghosts(page, r);
   await page.evaluate(() => window.__vow.mine.command({ type: 'weather', night: false }));
   const back = await page.evaluate(() => window.__vow.mine.lighting());
   r.check(night.time === 'night' && night.sunElevation === 36 && back.time === 'day' && back.sunAtMachine === 1, 'night falling ends dusk (the moon high), and daylight after it puts the sun back', J({ night, back }));

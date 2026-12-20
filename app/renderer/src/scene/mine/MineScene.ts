@@ -58,6 +58,7 @@ import { silentParams, type Send } from './synth';
 import { Terrain, VIEW_SCALE } from './terrain';
 import { gravelTexture, rockTexture, setAnisotropy } from './textures';
 import { Traffic, type Dozer as RoadBox, type MachineSound } from './traffic';
+import { GHOST_GAIN, GlassGhosts } from './cabghost';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
 import { SOILS } from './soil';
@@ -293,6 +294,10 @@ export class MineScene {
   private readonly truckMount = new CabMount(TRUCK_MOUNT);
   /** The dials and screens in the two cabs: backlit with the engine, dimmed at night. */
   private readonly backlit: { mat: MeshStandardMaterial; kind: 'dial' | 'screen'; truck: boolean }[] = [];
+  /** Each cab's lit dials and screens mirrored in its windscreen (cabghost.ts): shown after dark, in the cab you sit in. */
+  private readonly ghosts: { dozer: GlassGhosts; truck: GlassGhosts };
+  /** Dev: off to compare. */
+  private ghostsOn = true;
   private readonly sunDir: Vector3;
   private readonly sky: Sky;
   private readonly ground: Ground;
@@ -516,6 +521,8 @@ export class MineScene {
         if (kind && !this.backlit.some((b) => b.mat === mat)) this.backlit.push({ mat: mat!, kind, truck });
       });
     }
+    // The lit dials and screens seen in each windscreen after dark.
+    this.ghosts = { dozer: new GlassGhosts(this.dozer.group, [kit.windscreen, kit.glass]), truck: new GlassGhosts(this.adt.group, [kit.windscreen, kit.glass]) };
     this.props = new Props(terrain, this.ground, kit, gravel, rock);
     this.spill = new SpillRocks(rock);
     this.scene.add(this.spill.mesh);
@@ -1042,6 +1049,17 @@ export class MineScene {
   /** Dev: the rocks out of the body: how many were let go, and each one now (mine frame, the ground under it). */
   spillRocks(): { emitted: number; rocks: Array<{ state: string; x: number; y: number; z: number; r: number; ground: number }> } {
     return { emitted: this.spill.emitted, rocks: this.spill.list(this.world) };
+  }
+
+  /**
+   * Dev: the lit dials and screens mirrored in the cab glass: turn them off (or back on) and up (`gain`,
+   * 1 as glass reflects) to compare, and which are showing now, each cab's panes and what each shows.
+   */
+  glassGhosts(on?: boolean, gain?: number): { on: boolean; shown: string[]; dozer: ReturnType<GlassGhosts['describe']>; truck: ReturnType<GlassGhosts['describe']> } {
+    if (on !== undefined) this.ghostsOn = on;
+    if (gain !== undefined) GHOST_GAIN.value = gain;
+    const shown = [...this.ghosts.dozer.ghosts, ...this.ghosts.truck.ghosts].filter((g) => g.visible).map((g) => g.name);
+    return { on: this.ghostsOn, shown, dozer: this.ghosts.dozer.describe(), truck: this.ghosts.truck.describe() };
   }
 
   /** Dev: how much the cab glass reflects (1 as glass does, 0 none), to compare. */
@@ -2112,6 +2130,9 @@ export class MineScene {
     this.hear(head, dt);
     this.renderer.shadowMap.needsUpdate = true;
     this.mirrorsDue = truckNow && this.view.mode === 'cab' && !this.replay;
+    const dark = this.ghostsOn && (this.weather.night || this.weather.dusk) && this.view.mode === 'cab' && !this.eyeOverride;
+    this.ghosts.dozer.update(dark && !truckNow);
+    this.ghosts.truck.update(dark && truckNow);
   }
 
   /** Where the machine driven is this frame (the truck: halfway along it, its worse roll). */
