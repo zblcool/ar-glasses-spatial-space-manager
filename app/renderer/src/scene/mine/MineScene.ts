@@ -34,7 +34,7 @@ import {
 } from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
-import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, BODY, buildAdt, TRUCK_DIMS, TRUCK_RANGES, type AdtModel, type TruckState } from './adt';
+import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, BODY, buildAdt, HEAP_Z, TRUCK_DIMS, TRUCK_RANGES, type AdtModel, type TruckState } from './adt';
 import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, LIFT_MAX, LIFT_MIN, TILT_MAX, type Dozer } from './dozer';
 import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, EXC_REF,
   EXC30_REF, HAUL_REF, LOADER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
@@ -50,6 +50,7 @@ import { Props } from './props';
 import { SpillRocks } from './spill';
 import { Clods } from './clods';
 import { EX30, EX30_BUCKET_M3, EX30_EYE, Excavator30, isoControls } from './excavator30';
+import { LOAD_TARGET, LoadDrill, type LoadResult } from './loadout';
 import { Digger, DIG_RATE, TRAVEL_TOP, type DigControls, type DigSoil } from './digger';
 import { EXC, EXC_PASSES, TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
@@ -144,6 +145,8 @@ const TIP_ROLL = (33 * Math.PI) / 180;
 const TRUCK_PARK = { x: 9, z: -3, yaw: 0 };
 /** Where the 30 t excavator stands at the start: on the floor ahead and left of the dozer, 10 m clear of anything, 20 m off the haul road. */
 export const DIG_PARK = { x: -14, z: -6, yaw: 0.4 };
+/** The loading drill: the truck body's middle from the excavator's slew centre (m). */
+const LOAD_REACH = 6.3;
 /** The three machines you can sit in (M: the dozer and the truck; ⇧M or the training menu: the excavator). */
 export type Machine = 'dozer' | 'truck' | 'excavator';
 const DIG_EYE = new Vector3(...EX30_EYE);
@@ -352,6 +355,9 @@ export class MineScene {
   private readonly digCmd: DigControls = { swing: 0, boom: 0, stick: 0, bucket: 0, left: 0, right: 0 };
   /** Where the excavator's bucket last let go: 'truck' (into the ADT's body), 'ground', or ''. */
   private digPourTo: '' | 'truck' | 'ground' = '';
+  /** The excavator's loading drill (loadout.ts): the truck on the cab's side, loaded to a target, scored. */
+  readonly digLoad = new LoadDrill(EX30_BUCKET_M3);
+  private digLoadShown = -100;
   private digPoured = 0;
   private readonly digInv = new Matrix4();
   private readonly digV = new Vector3();
@@ -366,18 +372,20 @@ export class MineScene {
     pour: (p, vol, mass, soil) => {
       // Over the truck's body (inside its sides, between the headboard and the tail, above its floor)?
       const body = this.adt.group.getObjectByName('adt-body');
-      if (body) {
-        const q = this.digV.copy(p).applyMatrix4(this.digInv.copy(body.matrixWorld).invert());
-        if (Math.abs(q.x) < BODY.inner && q.z > BODY.front && q.z < BODY.tail && q.y > BODY.floor - 0.3 && q.y < BODY.side + 4) {
-          const k = this.truck;
-          k.payload += mass;
-          k.shake = Math.min(1.2, k.shake + mass * 0.06);
-          // Parked, the truck's model isn't redrawn: keep it up to date while it is being loaded.
-          this.truckLeft = this.t;
-          this.digPourTo = 'truck';
-          return;
-        }
+      const q = body ? this.digV.copy(p).applyMatrix4(this.digInv.copy(body.matrixWorld).invert()) : null;
+      if (q && Math.abs(q.x) < BODY.inner && q.z > BODY.front && q.z < BODY.tail && q.y > BODY.floor - 0.3 && q.y < BODY.side + 4) {
+        const k = this.truck;
+        k.payload += mass;
+        k.shake = Math.min(1.2, k.shake + mass * 0.06);
+        // Parked, the truck's model isn't redrawn: keep it up to date while it is being loaded.
+        this.truckLeft = this.t;
+        this.digPourTo = 'truck';
+        this.digLoad.pour(this.t, vol, mass, { x: q.x, z: q.z - HEAP_Z }, false);
+        return;
       }
+      // Beside the truck (within 2 m of its body): spilled, for the loading drill.
+      const near = !!q && Math.abs(q.x) < BODY.half + 2 && q.z > BODY.front - 2 && q.z < BODY.tail + 2;
+      this.digLoad.pour(this.t, vol, mass, null, near);
       this.ground.drop(p.x, p.z, vol, soil);
       this.marks.erase(p.x - 4, p.z - 4, p.x + 4, p.z + 4, (x, z) => this.ground.height(x, z));
       this.digPourTo = 'ground';
@@ -1476,6 +1484,9 @@ export class MineScene {
         poured: r(d.poured),
         bumps: d.bumps,
         pouredTo: this.digPourTo,
+        loadActive: this.digLoad.active,
+        loadPasses: this.digLoad.passes.length,
+        loadScore: this.digLoad.result?.score ?? -1,
         mouthUp: r(this.ex30.mouthUp()),
         cutting: d.cutRate > 0.05,
         driving: this.input.driving,
@@ -1933,6 +1944,13 @@ export class MineScene {
         disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
       },
       {
+        id: 'digload',
+        label: 'Excavator drill · load the truck',
+        sub: `The truck on the cab's side: load it to ${LOAD_TARGET} t · scored on full passes, cycle time, no knocks, an even load`,
+        value: this.digLoad.active ? 'Now' : this.digLoad.best >= 0 ? `Best ${this.digLoad.best}` : '',
+        disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
+      },
+      {
         id: 'quiz',
         label: `Theory quiz · ${this.courseDefs[this.course].title.toLowerCase()}`,
         sub: `Five questions on this machine's safety rules · ${QUIZ_PASS} right to pass${tr ? ' · the course\'s first stage' : ''}`,
@@ -1970,14 +1988,16 @@ export class MineScene {
     if (id === 'free') {
       if (this.haul.active) this.haul.stop();
       if (this.training.current >= 0) this.training.stop();
+      this.digLoad.stop();
       this.onToast('Free driving · T: the training menu');
     } else if (id.startsWith('drill:')) this.startDrill(+id.slice(6));
     else if (id === 'haul') this.startHaul();
     else if (id === 'dig') {
       if (this.haul.active) this.haul.stop();
       if (this.training.current >= 0) this.training.stop();
+      if (this.digLoad.active) this.digLoad.stop();
       if (this.machine !== 'excavator') this.switchMachine('excavator', true);
-    }
+    } else if (id === 'digload') this.startDigLoad();
     else if (id === 'assess') this.toggleAssessment();
     else if (id === 'quiz') this.startQuiz(this.course);
     else if (id === 'tour') {
@@ -1986,6 +2006,58 @@ export class MineScene {
         this.onToast('Guided tour ended · the training menu (T) starts it again');
       } else this.tour.start(this.tourCtx());
     }
+  }
+
+  /**
+   * The loading drill: into the excavator at its stand, the bucket empty; the articulated truck parked
+   * alongside on the cab's side (the operator sees it: the usual way to set up), the middle of its body
+   * a swing of a quarter turn left from the digging face, within easy reach; its payload emptied.
+   */
+  startDigLoad(): void {
+    if (this.haul.active) this.haul.stop();
+    if (this.training.current >= 0) this.training.stop();
+    if (this.machine !== 'excavator' && !this.switchMachine('excavator', true)) return;
+    const d = this.digger;
+    d.place(DIG_PARK.x, DIG_PARK.z, DIG_PARK.yaw, this.world);
+    d.swing = 0;
+    d.boom = 0.3;
+    d.stick = 0.4;
+    d.bucket = 0.6;
+    d.empty(this.ex30);
+    d.pose(this.ex30);
+    const k = this.truck;
+    k.stopEngine();
+    k.v = 0;
+    k.dir = 0;
+    k.tip = 0;
+    k.payload = 0;
+    // The body's middle: 6.3 m from the slew centre, a quarter turn left; the truck heading the same way.
+    const yaw = DIG_PARK.yaw;
+    const left = yaw + Math.PI / 2;
+    const want = new Vector3(DIG_PARK.x - Math.sin(left) * LOAD_REACH, 0, DIG_PARK.z - Math.cos(left) * LOAD_REACH);
+    const body = this.adt.group.getObjectByName('adt-body');
+    let x = want.x;
+    let z = want.z;
+    const c = new Vector3();
+    for (let i = 0; i < 4; i++) {
+      k.place(x, z, yaw, this.world);
+      this.adt.update(this.t, 0, this.ts, k.front, k.rear);
+      this.adt.group.updateMatrixWorld(true);
+      if (!body) break;
+      body.localToWorld(c.set(0, 1, HEAP_Z));
+      x += want.x - c.x;
+      z += want.z - c.z;
+    }
+    this.truckLeft = this.t;
+    this.digPourTo = '';
+    this.digLoad.start(this.t, d.bumps);
+    this.digLoadShown = -100;
+    this.onToast(`Loading drill: dig ahead, swing left to the truck, load it to ${LOAD_TARGET} t · full passes, no knocks, keep it even`);
+  }
+
+  private digLoadDone(r: LoadResult): void {
+    this.digLoadShown = this.t;
+    this.onToast(`Truck loaded: ${r.payload.toFixed(1)} t in ${r.passes} passes · score ${r.score}/100 · T: the training menu`);
   }
 
   private tourCtx(): TourCtx {
@@ -2221,6 +2293,7 @@ export class MineScene {
     } else if (this.machine === 'excavator') {
       const d = this.digger;
       d.stopEngine();
+      this.digLoad.stop();
       d.travel = false;
       this.digLeft = this.t;
     } else {
@@ -2357,6 +2430,8 @@ export class MineScene {
       Digger.map(c, d.travel, this.digCmd);
       const n = Math.max(1, Math.ceil(dt * 60 - 1e-6));
       for (let i = 0; i < n; i++) d.step(dt / n, this.digCmd, this.world, this.ex30, this.digSoil);
+      const done = this.digLoad.update(t, d.fill, d.bumps, k.payload);
+      if (done) this.digLoadDone(done);
       if (d.blocked === 'machine' && t - this.digHitAt > 4) {
         this.digHitAt = t;
         this.onToast('Something in the way of the tracks: back off, or swing round it');
@@ -3046,6 +3121,21 @@ export class MineScene {
         if (d.blocked === 'truck') lines.push({ text: "Bucket on the truck's side: lift it clear, then swing over the body", colour: '#ffb21a' });
         else if (d.blocked === 'ground') lines.push({ text: full ? 'Bucket full: curl it in, lift, swing to the truck or the pile' : 'Too hard for the bucket here: dig elsewhere, or rip it first', colour: '#ffb21a' });
         else if (this.digPourTo === 'truck' && d.fill < 0.05) lines.push({ text: `Into the truck: payload ${this.truck.payload.toFixed(1)} t`, colour: '#41f0ff' });
+      }
+      const L = this.digLoad;
+      if (L.active) {
+        const last = L.passes[L.passes.length - 1];
+        lines.push({
+          text: `Loading drill: ${L.payload.toFixed(1)} of ${L.target} t · pass ${L.passes.length}${last ? ` · last ${Math.round(last.share * 100)}% full` : ''}${L.bumps ? ` · ${L.bumps} knock${L.bumps > 1 ? 's' : ''}` : ''}${L.spilled > 0.05 ? ` · ${L.spilled.toFixed(1)} m³ spilled` : ''}`,
+          colour: '#41f0ff',
+        });
+      } else if (L.result && this.t - this.digLoadShown < 30) {
+        const r = L.result;
+        lines.push({ text: `Truck loaded: ${r.payload.toFixed(1)} t, ${r.passes} passes · score ${r.score}/100`, colour: r.score >= 70 ? '#41f08a' : '#ffb21a' });
+        lines.push({
+          text: `Full ${Math.round(r.fill * 100)}% (${r.parts.full}) · cycle ${r.cycle.toFixed(0)} s (${r.parts.time}) · knocks ${r.bumps}, spilled ${r.spilled.toFixed(1)} m³ (${r.parts.clean}) · even (${r.parts.even})`,
+          colour: '#9fb8c4',
+        });
       }
       lines.push({ text: d.travel ? 'R: back to digging · W/S, A/D: the tracks' : 'ISO: A/D swing · W/S stick · ↑↓ boom · ←→ bucket · R: travel', colour: '#9fb8c4' });
       lines.push({ text: 'M: back to the dozer · T: training menu', colour: '#9fb8c4' });

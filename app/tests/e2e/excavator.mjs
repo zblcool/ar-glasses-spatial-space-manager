@@ -367,8 +367,8 @@ export async function excavator(page, r) {
     return { blocked, bumps: d.bumps - b0, deepest, card, boom0, held, freed: { boom: d.boom, blocked: d.blocked }, payload: k.payload - p0, top };
   });
   r.check(
-    side.blocked && side.bumps > 0 && side.deepest < 0.05 && side.held.boom < side.boom0 && side.payload === 0 && side.card.some((l) => /truck's side/.test(l)),
-    `lowered onto the truck's side, the bucket stops on it (at most ${(side.deepest * 100).toFixed(0)} mm into the steel) and the card says to lift it clear`,
+    side.blocked && side.bumps === 1 && side.deepest < 0.05 && side.held.boom < side.boom0 && side.payload === 0 && side.card.some((l) => /truck's side/.test(l)),
+    `lowered onto the truck's side, the bucket stops on it (at most ${(side.deepest * 100).toFixed(0)} mm into the steel; held there, one knock) and the card says to lift it clear`,
     J(side),
   );
   r.check(side.freed.boom > side.held.boom + 0.1 && side.freed.blocked !== 'truck', 'raised, it comes free of the side', J(side.freed));
@@ -400,5 +400,93 @@ export async function excavator(page, r) {
     J(cams),
   );
   r.check(cams.drawn - camA >= 6 && camC === camB, `the monitor is drawn live while looked at (${cams.drawn - camA} pictures in 10 frames, a camera a frame in turn) and not at all when out of sight`, J({ camA, drawn: cams.drawn, camB, camC }));
+
+  // The loading drill (block 11), from the menu: the truck parked on the cab's side; dig ahead, lift clear,
+  // swing a quarter turn left, line the bucket up over the body's middle, tip; until the payload is in.
+  const load = await page.evaluate(async () => {
+    const { HEAP_Z, BODY } = await import('/src/scene/mine/adt.ts');
+    const mine = window.__vow.mine;
+    const d = mine.digger;
+    const k = mine.truck;
+    const cam = window.__vow.camera;
+    const run = (c, s) => {
+      mine.drive(c);
+      mine.simulate(cam, s);
+    };
+    const row = mine.menuItems().find((i) => i.id === 'digload');
+    mine.pickMenu('digload');
+    run(null, 0.3);
+    const body = mine.adt.group.getObjectByName('adt-body');
+    const V = mine.ex30.mouth().constructor;
+    const mid = body.localToWorld(new V(0, 1, HEAP_Z));
+    const rel = Math.atan2(-(mid.x - d.x), -(mid.z - d.z)) - d.yaw;
+    const setup = { reach: Math.hypot(mid.x - d.x, mid.z - d.z), bearing: (rel * 180) / Math.PI, payload: k.payload, active: mine.digLoad.active, machine: mine.machine, row: !!row };
+    const top = body.localToWorld(new V(0, BODY.side, 0)).y;
+    let during = [];
+    for (let p = 0; p < 16 && mine.digLoad.active; p++) {
+      d.swing = 0;
+      d.boom = 0.3;
+      d.stick = 0.6;
+      d.bucket = 0.6;
+      for (const j of Object.keys(d.rate)) d.rate[j] = 0;
+      run({}, 0.3);
+      run({ lift: -1 }, 2.5);
+      run({ throttle: -1, lift: -0.3 }, 1.5);
+      run({ throttle: -1, tilt: -0.6, lift: -0.2 }, 1.5);
+      run({ throttle: -0.6, tilt: -1, lift: 0.3 }, 1.5);
+      run({ tilt: -1, lift: 1, throttle: -0.5 }, 2);
+      let i = 0;
+      while (mine.ex30.toothTip().y < top + 0.8 && i++ < 60) run({ lift: 1, tilt: -1 }, 0.1);
+      i = 0;
+      while (d.swing < rel - 0.16 && i++ < 200) run({ steer: -1 }, 0.05);
+      run(null, 0.3);
+      run({ throttle: -1 }, 0.8);
+      run(null, 0.3);
+      run({ tilt: 1 }, 3);
+      run(null, 0.3);
+      if (p === 2) during = mine.gs.card.lines.map((l) => l.text);
+    }
+    const after = mine.menuItems().find((i) => i.id === 'digload');
+    return { setup, during, res: mine.digLoad.result, active: mine.digLoad.active, card: mine.gs.card.lines.map((l) => l.text), best: after.value, payload: k.payload };
+  });
+  r.check(
+    load.setup.row && load.setup.active && load.setup.machine === 'excavator' && Math.abs(load.setup.reach - 6.3) < 0.2 && Math.abs(load.setup.bearing - 90) < 3 && load.setup.payload === 0,
+    `loading drill from the menu: in the excavator, the truck empty and parked on the cab's side, its body's middle ${load.setup.reach.toFixed(1)} m out a quarter turn left`,
+    J(load.setup),
+  );
+  r.check(load.during.some((l) => /^Loading drill: \d+\.\d of 20 t · pass 3 · last \d+% full/.test(l)), `the card keeps count: ${load.during.find((l) => /Loading drill/.test(l))}`, J(load.during));
+  const res = load.res;
+  r.check(
+    !load.active && res && res.payload >= 19.9 && res.passes >= 9 && res.passes <= 12 && res.fill > 0.9 && res.bumps === 0 && res.score >= 85 && load.card.some((l) => /Truck loaded: .* score \d+\/100/.test(l)) && /^Best \d+/.test(load.best),
+    `loaded to ${res?.payload} t in ${res?.passes} full passes (${Math.round((res?.fill ?? 0) * 100)}%), ${res?.cycle} s a cycle, no knocks, the load ${res?.along} m along and ${res?.across} m across the middle: ${res?.score}/100, on the card and the menu (${load.best})`,
+    J({ res, card: load.card, best: load.best }),
+  );
+  // The score's parts: the same truck loaded badly (half buckets, a minute a cycle, two knocks, half a cube
+  // dropped beside it, the load at its tail) against well.
+  const sc = await page.evaluate(async () => {
+    const { LoadDrill } = await import('/src/scene/mine/loadout.ts');
+    const play = (share, cycle, knocks, spill, along) => {
+      const L = new LoadDrill(1.57);
+      L.start(0, 0);
+      let t = 0;
+      let payload = 0;
+      L.pour(t, spill, spill * 1.34, null, true);
+      for (let i = 0; i < 40 && L.active; i++) {
+        t += cycle;
+        const vol = 1.57 * share;
+        payload += vol * 1.34;
+        L.pour(t, vol, vol * 1.34, { x: 0.1, z: along }, false);
+        L.update(t, 0, i < knocks ? i + 1 : knocks, payload);
+      }
+      return L.result;
+    };
+    return { good: play(1, 20, 0, 0, 0.2), bad: play(0.5, 60, 2, 0.5, 1.6) };
+  });
+  const g = sc.good, b = sc.bad;
+  r.check(
+    g.score >= 95 && b.parts.full === 0 && b.parts.time === 0 && b.parts.clean < 10 && b.parts.even === 0 && b.score < 15 && b.passes > 2 * g.passes - 2,
+    `the score's parts: loaded well ${g.score}/100 in ${g.passes} passes; half buckets, a minute a cycle, two knocks, a spill and the load at the tail ${b.score}/100 in ${b.passes}`,
+    J(sc),
+  );
   await frames(page, 2);
 }

@@ -320,11 +320,15 @@ export class Digger {
         r.stick *= 0.2;
         r.bucket *= 0.2;
         this.blocked = 'truck';
-        this.bumps++;
+        // A knock: counted once when the bucket comes up against the steel, not each step it is pushed on
+        // against it or slides along it (half a second off it, the next one counts).
+        if (this.offTruck > 0.5) this.bumps++;
+        this.offTruck = 0;
         this.shake = Math.max(this.shake, 0.12 * Math.min(1, Math.abs(c.swing) + Math.abs(c.boom) + Math.abs(c.stick) + Math.abs(c.bucket)));
         this.pose(model);
       }
     }
+    this.offTruck += dt;
     // How fast it is cutting (smoothed): for the engine and the sound.
     this.cutRate += (cut / Math.max(dt, 1e-4) - this.cutRate) * Math.min(1, dt * 8);
 
@@ -474,6 +478,8 @@ export class Digger {
   private readonly sBuf = new Float32Array(16);
   /** Times the bucket has met the truck's sides (and stopped). */
   bumps = 0;
+  /** Time since the bucket was last stopped by the truck (s). */
+  private offTruck = Infinity;
   private readonly hullPts = Array.from({ length: 21 }, () => new Vector3());
   /** The bucket's outline (side profile and teeth) at its middle and both side plates, world. */
   private hull(model: Excavator30): Vector3[] {

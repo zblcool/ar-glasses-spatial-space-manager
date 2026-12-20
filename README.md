@@ -186,7 +186,7 @@ The Windows package is a self-contained folder: `Viture Open Walker.exe` (Electr
 ```bash
 cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
-npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 50 min, 324 checks)
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 52 min, 328 checks)
 npm run test:e2e -- keys          # one part: keys · journey · haul
 npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · aar · trainees · quiz · scenario · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
@@ -575,6 +575,15 @@ The cab is built like the class's: a roof window with guard bars over the seat, 
 
 - **Cab monitor:** the small screen at the right front corner of the cab shows two cameras side by side: on the left the one on the counterweight (the ground behind the machine), on the right the one on the right deck's rail (along the right side), mirrored like a mirror as such monitors usually are. Those are the two places the seat can't see. The pictures are drawn live only while the monitor is in view ([monitor.jpg](docs/realism/excavator30/monitor.jpg)).
 - **The truck's sides are steel:** lower the bucket onto the articulated truck's side or headboard, or swing it into them, and it stops there (the card says *Bucket on the truck's side: lift it clear, then swing over the body*); lift it and it comes free. Over the middle of the body it tips in as before.
+
+**Loading drill.** The training menu's **Excavator drill · load the truck** row puts you in the excavator at its stand with the bucket empty, and parks the articulated truck, empty, alongside on the cab's side (the usual set-up: the operator can see the truck), the middle of its body 6.3 m out, a quarter turn left of the digging face. Dig ahead, lift clear of the truck's sides, swing left, line the bucket up over the middle of the body and tip, until the payload reaches **20 t** (about ten passes; a part load, so the drill takes a few minutes rather than twice that for the truck's rated 39 t). The card keeps count (*Loading drill: 6.2 of 20 t · pass 3 · last 100% full*, with any knocks and spill). At 20 t the drill ends with a score out of 100 (`scene/mine/loadout.ts`):
+
+- **Full passes (30):** each pass's share of a full bucket that went into the body; full marks from 90 % on average, none at 50 %.
+- **Cycle time (25):** the average time from one pass into the body to the next; full marks at 25 s or less, none at 60 s.
+- **Clean (25):** 8 off for each knock of the bucket against the truck (holding it against the side counts once), 10 off per cubic metre dropped beside the truck.
+- **Even (20):** where the load landed, against the middle of the body: full marks within 0.4 m along it and 0.3 m across it, none from 1.6 m and 1.0 m. A load to one end or one side rides badly and spills on the road.
+
+The score stays on the card for half a minute and the menu row shows the best this session. The trainee book and the assessed run don't include the excavator yet. The truck is the articulated one you can drive; the rigid haul trucks are loaded by the big excavator, not this one.
 
 ### Operator assistance, safety and training (Dozer Cab)
 
