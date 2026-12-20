@@ -34,7 +34,7 @@ import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
 import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, BODY, buildAdt, TRUCK_DIMS, TRUCK_RANGES, type AdtModel, type TruckState } from './adt';
 import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, LIFT_MAX, LIFT_MIN, TILT_MAX, type Dozer } from './dozer';
-import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, LOADER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
+import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, HAUL_REF, LOADER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
 import { fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
 import { Turbo } from './exhaust';
@@ -45,7 +45,7 @@ import { GLARE, Kit, RETRO, SUN_MAP } from './materials';
 import { CabMount, DOZER_MOUNT, TRUCK_MOUNT } from './mount';
 import { Props } from './props';
 import { SpillRocks } from './spill';
-import type { Strut } from './vehicles';
+import { TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
@@ -792,6 +792,23 @@ export class MineScene {
         w.state = `${this.haul.loader.state} arm ${this.haul.loader.arm.toFixed(2)} tilt ${this.haul.loader.tilt.toFixed(2)}`;
       }
     }
+  }
+
+  /** Dev: the background haul trucks' sizes against their class, measured on the model (one truck, no load). */
+  haulDims(): Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }> {
+    const b = this.traffic.truckBounds();
+    const r = (x: number) => Math.round(x * 1000) / 1000;
+    const rear = TRUCK.wheels.filter(([, z]) => z > 0).map(([x]) => Math.abs(x));
+    return compareRanges(HAUL_REF, {
+      wheelbase: r(TRUCK.rearAxle - TRUCK.frontAxle),
+      frontTread: r(2 * Math.abs(TRUCK.wheels[0][0])),
+      rearTread: r(2 * (rear.reduce((a, x) => a + x, 0) / rear.length)),
+      length: r(b.max.z - b.min.z),
+      width: r(b.max.x - b.min.x),
+      canopy: r(b.max.y),
+      cabTop: TRUCK.cabTop,
+      loadingHeight: r(truckSideAt(TRUCK.rearAxle)),
+    });
   }
 
   /** Dev: the dozer's counted parts (track shoes, rollers) against the reference. */

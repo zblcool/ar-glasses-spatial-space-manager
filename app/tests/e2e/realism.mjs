@@ -44,6 +44,7 @@ export async function realism(page, r) {
   await motion(page, r);
   await stance(page, r);
   await loaderDims(page, r);
+  await haulDims(page, r);
   await cylinders(page, r);
   await silhouettes(page, r);
   await cabLight(page, r);
@@ -188,6 +189,22 @@ async function loaderDims(page, r) {
   r.check(
     dims.length === 8 && off.length === 0,
     `loader: all eight figures within its class (length ${f('lengthBucketDown')} m bucket down, hinge pin ${f('hingePinMax')} m at full lift, teeth ${f('dumpClearance')} m up tipped 45°, cab ${f('cabTop')} m)`,
+    J(off.length ? off : dims),
+  );
+}
+
+/**
+ * The background haul trucks against their class (R6): the 180–230 t class their 40.00R57 tyres put them
+ * in, from four or five spec sheets: wheelbase, treads, length, width, canopy and cab heights, the body's
+ * loading height (measured on the instanced model, one truck, no load).
+ */
+async function haulDims(page, r) {
+  const dims = await page.evaluate(() => window.__vow.mine.haulDims());
+  const off = dims.filter((d) => !d.ok);
+  const f = (k) => dims.find((d) => d.key === k).model.toFixed(2);
+  r.check(
+    dims.length === 8 && off.length === 0,
+    `haul trucks: all eight figures within their class (wheelbase ${f('wheelbase')} m, ${f('length')} m long, cab top ${f('cabTop')} m, loading height ${f('loadingHeight')} m)`,
     J(off.length ? off : dims),
   );
 }

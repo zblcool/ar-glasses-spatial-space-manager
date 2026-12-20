@@ -1,4 +1,5 @@
 import {
+  Box3,
   CatmullRomCurve3,
   DataTexture,
   Group,
@@ -290,6 +291,22 @@ export class Traffic {
     exc.load = this.excWaits ? 0.05 : ph < 5 ? 0.8 : ph < 13 ? 0.55 : ph < 16.5 ? 0.3 : 0.4;
     exc.rpm = this.excWaits ? 800 : 1450 + 250 * exc.load;
     exc.on = true;
+  }
+
+  /** Dev: one haul truck's extent in its own frame (ground y = 0, facing -Z): its body and its wheels, no load. */
+  truckBounds(): Box3 {
+    const box = new Box3();
+    for (const im of this.bodies) {
+      im.geometry.computeBoundingBox();
+      box.union(im.geometry.boundingBox!);
+    }
+    const w = new Box3();
+    for (const im of this.wheels) {
+      im.geometry.computeBoundingBox();
+      w.union(im.geometry.boundingBox!);
+    }
+    for (const [x, z] of TRUCK.wheels) box.union(w.clone().translate(new Vector3(x, TRUCK.tyreR, z)));
+    return box;
   }
 
   /** Trucks on the road and the excavator, as obstacles for the dozer. */

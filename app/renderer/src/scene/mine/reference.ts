@@ -134,6 +134,22 @@ export const LOADER_REF = {
 
 export type LoaderDims = { [K in keyof typeof LOADER_REF]: number };
 
+/**
+ * The rigid haul trucks in the background (the 180–230 t class on 40.00R57 tyres, the class the pit's
+ * tyres put them in). Spans of the spec sheets of four or five trucks of the class; the figures vary
+ * with the body and the tyres fitted.
+ */
+export const HAUL_REF = {
+  wheelbase: { label: 'wheelbase', lo: 5.9, hi: 6.4, unit: 'm', source: 'four trucks of the class: 5.905, 6.119, 6.35 and 6.40 m' },
+  frontTread: { label: 'front tread (tyre centres)', lo: 5.45, hi: 5.85, unit: 'm', source: 'a truck of the class: 5.61 m; another\'s width over the front tyres 6.86 m, less a tyre: about 5.8 m' },
+  rearTread: { label: 'rear tread (centres of the dual pairs)', lo: 4.8, hi: 5.1, unit: 'm', source: 'a truck of the class: 4.96 m' },
+  length: { label: 'overall length', lo: 12.8, hi: 14.4, unit: 'm', source: 'four trucks of the class: 12.86, 13.51, 13.90 and 14.40 m' },
+  width: { label: 'overall width', lo: 7.3, hi: 8.1, unit: 'm', source: 'four trucks of the class: 7.32, 7.52–7.61 (over the tyres), 7.68 and 8.00 m' },
+  canopy: { label: 'height to the top of the canopy', lo: 6.45, hi: 7.4, unit: 'm', source: 'four trucks of the class: 6.49, 6.88, 7.07, 7.17 and 7.38 m (bodies differ)' },
+  cabTop: { label: 'height to the top of the cab (ROPS)', lo: 5.6, hi: 5.9, unit: 'm', source: 'a truck of the class: 5.746 m' },
+  loadingHeight: { label: 'loading height, empty (body side over the rear axle)', lo: 5.85, hi: 6.3, unit: 'm', source: 'four sheets of the class: 5.87, 6.18, 6.19 and 6.28 m' },
+} satisfies Record<string, RefRange>;
+
 /** Figures within the class's span. */
 export function compareRanges<T extends Record<string, RefRange>>(ref: T, model: { [K in keyof T]: number }): Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }> {
   return Object.entries(ref).map(([key, f]) => {

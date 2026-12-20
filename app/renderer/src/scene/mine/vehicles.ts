@@ -21,56 +21,69 @@ import { Simplex } from './noise';
  */
 
 export const TRUCK = {
-  /** Axle positions (z) and tyre radius. */
-  frontAxle: -3.3,
-  rearAxle: 3.3,
+  /** Axle positions (z) and tyre radius (a 40.00R57 tyre, as the class runs: reference.ts, HAUL_REF). */
+  frontAxle: -3.0,
+  rearAxle: 3.1,
   tyreR: 1.78,
-  /** Wheel centres: [x, z]. */
+  /** Wheel centres: [x, z]. Front tread 5.6 m; the rear duals 1.17 m apart about 4.96 m centres. */
   wheels: [
-    [-3.0, -3.3],
-    [3.0, -3.3],
-    [-3.15, 3.3],
-    [-2.05, 3.3],
-    [2.05, 3.3],
-    [3.15, 3.3],
+    [-2.8, -3.0],
+    [2.8, -3.0],
+    [-3.065, 3.1],
+    [-1.895, 3.1],
+    [1.895, 3.1],
+    [3.065, 3.1],
   ] as Array<[number, number]>,
+  /** Deck (the cab's floor) and the top of the cab's ROPS. */
+  deck: 3.83,
+  cabTop: 5.78,
+  /** The body's side tops at its front (z -3.7) and near its tail (z 5.8): the loading height between. */
+  sideFront: 6.25,
+  sideRear: 5.95,
 };
+
+/** The body's side top at z (the loading height there: what a shovel's bucket must clear). */
+export function truckSideAt(z: number): number {
+  return TRUCK.sideFront + ((TRUCK.sideRear - TRUCK.sideFront) * (z + 3.7)) / 9.5;
+}
 
 /** Haul truck body without wheels (those are instanced and spin) or load. */
 export function truckBody(b: Builder, k: Kit): void {
   // Chassis.
   for (const s of [-1, 1]) b.box(k.darkSteel, [0.5, 0.9, 11], [s * 0.95, 1.75, -0.2]);
   b.box(k.darkSteel, [4.8, 0.9, 1.1], [0, TRUCK.tyreR, TRUCK.rearAxle]);
-  b.box(k.darkSteel, [5.4, 0.5, 0.9], [0, TRUCK.tyreR + 0.2, TRUCK.frontAxle]);
+  b.box(k.darkSteel, [5.0, 0.5, 0.9], [0, TRUCK.tyreR + 0.2, TRUCK.frontAxle]);
   for (const s of [-1, 1]) b.cyl(k.chrome, 0.22, 0.22, 1.3, [s * 2.2, 2.7, TRUCK.frontAxle - 0.2]);
   b.box(k.darkSteel, [6.9, 0.7, 0.5], [0, 1.4, -6.15], [0, 0, 0], 0.05);
   // Engine bay and grille under the deck.
-  b.box(k.truckYellow, [3.0, 2.3, 3.0], [0, 3.15, -4.7], [0, 0, 0], 0.05);
-  b.box(k.grille, [2.7, 2.0, 0.08], [0, 3.0, -6.22]);
-  b.box(k.truckYellow, [3.0, 0.15, 0.15], [0, 4.08, -6.22]);
+  b.box(k.truckYellow, [3.0, 2.3, 3.0], [0, 2.55, -4.7], [0, 0, 0], 0.05);
+  b.box(k.grille, [2.7, 2.0, 0.08], [0, 2.4, -6.22]);
+  b.box(k.truckYellow, [3.0, 0.15, 0.15], [0, 3.48, -6.22]);
   // Deck with rails, cab on the left, air filters on the right.
-  b.box(k.tread, [7.3, 0.16, 2.9], [0, 4.35, -5.0]);
-  b.box(k.truckYellow, [7.3, 0.3, 0.12], [0, 4.2, -6.42]);
-  b.rod(k.truckYellow, [-3.6, 5.35, -6.38], [3.6, 5.35, -6.38], 0.04, 6);
-  for (const x of [-3.6, -1.2, 1.2, 3.6]) b.rod(k.truckYellow, [x, 4.4, -6.38], [x, 5.35, -6.38], 0.04, 6);
-  b.rod(k.truckYellow, [3.6, 5.35, -6.38], [3.6, 5.35, -3.7], 0.04, 6);
-  b.box(k.truckYellow, [1.95, 2.25, 2.35], [-2.4, 5.55, -5.05], [0, 0, 0], 0.08);
-  b.box(k.darkGlass, [1.65, 1.0, 0.04], [-2.4, 5.95, -6.23]);
-  for (const s of [-1, 1]) b.box(k.darkGlass, [0.04, 1.0, 1.7], [-2.4 + s * 0.98, 5.95, -5.0]);
-  b.cyl(k.amber, 0.1, 0.1, 0.18, [-2.9, 6.78, -4.4]);
-  for (const x of [1.4, 2.6]) b.cyl(k.black, 0.35, 0.35, 1.2, [x, 5.0, -5.2]);
-  for (const x of [-3.2, -1.6, 1.6, 3.2]) b.box(k.lens, [0.35, 0.22, 0.04], [x, 4.0, -6.46]);
+  const D = TRUCK.deck;
+  const C = TRUCK.cabTop - D;
+  b.box(k.tread, [7.3, 0.16, 2.9], [0, D - 0.08, -5.0]);
+  b.box(k.truckYellow, [7.3, 0.3, 0.12], [0, D - 0.23, -6.42]);
+  b.rod(k.truckYellow, [-3.6, D + 0.92, -6.38], [3.6, D + 0.92, -6.38], 0.04, 6);
+  for (const x of [-3.6, -1.2, 1.2, 3.6]) b.rod(k.truckYellow, [x, D - 0.03, -6.38], [x, D + 0.92, -6.38], 0.04, 6);
+  b.rod(k.truckYellow, [3.6, D + 0.92, -6.38], [3.6, D + 0.92, -3.7], 0.04, 6);
+  b.box(k.truckYellow, [1.95, C, 2.35], [-2.4, D + C / 2, -5.05], [0, 0, 0], 0.08);
+  b.box(k.darkGlass, [1.65, 0.95, 0.04], [-2.4, D + C - 0.6, -6.23]);
+  for (const s of [-1, 1]) b.box(k.darkGlass, [0.04, 0.95, 1.7], [-2.4 + s * 0.98, D + C - 0.6, -5.0]);
+  b.cyl(k.amber, 0.1, 0.1, 0.18, [-2.9, TRUCK.cabTop + 0.09, -4.4]);
+  for (const x of [1.4, 2.6]) b.cyl(k.black, 0.35, 0.35, 1.2, [x, D + 0.6, -5.2]);
+  for (const x of [-3.2, -1.6, 1.6, 3.2]) b.box(k.lens, [0.35, 0.22, 0.04], [x, D - 0.4, -6.46]);
   // Stair across the front, bottom right to the deck.
-  b.beam(k.truckYellow, [3.3, 0.7, -6.62], [-0.2, 4.3, -6.62], 0.1, 0.12);
-  b.beam(k.truckYellow, [3.3, 1.7, -6.75], [-0.2, 5.3, -6.75], 0.06, 0.06);
-  for (let i = 1; i < 9; i++) {
-    const t = i / 9;
-    b.box(k.tread, [0.42, 0.04, 0.5], [3.3 - 3.5 * t, 0.7 + 3.6 * t, -6.4]);
+  b.beam(k.truckYellow, [3.3, 0.7, -6.62], [-0.2, D - 0.05, -6.62], 0.1, 0.12);
+  b.beam(k.truckYellow, [3.3, 1.7, -6.75], [-0.2, D + 0.95, -6.75], 0.06, 0.06);
+  for (let i = 1; i < 8; i++) {
+    const t = i / 8;
+    b.box(k.tread, [0.42, 0.04, 0.5], [3.3 - 3.5 * t, 0.7 + (D - 0.75) * t, -6.4]);
   }
-  // Mirrors.
-  for (const x of [-3.7, 3.7]) {
-    b.rod(k.black, [x * 0.95, 4.5, -6.2], [x * 1.05, 5.6, -6.6], 0.04, 6);
-    b.box(k.black, [0.4, 0.6, 0.06], [x * 1.05, 5.9, -6.6]);
+  // Mirrors, inside the body's width.
+  for (const s of [-1, 1]) {
+    b.rod(k.black, [s * 3.45, D + 0.15, -6.2], [s * 3.62, D + 1.2, -6.6], 0.04, 6);
+    b.box(k.black, [0.3, 0.6, 0.06], [s * 3.62, D + 1.5, -6.6]);
   }
   // Dump body: floor sloping up to the tail, sides, headboard, canopy over the cab.
   b.box(k.truckYellow, [7.0, 0.35, 10.4], [0, 3.55, 1.5], [-0.065, 0, 0]);
@@ -83,21 +96,54 @@ export function truckBody(b: Builder, k: Kit): void {
           [-3.7, 3.25],
           [6.7, 3.95],
           [6.7, 4.5],
-          [5.8, 6.35],
-          [-3.7, 6.7],
+          [5.8, TRUCK.sideRear],
+          [-3.7, TRUCK.sideFront],
         ],
         x0,
         x0 + 0.22,
       ),
     );
-    for (const z of [-2.2, -0.2, 1.8, 3.8]) b.box(k.truckYellow, [0.14, 2.9, 0.32], [s * 3.76, 5.05, z]);
-    b.box(k.truckYellow, [0.3, 0.3, 9.8], [s * 3.7, 6.55, 1.0], [0.035, 0, 0]);
+    for (const z of [-2.2, -0.2, 1.8, 3.8]) b.box(k.truckYellow, [0.14, truckSideAt(z) - 3.7, 0.32], [s * 3.76, (truckSideAt(z) + 3.6) / 2, z]);
+    // The top rail, flush with the side's top edge.
+    b.box(k.truckYellow, [0.3, 0.26, 9.6], [s * 3.6, truckSideAt(1.05) - 0.13, 1.05], [Math.atan2(TRUCK.sideFront - TRUCK.sideRear, 9.5), 0, 0]);
     b.rod(k.chrome, [s * 1.1, 2.0, -1.6], [s * 1.1, 3.25, -0.6], 0.16, 10);
   }
-  b.box(k.truckYellow, [7.4, 3.5, 0.28], [0, 5.0, -3.75]);
-  b.box(k.truckYellow, [7.4, 0.32, 3.4], [0, 6.85, -5.3], [0.04, 0, 0], 0.05);
-  for (const x of [-2.4, 0, 2.4]) b.box(k.truckYellow, [0.2, 0.3, 3.2], [x, 6.6, -5.2]);
+  b.box(k.truckYellow, [7.4, 3.1, 0.28], [0, 4.8, -3.75]);
+  b.box(k.truckYellow, [7.4, 0.32, 3.4], [0, 6.45, -5.3], [0.04, 0, 0], 0.05);
+  for (const x of [-2.4, 0, 2.4]) b.box(k.truckYellow, [0.2, 0.3, 3.2], [x, 6.2, -5.2]);
   b.box(k.darkSteel, [1.6, 0.4, 0.5], [0, 2.6, 6.0]);
+
+  // Near detail (drawn with the materials above, so the instanced fleet costs no more draw calls).
+  const R = TRUCK.rearAxle;
+  // Rear axle housing and its differential; the rock ejector bars hanging between each dual pair.
+  b.cyl(k.darkSteel, 0.42, 0.42, 3.0, [0, TRUCK.tyreR, R], [0, 0, Math.PI / 2], 16);
+  b.add(k.darkSteel, new SphereGeometry(0.75, 16, 10), xf([0, TRUCK.tyreR, R + 0.1], [0, 0, 0], [1, 0.9, 0.8]));
+  for (const s of [-1, 1]) {
+    b.rod(k.darkSteel, [s * 2.48, 3.3, R - 0.3], [s * 2.48, 1.2, R - 1.55], 0.05, 6);
+    b.box(k.darkSteel, [0.12, 0.12, 0.25], [s * 2.48, 1.18, R - 1.6]);
+  }
+  // Body pivot pins at the tail of the chassis, the hoist cylinders' trunnions on the frame.
+  for (const s of [-1, 1]) {
+    b.cyl(k.darkSteel, 0.22, 0.22, 0.35, [s * 0.95, 2.95, 5.2], [0, 0, Math.PI / 2], 12);
+    b.box(k.darkSteel, [0.3, 0.6, 0.5], [s * 1.1, 2.0, -1.6]);
+  }
+  // Fuel tank on the left of the frame, hydraulic tank on the right, between the axles.
+  b.box(k.darkSteel, [0.9, 1.1, 2.2], [-1.75, 1.9, 0.2], [0, 0, 0], 0.12);
+  b.cyl(k.black, 0.14, 0.14, 0.1, [-1.75, 2.48, -0.5]);
+  b.box(k.truckYellow, [0.8, 1.2, 1.6], [1.7, 2.0, -0.2], [0, 0, 0], 0.1);
+  b.box(k.darkGlass, [0.02, 0.4, 0.06], [2.11, 2.0, -0.5]);
+  // Ladder up the left of the front bumper to the deck, beside the stair.
+  for (const x of [-3.15, -2.75]) b.rod(k.truckYellow, [x, 0.6, -6.55], [x, D, -6.55], 0.03, 6);
+  for (let y = 0.9; y < D; y += 0.38) b.rod(k.truckYellow, [-3.15, y, -6.55], [-2.75, y, -6.55], 0.02, 6);
+  // Wipers on the windscreen; the canopy's lip along its front edge.
+  for (const dx of [-0.4, 0.35]) b.rod(k.black, [-2.4 + dx, D + C - 1.05, -6.26], [-2.4 + dx + 0.25, D + C - 0.35, -6.26], 0.015, 4);
+  b.box(k.truckYellow, [7.4, 0.42, 0.12], [0, 6.4, -6.98], [0, 0, 0], 0.03);
+  // Tail and stop lights under the body's tail; a reverse alarm.
+  for (const s of [-1, 1]) {
+    b.box(k.lens, [0.28, 0.2, 0.04], [s * 1.6, 2.35, 6.27]);
+    b.box(k.amber, [0.16, 0.16, 0.04], [s * 1.25, 2.35, 6.27]);
+  }
+  b.box(k.black, [0.3, 0.2, 0.15], [0, 2.25, 6.3]);
 }
 
 /** One wheel (tread, sidewalls, rim, hub), axis along x, centred on the origin; one geometry per material. */
@@ -111,6 +157,10 @@ export function wheelParts(k: Kit): Array<{ geo: BufferGeometry; mat: Material }
     b.add(k.rubber, new CircleGeometry(r, 44), xf([s * w * 0.5, 0, 0], [0, (s * Math.PI) / 2, 0]));
     b.add(k.truckYellow, new CircleGeometry(r * 0.56, 24), xf([s * (w * 0.5 + 0.03), 0, 0], [0, (s * Math.PI) / 2, 0]));
     b.cyl(k.darkSteel, 0.42, 0.42, 0.2, [s * (w * 0.5 + 0.08), 0, 0], [0, 0, Math.PI / 2], 16);
+    for (let i = 0; i < 12; i++) {
+      const t = (i / 12) * Math.PI * 2;
+      b.cyl(k.darkSteel, 0.035, 0.035, 0.08, [s * (w * 0.5 + 0.06), Math.cos(t) * 0.58, Math.sin(t) * 0.58], [0, 0, Math.PI / 2], 6);
+    }
   }
   const g = b.build('wheel');
   return g.children.map((c) => ({ geo: (c as Mesh).geometry, mat: (c as Mesh).material as Material }));
