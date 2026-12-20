@@ -34,7 +34,8 @@ import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
 import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, BODY, buildAdt, TRUCK_DIMS, TRUCK_RANGES, type AdtModel, type TruckState } from './adt';
 import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, LIFT_MAX, LIFT_MIN, TILT_MAX, type Dozer } from './dozer';
-import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, EXC_REF, HAUL_REF, LOADER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
+import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, EXC_REF,
+  EXC30_REF, HAUL_REF, LOADER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
 import { fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
 import { Turbo } from './exhaust';
@@ -46,6 +47,7 @@ import { CabMount, DOZER_MOUNT, TRUCK_MOUNT } from './mount';
 import { Props } from './props';
 import { SpillRocks } from './spill';
 import { Clods } from './clods';
+import { EX30, Excavator30, isoControls } from './excavator30';
 import { EXC, EXC_PASSES, TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
@@ -309,6 +311,8 @@ export class MineScene {
   private readonly spill: SpillRocks;
   /** Lumps of soil off the blade's ends and the truck's tail. */
   private readonly lumps: Clods;
+  /** The 30 t excavator you will drive (block 10): built and checked, not yet out in the pit. */
+  readonly ex30: Excavator30;
   private readonly traffic: Traffic;
   private readonly dust: Dust;
   private readonly marks: TrackMarks;
@@ -529,6 +533,7 @@ export class MineScene {
     this.props = new Props(terrain, this.ground, kit, gravel, rock);
     this.spill = new SpillRocks(rock);
     this.scene.add(this.spill.mesh);
+    this.ex30 = new Excavator30(kit);
     this.lumps = new Clods();
     this.scene.add(this.lumps.mesh);
     // The load off the tail is blasted rock with its fines: clods of it go with each rock.
@@ -833,6 +838,16 @@ export class MineScene {
     return { dims: compareRanges(EXC_REF, this.traffic.exc.sizes()), passes: EXC_PASSES, dump: this.traffic.dumpCheck() };
   }
 
+  /** Dev: the 30 t excavator's sizes and working range against its class, and the ISO control pattern. */
+  ex30Dims(): { dims: Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }>; iso: Record<string, ReturnType<typeof isoControls>> } {
+    const L = (x: number, y: number) => isoControls({ x, y }, { x: 0, y: 0 });
+    const R = (x: number, y: number) => isoControls({ x: 0, y: 0 }, { x, y });
+    return {
+      dims: compareRanges(EXC30_REF, this.ex30.sizes()),
+      iso: { leftLeft: L(-1, 0), leftFwd: L(0, 1), rightFwd: R(0, 1), rightLeft: R(-1, 0) },
+    };
+  }
+
   /** Dev: the dozer's counted parts (track shoes, rollers) against the reference. */
   parts(): Array<{ key: string; label: string; model: number; ref: number; ok: boolean }> {
     return compareParts(DOZER_PART_REF, DOZER_PARTS);
@@ -1050,6 +1065,15 @@ export class MineScene {
     for (const a of grid(...EXC.bucket, 16)) xp.push(() => ex.setPose(0, 0, 0, a));
     track('excavator', ex.struts, xp);
     ex.setPose(...keep);
+    // The 30 t excavator: the same, joint by joint.
+    const e3 = this.ex30;
+    const keep3 = e3.pose;
+    const ep: Array<() => void> = [];
+    for (const a of grid(...EX30.boom, 16)) ep.push(() => e3.setPose(0, a, 0, 0));
+    for (const a of grid(...EX30.stick, 16)) ep.push(() => e3.setPose(0, 0, a, 0));
+    for (const a of grid(...EX30.bucket, 16)) ep.push(() => e3.setPose(0, 0, 0, a));
+    track('excavator30', e3.struts, ep);
+    e3.setPose(...keep3);
     return { cylinders: out, link: [r(lmin), r(lmax)], linkLength: r(ZBAR_LINK) };
   }
 

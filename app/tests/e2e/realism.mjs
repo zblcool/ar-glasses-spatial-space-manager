@@ -46,6 +46,7 @@ export async function realism(page, r) {
   await loaderDims(page, r);
   await haulDims(page, r);
   await excDims(page, r);
+  await ex30Dims(page, r);
   await cylinders(page, r);
   await silhouettes(page, r);
   await cabLight(page, r);
@@ -311,11 +312,32 @@ async function excDims(page, r) {
   r.check(dump.clear > 0.5 && dump.inBody, `excavator: through its whole cycle its bucket stays ${dump.clear.toFixed(2)} m or more above the truck's sides, and tips over the body`, J(dump));
 }
 
+/**
+ * The 30 t excavator you will drive (block 10): its fourteen figures against the class's, and the
+ * ISO control pattern (left stick: swing and stick; right stick: boom and bucket).
+ */
+async function ex30Dims(page, r) {
+  const { dims, iso } = await page.evaluate(() => window.__vow.mine.ex30Dims());
+  const off = dims.filter((d) => !d.ok);
+  const f = (k) => dims.find((d) => d.key === k).model.toFixed(2);
+  r.check(
+    dims.length === 14 && off.length === 0,
+    `30 t excavator: all fourteen figures within its class (boom ${f('boom')} m, stick ${f('stick')} m, reach ${f('reach')} m, digging depth ${f('digDepth')} m, dumping height ${f('dumpHeight')} m, tail swing ${f('tailSwing')} m, bucket ${f('bucket')} m3, eye ${f('eye')} m)`,
+    J(off.length ? off : dims),
+  );
+  const one = (o, k, v) => Object.entries(o).every(([kk, vv]) => (kk === k ? vv === v : vv === 0));
+  r.check(
+    one(iso.leftLeft, 'swing', 1) && one(iso.leftFwd, 'stick', 1) && one(iso.rightFwd, 'boom', -1) && one(iso.rightLeft, 'bucket', 1),
+    '30 t excavator, ISO pattern: left stick left swings left, forward pushes the stick out; right stick forward lowers the boom, left curls the bucket in',
+    J(iso),
+  );
+}
+
 async function cylinders(page, r) {
   const s = await page.evaluate(() => window.__vow.mine.cylinderSweep());
   const bad = s.cylinders.filter((c) => !(c.stroke[0] >= 0 && c.stroke[1] <= 1 && c.rod <= c.barrel && c.max - c.min > 0.15));
   const names = s.cylinders.map((c) => `${c.machine} ${c.name} ${c.stroke[0]}–${c.stroke[1]}`);
-  r.check(s.cylinders.length === 19 && bad.length === 0, `all ${s.cylinders.length} cylinders keep their rods within the stroke over the machines' whole range of movement (rods fit inside the barrels when closed)`, J({ bad, names }));
+  r.check(s.cylinders.length === 23 && bad.length === 0, `all ${s.cylinders.length} cylinders keep their rods within the stroke over the machines' whole range of movement (rods fit inside the barrels when closed)`, J({ bad, names }));
   const hoist = s.cylinders.find((c) => c.name === 'hoist R');
   const lift = s.cylinders.find((c) => c.name === 'blade lift R');
   r.check(hoist.max - hoist.min > 1.7 && lift.max - lift.min > 0.9, `the long strokes are long: truck hoist ${(hoist.max - hoist.min).toFixed(2)} m, dozer blade lift ${(lift.max - lift.min).toFixed(2)} m`, J({ hoist, lift }));

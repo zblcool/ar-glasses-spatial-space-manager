@@ -1,0 +1,380 @@
+import { Box3, Group, Mesh, Object3D, Vector3 } from 'three';
+import { Builder, prismX, type V3 } from './build';
+import type { Kit } from './materials';
+import { Strut } from './vehicles';
+
+/**
+ * The excavator you drive (block 10): a generic 30 t class hydraulic excavator, the size that digs
+ * trenches, loads the articulated trucks and trims slopes. Not the 250 t loading shovel in the pit
+ * (vehicles.ts): crawlers 2.59 m apart on 600 mm shoes, a 6.05 m boom and a 3.1 m stick, a 1.57 m^3
+ * bucket, the cab on the front left of the upper with two joysticks either side of the seat.
+ * Its sizes and working range are checked against the class's (reference.ts, EXC30_REF).
+ *
+ * Built in its own frame: ground at y = 0, facing -Z, x to the right, the swing axis at x = z = 0.
+ * Joints: swing (rad, + to the left), boom (up +), stick (out +), bucket (curled +, tipped out -).
+ */
+export const EX30 = {
+  /** Track centres apart (m), the shoes' width, the idler and sprocket centres (z), the belt's radius round them. */
+  gauge: 2.59,
+  shoe: 0.6,
+  idlerZ: 2.09,
+  beltR: 0.38,
+  /** The upper's underside over the ground (m): the counterweight's clearance. */
+  upperY: 1.05,
+  /** The boom's foot pin in the upper (x, y, z), its knee and its tip (pin to the stick) in its own frame. */
+  foot: [0.15, 0.95, -0.55] as V3,
+  knee: [0, 2.15, -3.0] as V3,
+  tip: [0, 1.1, -5.95] as V3,
+  /** The bucket's pin on the stick. */
+  bucketPin: [0, -3.05, -0.55] as V3,
+  /** Joint travel (rad): with them its working range is the class's (EXC30_REF). */
+  boom: [-1.05, 0.8] as [number, number],
+  stick: [-0.4, 1.0] as [number, number],
+  bucket: [-1.6, 1.4] as [number, number],
+  /** Swing speed (rad/s): about 10 rpm, as the class's sheets give. */
+  swingRate: (10 * 2 * Math.PI) / 60,
+  /** The bucket's side profile, [z, y] about its pin, the middle tooth's tip, and its width. */
+  bucketSide: [
+    [0.15, 0.1],
+    [0.18, -0.8],
+    [-0.3, -1.1],
+    [-1.15, -0.95],
+    [-0.8, -0.3],
+    [-0.2, 0.2],
+  ] as Array<[number, number]>,
+  tooth: [0, -0.9, -1.3] as V3,
+  bucketWidth: 1.4,
+  /** The cab, in the upper: x from, x to, z front, z back, floor and roof heights over the upper's underside. */
+  cab: { x0: -1.49, x1: -0.49, z0: -1.6, z1: 0.2, floor: 0.42, roof: 1.98 },
+};
+
+/** The bucket's capacity (m^3): its side profile across its width (the heap its mouth closes over). */
+export const EX30_BUCKET_M3 = (() => {
+  const p = EX30.bucketSide;
+  let a = 0;
+  for (let i = 0; i < p.length; i++) {
+    const [z0, y0] = p[i];
+    const [z1, y1] = p[(i + 1) % p.length];
+    a += z0 * y1 - z1 * y0;
+  }
+  return (Math.abs(a) / 2) * EX30.bucketWidth;
+})();
+
+/** Where the seated eye is in the upper (m): over the seat, 1.22 m above the cab floor. */
+export const EX30_EYE: V3 = [(EX30.cab.x0 + EX30.cab.x1) / 2, EX30.cab.floor + 1.22, -0.4];
+
+/**
+ * ISO control pattern (ISO 10968, the common one): the left stick swings (left / right) and works
+ * the stick (forward: out, back: in); the right stick works the boom (forward: down, back: up) and
+ * the bucket (left: curl in, right: dump out). Stick axes -1..1, x to the right, y forward.
+ * Returns each joint's rate as a share of its full speed (-1..1), in the joints' own senses.
+ */
+export function isoControls(left: { x: number; y: number }, right: { x: number; y: number }): { swing: number; stick: number; boom: number; bucket: number } {
+  return { swing: -left.x, stick: left.y, boom: -right.y, bucket: -right.x };
+}
+
+/** The 30 t excavator: undercarriage, upper (swings), boom, stick, bucket, cab with its controls. */
+export class Excavator30 {
+  readonly group = new Group();
+  readonly under: Group;
+  readonly upper = new Object3D();
+  readonly boom = new Object3D();
+  readonly stick = new Object3D();
+  readonly bucket = new Object3D();
+  readonly struts: Strut[] = [];
+  /** The two joysticks (pivots at their bases) and the two travel levers, for the hands to move. */
+  readonly sticks: [Object3D, Object3D] = [new Object3D(), new Object3D()];
+  readonly travel: [Object3D, Object3D] = [new Object3D(), new Object3D()];
+
+  constructor(k: Kit) {
+    this.group.name = 'excavator30';
+    const E = EX30;
+
+    // ---- undercarriage ----
+    const un = new Builder(1.5);
+    const IZ = E.idlerZ;
+    const R = E.beltR;
+    const W = E.shoe;
+    for (const s of [-1, 1]) {
+      const x = (s * E.gauge) / 2;
+      un.box(k.darkSteel, [0.42, 0.42, 2 * IZ - 0.2], [x, R + 0.02, 0], [0, 0, 0], 0.05);
+      un.box(k.wornSteel, [W, 0.1, 2 * IZ], [x, 0.05, 0]);
+      un.box(k.wornSteel, [W, 0.1, 2 * IZ], [x, 2 * R - 0.05, 0]);
+      for (const z of [-IZ, IZ]) {
+        un.cyl(k.wornSteel, R, R, W, [x, R, z], [0, 0, Math.PI / 2], 20);
+        un.cyl(k.darkSteel, R * 0.68, R * 0.68, W + 0.04, [x, R, z], [0, 0, Math.PI / 2], 14);
+      }
+      // The shoes' joints (190 mm pitch is the class's; drawn every second one), their grousers.
+      for (let z = -IZ + 0.1; z < IZ - 0.05; z += 0.38) {
+        un.box(k.darkSteel, [W + 0.02, 0.04, 0.06], [x, 2 * R + 0.01, z]);
+        un.box(k.darkSteel, [W + 0.02, 0.07, 0.05], [x, 0.05, z]);
+      }
+      // Seven track rollers, two carriers, the final drive at the sprocket (rear), the track guard.
+      for (let i = 0; i < 7; i++) un.cyl(k.darkSteel, 0.11, 0.11, 0.36, [x, 0.2, -1.5 + i * 0.5], [0, 0, Math.PI / 2], 10);
+      for (const z of [-0.8, 0.8]) un.cyl(k.darkSteel, 0.07, 0.07, 0.3, [x, 2 * R - 0.12, z], [0, 0, Math.PI / 2], 8);
+      un.cyl(k.steel, 0.3, 0.33, 0.25, [x - s * (W / 2 + 0.12), R, IZ], [0, 0, Math.PI / 2], 14);
+      un.box(k.darkSteel, [0.12, 0.2, 2.6], [x - s * 0.24, 0.17, 0]);
+    }
+    // The car body between the tracks, the swing bearing on it.
+    un.box(k.darkSteel, [E.gauge - 0.42, 0.55, 1.6], [0, 0.62, 0], [0, 0, 0], 0.05);
+    un.cyl(k.black, 0.95, 0.95, 0.15, [0, 0.97, 0], [0, 0, 0], 24);
+    this.under = un.build('excavator30-under', false);
+    this.group.add(this.under);
+
+    // ---- upper ----
+    this.upper.position.y = E.upperY;
+    const up = new Builder(1.5);
+    const C = E.cab;
+    // The deck frame, the engine house behind the cab, the counterweight, the tanks right of the boom.
+    up.box(k.darkSteel, [2.6, 0.32, 3.6], [0, 0.2, 0.55], [0, 0, 0], 0.04);
+    up.box(k.yellow, [2.98, 0.95, 2.25], [0, 0.85, 1.05], [0, 0, 0], 0.06);
+    up.box(k.black, [2.98, 1.05, 0.72], [0, 0.56, 2.22], [0, 0, 0], 0.1);
+    up.box(k.yellow, [0.95, 0.95, 1.45], [1.0, 0.85, -0.85], [0, 0, 0], 0.05);
+    up.box(k.yellow, [0.6, 0.5, 1.2], [0.15, 0.6, -0.9], [0, 0, 0], 0.04);
+    up.box(k.grille, [1.4, 0.03, 1.2], [0.55, 1.335, 1.25]);
+    up.box(k.grille, [0.03, 0.6, 0.9], [1.5, 0.85, 1.2]);
+    up.cyl(k.rust, 0.06, 0.06, 0.55, [0.95, 1.6, 0.75]);
+    up.box(k.darkSteel, [0.05, 0.04, 2.0], [1.47, 1.35, -0.1]);
+    // Handrails on the right deck, the step up to it, a mirror on the right and one on the cab.
+    for (const z of [-1.4, -0.3, 0.8, 1.9]) up.rod(k.yellow, [1.42, 1.33, z], [1.42, 1.95, z], 0.02, 6);
+    up.rod(k.yellow, [1.42, 1.95, -1.4], [1.42, 1.95, 1.9], 0.022, 6);
+    up.box(k.darkSteel, [0.45, 0.04, 0.3], [1.25, 0.05, -1.35]);
+    up.rod(k.darkSteel, [1.45, 1.4, -1.5], [1.6, 1.78, -1.55], 0.02, 5);
+    up.box(k.mirror, [0.04, 0.34, 0.26], [1.62, 1.88, -1.55]);
+    up.rod(k.darkSteel, [C.x0 + 0.05, C.roof - 0.2, C.z0 + 0.25], [C.x0 - 0.2, C.roof - 0.05, C.z0 + 0.2], 0.015, 5);
+    up.box(k.mirror, [0.03, 0.3, 0.22], [C.x0 - 0.22, C.roof - 0.1, C.z0 + 0.2]);
+    up.cyl(k.amber, 0.06, 0.06, 0.12, [C.x0 + 0.2, C.roof + 0.07, C.z1 - 0.15]);
+    // The cab: floor, roof, the four corner posts and the door frame, glass all round, a sun visor.
+    const cx = (C.x0 + C.x1) / 2;
+    const cz = (C.z0 + C.z1) / 2;
+    const w = C.x1 - C.x0;
+    const l = C.z1 - C.z0;
+    const h = C.roof - C.floor;
+    up.box(k.darkSteel, [w, 0.06, l], [cx, C.floor - 0.03, cz]);
+    up.box(k.yellow, [w + 0.04, 0.08, l + 0.04], [cx, C.roof + 0.04, cz], [0, 0, 0], 0.02);
+    up.box(k.yellow, [w, 0.42, l], [cx, C.floor - 0.27, cz]);
+    for (const x of [C.x0 + 0.03, C.x1 - 0.03]) for (const z of [C.z0 + 0.03, C.z1 - 0.03]) up.box(k.black, [0.06, h, 0.06], [x, (C.floor + C.roof) / 2, z]);
+    up.box(k.black, [0.05, h, 0.05], [C.x0 + 0.025, (C.floor + C.roof) / 2, C.z0 + 0.9]);
+    up.box(k.black, [w, 0.05, 0.05], [cx, C.floor + 0.55, C.z0 + 0.02]);
+    up.box(k.windscreen, [w - 0.1, h - 0.65, 0.02], [cx, C.floor + 0.55 + (h - 0.6) / 2, C.z0 + 0.01]);
+    up.box(k.glass, [w - 0.1, 0.48, 0.02], [cx, C.floor + 0.29, C.z0 + 0.01]);
+    up.box(k.glass, [0.02, h - 0.12, l - 0.12], [C.x0 + 0.01, (C.floor + C.roof) / 2, cz]);
+    up.box(k.glass, [0.02, h - 0.55, l - 0.12], [C.x1 - 0.01, C.floor + 0.5 + (h - 0.55) / 2, cz]);
+    up.box(k.glass, [w - 0.1, h - 0.7, 0.02], [cx, C.floor + 0.62 + (h - 0.7) / 2, C.z1 - 0.01]);
+    up.box(k.plastic, [w - 0.12, 0.3, 0.02], [cx, C.roof - 0.17, C.z0 + 0.05], [-0.25, 0, 0]);
+    // Inside: the seat, its consoles with the joysticks, the travel levers and pedals, the monitor.
+    const F = C.floor;
+    up.box(k.fabric, [0.5, 0.12, 0.5], [cx, F + 0.45, -0.1], [0, 0, 0], 0.04);
+    up.box(k.fabric, [0.5, 0.65, 0.12], [cx, F + 0.82, 0.18], [-0.15, 0, 0], 0.04);
+    up.box(k.black, [0.3, 0.3, 0.3], [cx, F + 0.24, -0.1]);
+    for (const s of [-1, 1]) {
+      up.box(k.plastic, [0.16, 0.5, 0.7], [cx + s * 0.36, F + 0.35, -0.2], [0, 0, 0], 0.02);
+      up.box(k.plasticLight, [0.18, 0.06, 0.45], [cx + s * 0.36, F + 0.62, -0.3], [0, 0, 0], 0.02);
+    }
+    for (const s of [-1, 1]) up.box(k.black, [0.12, 0.03, 0.3], [cx + s * 0.12, F + 0.04, C.z0 + 0.35], [0.3, 0, 0]);
+    up.box(k.black, [0.22, 0.15, 0.04], [C.x1 - 0.12, F + 0.95, C.z0 + 0.14], [0, -0.5, 0]);
+    up.box(k.lens, [0.19, 0.12, 0.005], [C.x1 - 0.12, F + 0.95, C.z0 + 0.115], [0, -0.5, 0]);
+    this.upper.add(up.build('excavator30-upper', false));
+    // The joysticks: a grip on a short rod, each on a pivot on its console; the travel levers in front.
+    const ctl = (o: Object3D, p: V3, grip: number) => {
+      o.position.set(...p);
+      const b = new Builder(1.5);
+      b.rod(k.black, [0, 0, 0], [0, 0.12, 0], 0.012, 6);
+      b.box(k.black, [0.05, grip, 0.06], [0, 0.12 + grip / 2, 0], [0, 0, 0], 0.02);
+      o.add(b.build('', false));
+      this.upper.add(o);
+    };
+    ctl(this.sticks[0], [cx - 0.36, F + 0.65, -0.42], 0.13);
+    ctl(this.sticks[1], [cx + 0.36, F + 0.65, -0.42], 0.13);
+    ctl(this.travel[0], [cx - 0.12, F + 0.18, C.z0 + 0.3], 0.5);
+    ctl(this.travel[1], [cx + 0.12, F + 0.18, C.z0 + 0.3], 0.5);
+    this.group.add(this.upper);
+
+    // ---- boom: a cranked box section, foot to knee to tip ----
+    this.boom.position.set(...E.foot);
+    const bm = new Builder(1.5);
+    bm.beam(k.yellow, [0, 0, 0], E.knee, 0.5, 0.75, 0.06);
+    bm.beam(k.yellow, E.knee, E.tip, 0.45, 0.62, 0.06);
+    bm.cyl(k.darkSteel, 0.2, 0.2, 0.62, [0, 0, 0], [0, 0, Math.PI / 2]);
+    bm.cyl(k.darkSteel, 0.17, 0.17, 0.55, E.tip, [0, 0, Math.PI / 2]);
+    for (const x of [-0.12, 0.12]) {
+      bm.rod(k.hose, [x, 0.6, -0.8], [x, E.knee[1] + 0.42, E.knee[2]], 0.035, 6);
+      bm.rod(k.hose, [x, E.knee[1] + 0.42, E.knee[2]], [x, E.tip[1] + 0.35, E.tip[2] + 0.3], 0.035, 6);
+    }
+    bm.box(k.black, [0.18, 0.15, 0.13], [0.33, E.knee[1] + 0.2, E.knee[2] + 0.2]);
+    bm.box(k.lens, [0.15, 0.12, 0.01], [0.33, E.knee[1] + 0.2, E.knee[2] + 0.13]);
+    this.boom.add(bm.build('excavator30-boom', false));
+    this.upper.add(this.boom);
+
+    // ---- stick ----
+    this.stick.position.set(...E.tip);
+    const st = new Builder(1.5);
+    st.beam(k.yellow, [0, 0.55, 0.35], E.bucketPin, 0.36, 0.48, 0.05);
+    st.cyl(k.darkSteel, 0.15, 0.15, 0.48, [0, 0, 0], [0, 0, Math.PI / 2]);
+    st.cyl(k.darkSteel, 0.13, 0.13, 0.5, E.bucketPin, [0, 0, Math.PI / 2]);
+    for (const x of [-0.09, 0.09]) st.rod(k.hose, [x, 0.4, 0.42], [x, -0.4, 0.38], 0.03, 6);
+    this.stick.add(st.build('excavator30-stick', false));
+    this.boom.add(this.stick);
+
+    // ---- bucket: the opening faces -Z at 0 ----
+    this.bucket.position.set(...E.bucketPin);
+    const bk = new Builder(1.5);
+    const half = E.bucketWidth / 2;
+    bk.add(
+      k.yellow,
+      prismX(
+        [
+          [0.15, 0.1],
+          [0.18, -0.8],
+          [-0.3, -1.1],
+          [-1.1, -1.0],
+          [-1.15, -0.92],
+          [-0.35, -0.95],
+          [-0.03, -0.7],
+          [-0.03, 0.05],
+        ],
+        -half,
+        half,
+        0.03,
+      ),
+    );
+    for (const s of [-1, 1]) bk.add(k.yellow, prismX(E.bucketSide, s < 0 ? -half - 0.05 : half, s < 0 ? -half : half + 0.05));
+    for (let i = 0; i < 5; i++) bk.box(k.wornSteel, [0.1, 0.09, 0.28], [-0.56 + i * 0.28, -0.96, -1.22], [0.12, 0, 0]);
+    bk.box(k.wornSteel, [E.bucketWidth, 0.05, 0.12], [0, -0.97, -1.08]);
+    for (const s of [-1, 1]) bk.box(k.wornSteel, [0.07, 0.26, 0.3], [s * (half + 0.03), -0.85, -0.95], [0.4, 0, 0]);
+    bk.cyl(k.darkSteel, 0.13, 0.13, 0.5, [0, 0, 0], [0, 0, Math.PI / 2]);
+    this.bucket.add(bk.build('excavator30-bucket', false));
+    this.stick.add(this.bucket);
+
+    // ---- cylinders: two lifting the boom, one on the stick, one on the bucket; each sized for its pins' travel ----
+    const pin = (parent: Object3D, p: V3) => {
+      const o = new Object3D();
+      o.position.set(...p);
+      parent.add(o);
+      return o;
+    };
+    const fit = (a: Object3D, b: Object3D, joint: 'boom' | 'stick' | 'bucket') => {
+      // The pins' distance over the joint's travel: the barrel a little under the closest, the rod to the furthest.
+      let lo = Infinity;
+      let hi = 0;
+      const pa = new Vector3();
+      const pb = new Vector3();
+      for (let i = 0; i <= 24; i++) {
+        const t = E[joint][0] + ((E[joint][1] - E[joint][0]) * i) / 24;
+        this.setJoints(0, joint === 'boom' ? t : 0, joint === 'stick' ? t : 0, joint === 'bucket' ? t : 0, false);
+        const d = pa.setFromMatrixPosition(a.matrixWorld).distanceTo(pb.setFromMatrixPosition(b.matrixWorld));
+        lo = Math.min(lo, d);
+        hi = Math.max(hi, d);
+      }
+      const barrel = lo - 0.08;
+      return [barrel, hi - barrel + 0.15] as const;
+    };
+    const strut = (a: Object3D, b: Object3D, joint: 'boom' | 'stick' | 'bucket', r: number, name: string) => {
+      const [barrel, rod] = fit(a, b, joint);
+      this.struts.push(new Strut(k, this.group, a, b, r, barrel, rod, name));
+    };
+    for (const x of [-0.32, 0.32]) strut(pin(this.upper, [0.15 + x, 0.45, -1.2]), pin(this.boom, [x, 1.6, -2.8]), 'boom', 0.1, x < 0 ? 'boom-left' : 'boom-right');
+    strut(pin(this.boom, [0, 2.75, -2.7]), pin(this.stick, [0, 0.62, 0.42]), 'stick', 0.1, 'stick');
+    strut(pin(this.stick, [0, 0.35, 0.25]), pin(this.bucket, [0, 0.32, 0.28]), 'bucket', 0.085, 'bucket');
+    this.setPose(0, 0, 0, 0);
+  }
+
+  /** Set the joints without moving the cylinders (used while sizing them). */
+  private setJoints(swing: number, boom: number, stick: number, bucket: number, struts = true): void {
+    this.upper.rotation.y = swing;
+    this.boom.rotation.x = boom;
+    this.stick.rotation.x = stick;
+    this.bucket.rotation.x = bucket;
+    this.group.updateMatrixWorld(true);
+    if (struts) for (const s of this.struts) s.update();
+  }
+
+  /** Each joint, clamped to its travel (swing unlimited). */
+  setPose(swing: number, boom: number, stick: number, bucket: number): void {
+    const c = (v: number, r: [number, number]) => Math.min(r[1], Math.max(r[0], v));
+    this.setJoints(swing, c(boom, EX30.boom), c(stick, EX30.stick), c(bucket, EX30.bucket));
+  }
+
+  get pose(): [number, number, number, number] {
+    return [this.upper.rotation.y, this.boom.rotation.x, this.stick.rotation.x, this.bucket.rotation.x];
+  }
+
+  /** The middle tooth's tip in the group's parent frame. */
+  toothTip(out = new Vector3()): Vector3 {
+    return out.set(...EX30.tooth).applyMatrix4(this.bucket.matrixWorld);
+  }
+
+  /** Its working range over its joints' travel, as a spec sheet draws it (see vehicles.ts Excavator.workRange). */
+  workRange(): { reach: number; height: number; depth: number; dump: number } {
+    const keep = this.pose;
+    const g = (a: [number, number], n: number) => Array.from({ length: n + 1 }, (_, i) => a[0] + ((a[1] - a[0]) * i) / n);
+    const inv = this.group.matrixWorld.clone().invert();
+    const tip = new Vector3();
+    const v = new Vector3();
+    let reach = 0;
+    let height = -Infinity;
+    let depth = Infinity;
+    let dump = -Infinity;
+    const shell = this.bucket.children[0];
+    for (const boom of g(EX30.boom, 24))
+      for (const stick of g(EX30.stick, 24)) {
+        for (const bucket of g(EX30.bucket, 12)) {
+          this.setJoints(0, boom, stick, bucket, false);
+          this.toothTip(tip).applyMatrix4(inv);
+          reach = Math.max(reach, Math.hypot(tip.x, tip.z));
+          height = Math.max(height, tip.y);
+          depth = Math.min(depth, tip.y);
+        }
+        this.setJoints(0, boom, stick, EX30.bucket[0], false);
+        let low = Infinity;
+        for (const o of shell.children) {
+          const pos = (o as Mesh).geometry.getAttribute('position');
+          const m = inv.clone().multiply((o as Mesh).matrixWorld);
+          for (let i = 0; i < pos.count; i += 2) low = Math.min(low, v.fromBufferAttribute(pos, i).applyMatrix4(m).y);
+        }
+        dump = Math.max(dump, low);
+      }
+    this.setPose(...keep);
+    return { reach, height, depth: -depth, dump };
+  }
+
+  /** Its sizes as the class's spec sheets give them (m; reference.ts, EXC30_REF). */
+  sizes(): Record<'trackLength' | 'width' | 'gauge' | 'tailSwing' | 'cabTop' | 'clearance' | 'boom' | 'stick' | 'reach' | 'digHeight' | 'digDepth' | 'dumpHeight' | 'bucket' | 'eye', number> {
+    const box = new Box3();
+    for (const o of this.under.children) {
+      const g = (o as Mesh).geometry;
+      g.computeBoundingBox();
+      box.union(g.boundingBox as Box3);
+    }
+    const shell = this.upper.children[0];
+    const v = new Vector3();
+    let tail = 0;
+    let top = 0;
+    for (const o of shell.children) {
+      const pos = (o as Mesh).geometry.getAttribute('position');
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i);
+        if (v.z > 0) tail = Math.max(tail, Math.hypot(v.x, v.z));
+        top = Math.max(top, v.y);
+      }
+    }
+    const w = this.workRange();
+    const r = (x: number) => Math.round(x * 1000) / 1000;
+    return {
+      trackLength: r(box.max.z - box.min.z),
+      width: r(box.max.x - box.min.x),
+      gauge: EX30.gauge,
+      tailSwing: r(tail),
+      cabTop: r(EX30.upperY + top),
+      clearance: EX30.upperY + 0.03,
+      boom: r(Math.hypot(EX30.tip[1], EX30.tip[2])),
+      stick: r(Math.hypot(EX30.bucketPin[1], EX30.bucketPin[2])),
+      reach: r(w.reach),
+      digHeight: r(w.height),
+      digDepth: r(w.depth),
+      dumpHeight: r(w.dump),
+      bucket: r(EX30_BUCKET_M3),
+      eye: r(EX30.upperY + EX30_EYE[1]),
+    };
+  }
+}

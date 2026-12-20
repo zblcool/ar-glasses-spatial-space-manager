@@ -170,6 +170,30 @@ export const EXC_REF = {
 
 export type ExcDims = { [K in keyof typeof EXC_REF]: number };
 
+/**
+ * The 30 t class hydraulic excavator you drive (excavator30.ts): spans for 28–32 t machines with a
+ * boom of about 6 m and a stick of about 3 m. Where a figure is quoted it is from one machine's spec
+ * sheet (a 6.45 m boom: 10.49 m reach and 6.81 m depth with a 2.63 m stick, 7.39 m depth with a
+ * 3.23 m stick); the other spans are estimates for the class, to be narrowed with the sheets of the
+ * machines the user's site runs.
+ */
+export const EXC30_REF = {
+  trackLength: { label: 'crawler length overall', lo: 4.6, hi: 5.1, unit: 'm', source: 'estimate for the class (about 4.9 m)' },
+  width: { label: 'width over 600 mm shoes', lo: 3.0, hi: 3.4, unit: 'm', source: 'estimate for the class (about 3.2 m)' },
+  gauge: { label: 'track gauge (shoe centres)', lo: 2.5, hi: 2.7, unit: 'm', source: 'estimate for the class (about 2.6 m)' },
+  tailSwing: { label: 'tail swing radius', lo: 2.85, hi: 3.25, unit: 'm', source: 'estimate for the class (about 3.0 m)' },
+  cabTop: { label: 'height to the top of the cab', lo: 2.95, hi: 3.25, unit: 'm', source: 'estimate for the class (about 3.1 m)' },
+  clearance: { label: 'counterweight clearance', lo: 1.0, hi: 1.25, unit: 'm', source: 'estimate for the class (about 1.1 m)' },
+  boom: { label: 'boom length (pin to pin)', lo: 5.85, hi: 6.5, unit: 'm', source: 'one sheet: 6.45 m; estimate 5.85–6.5 m for the class' },
+  stick: { label: 'stick length (pin to pin)', lo: 2.5, hi: 3.25, unit: 'm', source: 'one sheet: 2.63 and 3.23 m' },
+  reach: { label: 'maximum digging reach', lo: 10.2, hi: 11.2, unit: 'm', source: 'one sheet: 10.49 m (2.63 m stick); longer with a 3.1 m stick' },
+  digHeight: { label: 'maximum digging height', lo: 9.5, hi: 10.6, unit: 'm', source: 'estimate for the class (about 10 m)' },
+  digDepth: { label: 'maximum digging depth', lo: 6.6, hi: 7.5, unit: 'm', source: 'one sheet: 6.81 m (2.63 m stick), 7.39 m (3.23 m stick)' },
+  dumpHeight: { label: 'maximum dumping height', lo: 6.5, hi: 7.4, unit: 'm', source: 'estimate for the class (about 7 m)' },
+  bucket: { label: 'bucket capacity (heaped)', lo: 1.2, hi: 2.0, unit: 'm3', source: 'estimate for the class (general-purpose buckets about 1.3–1.9 m3)' },
+  eye: { label: 'seated eye over the ground', lo: 2.55, hi: 2.85, unit: 'm', source: 'estimate: cab floor about 1.5 m up, eye about 1.2 m above it' },
+} satisfies Record<string, RefRange>;
+
 /** Figures within the class's span. */
 export function compareRanges<T extends Record<string, RefRange>>(ref: T, model: { [K in keyof T]: number }): Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }> {
   return Object.entries(ref).map(([key, f]) => {
