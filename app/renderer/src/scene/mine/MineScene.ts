@@ -34,7 +34,7 @@ import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
 import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, BODY, buildAdt, TRUCK_DIMS, TRUCK_RANGES, type AdtModel, type TruckState } from './adt';
 import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, LIFT_MAX, LIFT_MIN, TILT_MAX, type Dozer } from './dozer';
-import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, HAUL_REF, LOADER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
+import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, EXC_REF, HAUL_REF, LOADER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
 import { fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
 import { Turbo } from './exhaust';
@@ -45,7 +45,7 @@ import { GLARE, Kit, RETRO, SUN_MAP } from './materials';
 import { CabMount, DOZER_MOUNT, TRUCK_MOUNT } from './mount';
 import { Props } from './props';
 import { SpillRocks } from './spill';
-import { TRUCK, truckSideAt, type Strut } from './vehicles';
+import { EXC, EXC_PASSES, TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
@@ -811,6 +811,14 @@ export class MineScene {
     });
   }
 
+  /**
+   * Dev: the excavator at the pad against its class (sizes and working range, measured on the model),
+   * how many passes fill a truck, and its bucket against the truck it loads through a whole cycle.
+   */
+  excDims(): { dims: Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }>; passes: number; dump: ReturnType<Traffic['dumpCheck']> } {
+    return { dims: compareRanges(EXC_REF, this.traffic.exc.sizes()), passes: EXC_PASSES, dump: this.traffic.dumpCheck() };
+  }
+
   /** Dev: the dozer's counted parts (track shoes, rollers) against the reference. */
   parts(): Array<{ key: string; label: string; model: number; ref: number; ok: boolean }> {
     return compareParts(DOZER_PART_REF, DOZER_PARTS);
@@ -962,7 +970,8 @@ export class MineScene {
   /**
    * Dev: each machine's hydraulic cylinders over its whole range (the dozer's blade lifted and tilted
    * both ways and its ripper down; the truck's body tipped and its hitch turned both ways; the loader's
-   * arms and bucket over their travel and its frames turned): each cylinder's pins nearest and furthest
+   * arms and bucket over their travel and its frames turned; the excavator's boom, stick and bucket
+   * over theirs): each cylinder's pins nearest and furthest
    * apart (m) against its barrel and rod, its stroke at both (0 fully in .. 1 fully out), and the
    * loader's Z-bar link's length, which should not change. Each machine is put back after.
    */
@@ -1018,6 +1027,15 @@ export class MineScene {
     for (const phi of grid(-0.7, 0.7, 6)) lp.push(() => ld.pins(ARM_LOW, 0, phi));
     track('loader', ld.struts, lp);
     ld.pins(ld.arm, ld.tilt, ld.yawF - ld.yawR);
+    // The excavator at the pad: each joint over its travel (each cylinder works one joint).
+    const ex = this.traffic.exc;
+    const keep: [number, number, number, number] = [ex.upper.rotation.y, ex.boom.rotation.x, ex.stick.rotation.x, ex.bucket.rotation.x];
+    const xp: Array<() => void> = [];
+    for (const a of grid(...EXC.boom, 16)) xp.push(() => ex.setPose(0, a, 0, 0));
+    for (const a of grid(...EXC.stick, 16)) xp.push(() => ex.setPose(0, 0, a, 0));
+    for (const a of grid(...EXC.bucket, 16)) xp.push(() => ex.setPose(0, 0, 0, a));
+    track('excavator', ex.struts, xp);
+    ex.setPose(...keep);
     return { cylinders: out, link: [r(lmin), r(lmax)], linkLength: r(ZBAR_LINK) };
   }
 

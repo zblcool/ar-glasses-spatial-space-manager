@@ -150,6 +150,26 @@ export const HAUL_REF = {
   loadingHeight: { label: 'loading height, empty (body side over the rear axle)', lo: 5.85, hi: 6.3, unit: 'm', source: 'four sheets of the class: 5.87, 6.18, 6.19 and 6.28 m' },
 } satisfies Record<string, RefRange>;
 
+/**
+ * The excavator at the pad (a 250 t class hydraulic backhoe with its mining boom and stick, the class
+ * that loads 180–230 t trucks). Spans of the spec sheets of two or three machines of the class; the
+ * working range is for an 8.6 m boom and a 4.0 m stick, and moves with the boom and stick fitted.
+ */
+export const EXC_REF = {
+  trackLength: { label: 'crawler length overall', lo: 7.5, hi: 8.2, unit: 'm', source: 'a machine of the class: 7.914 m (6.00 m of it on the ground)' },
+  width: { label: 'width over the crawlers', lo: 5.8, hi: 6.5, unit: 'm', source: 'a machine of the class: 6.00 m' },
+  gauge: { label: 'track gauge (shoe centres)', lo: 4.8, hi: 5.3, unit: 'm', source: 'a machine of the class: about 5.0 m' },
+  tailSwing: { label: 'tail swing radius (rear of the counterweight)', lo: 6.1, hi: 6.7, unit: 'm', source: 'two machines of the class: 6.29 and 6.52 m' },
+  cabTop: { label: 'height to the top of the cab', lo: 7.3, hi: 8.0, unit: 'm', source: 'a machine of the class: 7.48 m (with its falling-object guard), 7.92 m on another sheet' },
+  reach: { label: 'maximum digging reach', lo: 15.6, hi: 17.0, unit: 'm', source: 'two sheets of the class, 8.6 m boom and 4.0 m stick: 16.2 and 16.34 m' },
+  digHeight: { label: 'maximum digging height', lo: 13.3, hi: 14.6, unit: 'm', source: 'two sheets of the class: 13.73 and 14.1 m' },
+  digDepth: { label: 'maximum digging depth', lo: 7.5, hi: 8.6, unit: 'm', source: 'two sheets of the class: 7.9 and 8.19 m' },
+  dumpHeight: { label: 'maximum dumping height', lo: 8.3, hi: 10.2, unit: 'm', source: 'three sheets of the class: 8.37, 9.0 and 10.1 m' },
+  bucket: { label: 'bucket capacity (heaped)', lo: 15.0, hi: 17.0, unit: 'm3', source: 'two machines of the class: 15.7 and 16.5 m3' },
+} satisfies Record<string, RefRange>;
+
+export type ExcDims = { [K in keyof typeof EXC_REF]: number };
+
 /** Figures within the class's span. */
 export function compareRanges<T extends Record<string, RefRange>>(ref: T, model: { [K in keyof T]: number }): Array<{ key: string; label: string; model: number; lo: number; hi: number; unit: string; ok: boolean }> {
   return Object.entries(ref).map(([key, f]) => {

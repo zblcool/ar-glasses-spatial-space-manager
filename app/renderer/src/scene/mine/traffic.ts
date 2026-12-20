@@ -7,6 +7,7 @@ import {
   LinearFilter,
   Matrix4,
   Mesh,
+  type Object3D,
   MeshBasicMaterial,
   MeshStandardMaterial,
   PlaneGeometry,
@@ -23,7 +24,7 @@ import type { Kit } from './materials';
 import { rng, Simplex } from './noise';
 import { PAD, type Terrain } from './terrain';
 import { boxesOverlap, type Obstacle } from './vehicle';
-import { Excavator, loadGeometry, truckBody, TRUCK, wheelParts } from './vehicles';
+import { Excavator, EXC_PASSES, loadGeometry, truckBody, truckSideAt, TRUCK, wheelParts } from './vehicles';
 
 const LANE = 4;
 const N_TRUCKS = 6;
@@ -155,22 +156,39 @@ const TRACK_HX = 3;
 
 /** Excavator loading cycle: [time, swing (0 = dig, 1 = truck), boom, stick, bucket]. */
 const CYCLE: Array<[number, number, number, number, number]> = [
-  [0, 0, -0.2, 1.35, -1.15],
-  [5, 0, -0.05, 0.05, 1.5],
-  [8, 0.15, 0.5, -0.1, 1.2],
-  [13, 1, 0.85, -0.15, 0.85],
-  [15, 1, 0.85, -0.05, -1.4],
-  [16.5, 1, 0.8, 0.0, -1.4],
-  [22, 0.05, 0.1, 0.9, -0.9],
-  [24, 0, -0.2, 1.35, -1.15],
+  // Bucket open at the foot of the pile, reached out; crowded in and curled full along the ground.
+  [0, 0, 0.1, 0.45, -0.8],
+  [5, 0, 0.0, -0.2, 1.5],
+  // Lifted as it swings, high enough to pass over the truck's side; tipped out over its middle.
+  [8, 0.15, 0.4, -0.1, 1.3],
+  [10.5, 0.45, 0.7, 0.3, 1.25],
+  [13, 1, 0.72, 0.5, 1.2],
+  [15, 1, 0.72, 0.55, -1.0],
+  [16.5, 1, 0.7, 0.55, -1.0],
+  // Swung back clear of the truck before the boom comes down, lowered, opened for the next pass.
+  [18.5, 0.4, 0.72, 0.5, 0.2],
+  [22, 0.05, 0.15, 0.4, -0.4],
+  [24, 0, 0.1, 0.45, -0.8],
 ];
 const CYCLE_T = 24;
 const DUMP_T = 14.4;
 
+/** The cycle's pose at t (s): [swing fraction, boom, stick, bucket], eased between the keys. */
+function cyclePose(t: number): [number, number, number, number] {
+  let i = 0;
+  while (i < CYCLE.length - 2 && CYCLE[i + 1][0] <= t) i++;
+  const k0 = CYCLE[i];
+  const k1 = CYCLE[i + 1];
+  const f = (t - k0[0]) / (k1[0] - k0[0]);
+  const e = f * f * (3 - 2 * f);
+  const L = (j: number) => k0[j] + (k1[j] - k0[j]) * e;
+  return [L(1), L(2), L(3), L(4)];
+}
+
 /**
  * Haul trucks running the pit's road (down the ramp past the dozer's bench,
  * along it behind the dozer, down to the loading pad, back up loaded), and the
- * excavator loading them three passes a truck.
+ * excavator loading them, EXC_PASSES passes a truck (its bucket against their payload).
  */
 export class Traffic {
   readonly group = new Group();
@@ -181,7 +199,7 @@ export class Traffic {
   private readonly wheels: InstancedMesh[] = [];
   private readonly loads: InstancedMesh;
   private readonly shadows: InstancedMesh;
-  private readonly exc: Excavator;
+  readonly exc: Excavator;
   private readonly swingToTruck: number;
   private readonly swingIdle: number;
   private excT = 0;
@@ -462,8 +480,11 @@ export class Traffic {
         tr.s = this.loadS;
       }
       if (tr.s >= route.length) {
+        // Out of the pit to the crusher and back: five to seven minutes, which matches the six trucks
+        // to the excavator (a truck every 2.5 min or so against its 2.8 min to load one; at most about
+        // one waits). A shorter trip queued two to four under it all the time.
         tr.state = 'away';
-        tr.timer = 15 + Math.random() * 25;
+        tr.timer = 300 + Math.random() * 120;
       }
     }
     // The excavator holds still while the dozer works close to it.
@@ -632,7 +653,7 @@ export class Traffic {
       const at = this.exc.bucketPoint(new Vector3());
       this.dust.burst(at, truck ? 10 : 6, 3, 3, 0.22);
       if (truck) {
-        truck.load = Math.min(1, truck.load + 1 / 3 + 1e-3);
+        truck.load = Math.min(1, truck.load + 1 / EXC_PASSES + 1e-3);
         this.passes++;
       }
     }
@@ -645,17 +666,53 @@ export class Traffic {
       }
     }
     if (this.excT > 2 && this.excT < 5 && Math.random() < dt * 3) this.dust.burst(this.exc.bucketPoint(new Vector3()), 1, 2, 2.2, 0.16);
-    // Interpolate the pose.
-    const t = this.excT;
-    let i = 0;
-    while (i < CYCLE.length - 2 && CYCLE[i + 1][0] <= t) i++;
-    const k0 = CYCLE[i];
-    const k1 = CYCLE[i + 1];
-    const f = (t - k0[0]) / (k1[0] - k0[0]);
-    const e = f * f * (3 - 2 * f);
-    const L = (j: number) => k0[j] + (k1[j] - k0[j]) * e;
-    const swingTo = truck ? this.swingToTruck : this.swingIdle;
-    this.exc.setPose(L(1) * swingTo, L(2), L(3), L(4));
+    const [sw, boom, stick, bucket] = cyclePose(this.excT);
+    this.exc.setPose(sw * (truck ? this.swingToTruck : this.swingIdle), boom, stick, bucket);
+  }
+
+  /**
+   * Dev: the excavator loading a truck parked at the loading point, through its whole cycle (swung
+   * to the truck): how near its bucket comes to the body's sides (or the canopy) where it is over
+   * them (m, and when in the cycle), and at the dump where its mouth is in the truck's frame
+   * (x right, y up, z back) and whether that is over the body. Its pose is put back.
+   */
+  dumpCheck(): { clear: number; clearAt: number; mouth: [number, number, number]; inBody: boolean } {
+    const e = this.exc;
+    const keep: [number, number, number, number] = [e.upper.rotation.y, e.boom.rotation.x, e.stick.rotation.x, e.bucket.rotation.x];
+    const f = this.route.at(this.loadS + 3.3, new Vector3());
+    const r = this.route.at(this.loadS - 3.3, new Vector3());
+    const truck = new Matrix4().lookAt(r, f, new Vector3(0, 1, 0)).setPosition(f.clone().add(r).multiplyScalar(0.5)).invert();
+    const fromWorld = this.group.matrixWorld.clone().invert();
+    const shell = e.bucket.getObjectByName('excavator-bucket') as Object3D;
+    const v = new Vector3();
+    let clear = Infinity;
+    let clearAt = 0;
+    // The whole cycle, a tenth of a second at a time: the bucket never comes down into the truck.
+    for (let t = 0; t < CYCLE_T; t += 0.1) {
+      const [sw, boom, stick, bucket] = cyclePose(t);
+      e.setPose(sw * this.swingToTruck, boom, stick, bucket);
+      // Bucket -> traffic frame -> truck frame.
+      const toTruck = truck.clone().multiply(fromWorld).multiply(shell.matrixWorld);
+      for (const o of shell.children) {
+        const pos = (o as Mesh).geometry.getAttribute('position');
+        const mo = toTruck.clone().multiply(o.matrix);
+        for (let i = 0; i < pos.count; i += 2) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(mo);
+          if (Math.abs(v.x) > 3.8 || v.z > 6.7 || v.z < -7) continue;
+          const c = v.y - (v.z < -3.75 ? 6.7 : truckSideAt(v.z));
+          if (c < clear) {
+            clear = c;
+            clearAt = t;
+          }
+        }
+      }
+    }
+    const [sw, boom, stick, bucket] = cyclePose(DUMP_T);
+    e.setPose(sw * this.swingToTruck, boom, stick, bucket);
+    const mouth = e.bucketPoint(new Vector3()).applyMatrix4(fromWorld).applyMatrix4(truck);
+    e.setPose(...keep);
+    const q = (n: number) => Math.round(n * 100) / 100;
+    return { clear: q(clear), clearAt: q(clearAt), mouth: [q(mouth.x), q(mouth.y), q(mouth.z)], inBody: Math.abs(mouth.x) < 3.48 && mouth.z > -3.6 && mouth.z < 6.7 };
   }
 
   private place(dt: number, f: Vector3, r: Vector3): void {

@@ -45,6 +45,7 @@ export async function realism(page, r) {
   await stance(page, r);
   await loaderDims(page, r);
   await haulDims(page, r);
+  await excDims(page, r);
   await cylinders(page, r);
   await silhouettes(page, r);
   await cabLight(page, r);
@@ -209,11 +210,30 @@ async function haulDims(page, r) {
   );
 }
 
+/**
+ * The excavator at the pad against its class (a 250 t backhoe), from two or three spec sheets: its
+ * crawlers, tail swing, cab top, working range (reach, digging height and depth, dumping height) and
+ * bucket; the passes that fill a truck from that bucket; and its bucket through a whole loading cycle,
+ * never down into the truck it loads, and over the truck's body when it tips.
+ */
+async function excDims(page, r) {
+  const { dims, passes, dump } = await page.evaluate(() => window.__vow.mine.excDims());
+  const off = dims.filter((d) => !d.ok);
+  const f = (k) => dims.find((d) => d.key === k).model.toFixed(2);
+  r.check(
+    dims.length === 10 && off.length === 0,
+    `excavator: all ten figures within its class (reach ${f('reach')} m, dumping height ${f('dumpHeight')} m, tail swing ${f('tailSwing')} m, cab top ${f('cabTop')} m, bucket ${f('bucket')} m3)`,
+    J(off.length ? off : dims),
+  );
+  r.check(passes >= 6 && passes <= 8, `excavator: ${passes} passes fill a truck (its bucket at 1.8 t/m3 against a 200 t payload)`, J({ passes }));
+  r.check(dump.clear > 0.5 && dump.inBody, `excavator: through its whole cycle its bucket stays ${dump.clear.toFixed(2)} m or more above the truck's sides, and tips over the body`, J(dump));
+}
+
 async function cylinders(page, r) {
   const s = await page.evaluate(() => window.__vow.mine.cylinderSweep());
   const bad = s.cylinders.filter((c) => !(c.stroke[0] >= 0 && c.stroke[1] <= 1 && c.rod <= c.barrel && c.max - c.min > 0.15));
   const names = s.cylinders.map((c) => `${c.machine} ${c.name} ${c.stroke[0]}–${c.stroke[1]}`);
-  r.check(s.cylinders.length === 15 && bad.length === 0, `all ${s.cylinders.length} cylinders keep their rods within the stroke over the machines' whole range of movement (rods fit inside the barrels when closed)`, J({ bad, names }));
+  r.check(s.cylinders.length === 19 && bad.length === 0, `all ${s.cylinders.length} cylinders keep their rods within the stroke over the machines' whole range of movement (rods fit inside the barrels when closed)`, J({ bad, names }));
   const hoist = s.cylinders.find((c) => c.name === 'hoist R');
   const lift = s.cylinders.find((c) => c.name === 'blade lift R');
   r.check(hoist.max - hoist.min > 1.7 && lift.max - lift.min > 0.9, `the long strokes are long: truck hoist ${(hoist.max - hoist.min).toFixed(2)} m, dozer blade lift ${(lift.max - lift.min).toFixed(2)} m`, J({ hoist, lift }));
