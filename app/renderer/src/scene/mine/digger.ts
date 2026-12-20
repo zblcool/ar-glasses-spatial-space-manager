@@ -63,6 +63,11 @@ export interface DigSoil {
   hard(x: number, z: number): number;
   /** `vol` m^3 (loose) weighing `mass` t of `soil` let go at p: into the truck under it, or onto the ground. */
   pour(p: Vector3, vol: number, mass: number, soil: number): void;
+  /**
+   * How far (m) the deepest of these points (world) is into something solid the bucket can't go through
+   * (the truck's sides, headboard and floor); 0 where none is.
+   */
+  solid?(pts: Vector3[]): number;
 }
 
 export interface DigControls {
@@ -75,7 +80,7 @@ export interface DigControls {
   right: number;
 }
 
-export type DigBlocked = null | 'edge' | 'steep' | 'machine' | 'ground';
+export type DigBlocked = null | 'edge' | 'steep' | 'machine' | 'ground' | 'truck';
 
 export class Digger {
   x = 0;
@@ -241,6 +246,7 @@ export class Digger {
     // won't go (it's full, or it's rock) stops the move, as does anything else under the teeth.
     this.grounded = false;
     const before = this.toothDepth(model, w);
+    const solidWas = soil?.solid ? soil.solid(this.hull(model)) : 0;
     const was = this.tipWas.copy(this.tip);
     this.pose(model);
     let cut = 0;
@@ -304,6 +310,21 @@ export class Digger {
       this.shake = Math.max(this.shake, 0.08 * Math.min(1, Math.abs(c.boom) + Math.abs(c.stick) + Math.abs(c.bucket)));
       this.pose(model);
     } else if (depth > -0.02) this.grounded = true;
+    // The truck's sides: the bucket stops against them (it doesn't go through the steel), and lifts clear.
+    if (!stop && soil?.solid && moved) {
+      const into = soil.solid(this.hull(model));
+      if (into > 0.02 && into > solidWas + 1e-4) {
+        [this.swing, this.boom, this.stick, this.bucket] = keep;
+        r.swing = 0;
+        r.boom = Math.max(0, r.boom);
+        r.stick *= 0.2;
+        r.bucket *= 0.2;
+        this.blocked = 'truck';
+        this.bumps++;
+        this.shake = Math.max(this.shake, 0.12 * Math.min(1, Math.abs(c.swing) + Math.abs(c.boom) + Math.abs(c.stick) + Math.abs(c.bucket)));
+        this.pose(model);
+      }
+    }
     // How fast it is cutting (smoothed): for the engine and the sound.
     this.cutRate += (cut / Math.max(dt, 1e-4) - this.cutRate) * Math.min(1, dt * 8);
 
@@ -451,6 +472,22 @@ export class Digger {
   }
 
   private readonly sBuf = new Float32Array(16);
+  /** Times the bucket has met the truck's sides (and stopped). */
+  bumps = 0;
+  private readonly hullPts = Array.from({ length: 21 }, () => new Vector3());
+  /** The bucket's outline (side profile and teeth) at its middle and both side plates, world. */
+  private hull(model: Excavator30): Vector3[] {
+    const P = model.outline(this.outlinePts);
+    const m = model.upper.matrixWorld.elements;
+    const sl = Math.hypot(m[0], m[1], m[2]) || 1;
+    const h = this.hullPts;
+    for (let i = 0; i < P.length; i++)
+      for (let k = 0; k < 3; k++) {
+        const o = ((k - 1) * HALF_W) / sl;
+        h[i * 3 + k].set(P[i].x + m[0] * o, P[i].y + m[1] * o, P[i].z + m[2] * o);
+      }
+    return h;
+  }
   private readonly tipWas = new Vector3();
   /** What stood above the bucket that would not go in, at the last pose it was allowed (m^3). */
   private refusedWas = 0;

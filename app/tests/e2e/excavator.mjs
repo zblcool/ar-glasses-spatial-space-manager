@@ -314,5 +314,91 @@ export async function excavator(page, r) {
     `tipped out over the truck's body: its payload goes up ${dig.truck.payload.toFixed(2)} t (the bucket held ${dig.before.mass.toFixed(2)} t) and the load shows in it`,
     J(dig.truck),
   );
+  // The truck's side is steel: moved so the bucket hangs over its side, the boom lowered, the bucket stops on
+  // the side's top (it doesn't go through) and the card says to lift it clear; raised, it comes free.
+  const side = await page.evaluate(async () => {
+    const { BODY } = await import('/src/scene/mine/adt.ts');
+    const mine = window.__vow.mine;
+    const d = mine.digger;
+    const k = mine.truck;
+    const cam = window.__vow.camera;
+    const run = (c, s) => {
+      mine.drive(c);
+      mine.simulate(cam, s);
+    };
+    const body = mine.adt.group.getObjectByName('adt-body');
+    const V = mine.ex30.mouth().constructor;
+    // The bucket brought down to half a metre over the side's top (set, not driven), then the truck moved
+    // so that its side is under the middle of the bucket.
+    const top = body.localToWorld(new V(BODY.inner + 0.05, BODY.side, -2)).y;
+    while (d.boom > -0.5 && mine.ex30.toothTip().y > top + 0.5) {
+      d.boom -= 0.01;
+      run(null, 0.02);
+    }
+    const yaw = k.yawF;
+    let tx = k.x;
+    let tz = k.z;
+    for (let i = 0; i < 4; i++) {
+      const mouth = mine.ex30.mouth();
+      const c = body.localToWorld(new V(BODY.inner + 0.05, 1, -2));
+      tx += mouth.x - c.x;
+      tz += mouth.z - c.z;
+      k.place(tx, tz, yaw, mine.world);
+      mine.truckLeft = mine.t;
+      run(null, 0.2);
+    }
+    const b0 = d.bumps;
+    const p0 = k.payload;
+    const boom0 = d.boom;
+    let deepest = 0;
+    let blocked = false;
+    let card = [];
+    for (let i = 0; i < 15; i++) {
+      run({ lift: -1 }, 0.2);
+      deepest = Math.max(deepest, mine.digSoil.solid(d.hull(mine.ex30)));
+      if (d.blocked === 'truck') {
+        blocked = true;
+        card = mine.gs.card.lines.map((l) => l.text);
+      }
+    }
+    const held = { boom: d.boom, tipY: mine.ex30.toothTip().y };
+    run({ lift: 1 }, 1);
+    run(null, 0.2);
+    return { blocked, bumps: d.bumps - b0, deepest, card, boom0, held, freed: { boom: d.boom, blocked: d.blocked }, payload: k.payload - p0, top };
+  });
+  r.check(
+    side.blocked && side.bumps > 0 && side.deepest < 0.05 && side.held.boom < side.boom0 && side.payload === 0 && side.card.some((l) => /truck's side/.test(l)),
+    `lowered onto the truck's side, the bucket stops on it (at most ${(side.deepest * 100).toFixed(0)} mm into the steel) and the card says to lift it clear`,
+    J(side),
+  );
+  r.check(side.freed.boom > side.held.boom + 0.1 && side.freed.blocked !== 'truck', 'raised, it comes free of the side', J(side.freed));
+
+  // The cab monitor: the rear camera (on the counterweight) and the right one (on the deck's rail) show the
+  // ground the seat can't see; drawn while the monitor is in view, not when looking away.
+  await page.evaluate(() => Object.assign(window.__vow.mock, { yaw: -20, pitch: -12 }));
+  await frames(page, 4);
+  const camA = await page.evaluate(() => window.__vow.mine.digCams().drawn);
+  await frames(page, 10);
+  const cams = await page.evaluate(() =>
+    window.__vow.mine.digCams([
+      { name: 'behind', back: 6, right: 0 },
+      { name: 'right', back: 0, right: 5 },
+      { name: 'ahead', back: -7, right: -1 },
+      { name: 'left', back: 0, right: -5 },
+    ]),
+  );
+  await page.evaluate(() => Object.assign(window.__vow.mock, { yaw: 160, pitch: 0 }));
+  await frames(page, 4);
+  const camB = await page.evaluate(() => window.__vow.mine.digCams().drawn);
+  await frames(page, 10);
+  const camC = await page.evaluate(() => window.__vow.mine.digCams().drawn);
+  await page.evaluate(() => Object.assign(window.__vow.mock, { yaw: 0, pitch: 0 }));
+  const s = cams.sees;
+  r.check(
+    s.behind.join() === 'rear' && s.right.join() === 'right' && !s.ahead.length && !s.left.length && cams.spread.every((v) => v > 0.05),
+    'the cab monitor shows the rear camera (ground 6 m behind the counterweight) and the right one (5 m off the right side), pictures not blank',
+    J(cams),
+  );
+  r.check(cams.drawn - camA >= 6 && camC === camB, `the monitor is drawn live while looked at (${cams.drawn - camA} pictures in 10 frames, a camera a frame in turn) and not at all when out of sight`, J({ camA, drawn: cams.drawn, camB, camC }));
   await frames(page, 2);
 }

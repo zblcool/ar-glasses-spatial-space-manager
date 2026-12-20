@@ -1,6 +1,7 @@
 import { Box3, Color, Group, Mesh, MeshStandardMaterial, Object3D, Vector3 } from 'three';
 import { Builder, prismX, type V3 } from './build';
 import { shadeCab, type CabBox } from './cabshade';
+import { CabCams, type CabCamMonitor, type CabCamSpec } from './cabcam';
 import type { Kit } from './materials';
 import { Strut } from './vehicles';
 
@@ -88,6 +89,20 @@ const C30 = EX30.cab;
 export const EX30_ROOF_GLASS = { x0: -0.38, x1: 0.38, z0: C30.z0 + 0.12, z1: -0.15 };
 
 /** The cab as cabshade.ts sees it: glass all round down to the sills, the roof window above. */
+/**
+ * The cab monitor (right front corner, turned to the seat) and the cameras it shows, in the upper's frame:
+ * one on the counterweight looking down behind it, one on the right deck's rail looking down the right
+ * side; the two places the seat can't see (docs/realism/excavator30/visibility.svg).
+ */
+const MON_YAW = -0.5;
+const MON_N: [number, number] = [Math.sin(MON_YAW), Math.cos(MON_YAW)];
+const MON_AT: V3 = [C30.x1 - 0.12, C30.floor + 0.95, C30.z0 + 0.14];
+export const EX30_MONITOR: CabCamMonitor = { at: [MON_AT[0] + MON_N[0] * 0.0245, MON_AT[1], MON_AT[2] + MON_N[1] * 0.0245], yaw: MON_YAW, w: 0.19, h: 0.12 };
+export const EX30_CAMS: CabCamSpec[] = [
+  { name: 'rear', at: [0, 1.15, 2.57], look: [0, -EX30.upperY, 7], fov: 95 },
+  { name: 'right', at: [1.52, 1.5, 0.2], look: [5, -EX30.upperY, 0.6], fov: 95 },
+];
+
 export const EX30_CAB: CabBox = {
   floor: C30.floor,
   roof: C30.roof,
@@ -127,6 +142,8 @@ export class Excavator30 {
   readonly travel: [Object3D, Object3D] = [new Object3D(), new Object3D()];
   /** The soil in the bucket (shown scaled to how full it is). */
   readonly load: Mesh;
+  /** The rear and right cameras and their pictures on the cab monitor (cabcam.ts). */
+  readonly cams: CabCams;
   private readonly v = new Vector3();
 
   constructor(k: Kit) {
@@ -229,11 +246,14 @@ export class Excavator30 {
     }
     for (const s of [-1, 1]) up.box(k.black, [0.12, 0.03, 0.3], [cx + s * 0.12, F + 0.04, C.z0 + 0.35], [0.3, 0, 0]);
     up.box(k.black, [0.22, 0.15, 0.04], [C.x1 - 0.12, F + 0.95, C.z0 + 0.14], [0, -0.5, 0]);
-    up.box(k.lens, [0.19, 0.12, 0.005], [C.x1 - 0.12, F + 0.95, C.z0 + 0.115], [0, -0.5, 0]);
+    // Its screen (the cameras' pictures go over it) on the side that faces the seat.
+    up.box(k.lens, [0.19, 0.12, 0.005], [MON_AT[0] + MON_N[0] * 0.0205, MON_AT[1], MON_AT[2] + MON_N[1] * 0.0205], [0, MON_YAW, 0]);
     const shell = up.build('excavator30-upper', false);
     // The sky's light inside comes in only through the glass, the roof window included (cabshade.ts).
     shadeCab(shell, EX30_CAB);
     this.upper.add(shell);
+    this.cams = new CabCams(EX30_CAMS, EX30_MONITOR);
+    this.upper.add(this.cams.group);
     // The joysticks: a grip on a short rod, each on a pivot on its console; the travel levers in front.
     const ctl = (o: Object3D, p: V3, grip: number) => {
       o.position.set(...p);

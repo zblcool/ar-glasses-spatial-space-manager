@@ -6,6 +6,7 @@ import {
   BufferGeometry,
   CircleGeometry,
   Color,
+  DataUtils,
   DirectionalLight,
   FogExp2,
   Matrix4,
@@ -330,6 +331,8 @@ export class MineScene {
   private surroundDue = false;
   /** The truck's mirrors still need drawing this frame (after the first eye's view: from that eye). */
   private mirrorsDue = false;
+  /** The excavator's cab monitor (its rear and right cameras) still needs drawing this frame. */
+  private digCamsDue = false;
   private readonly mirrorEye = new Vector3();
   private readonly passCost = { calls: 0, triangles: 0 };
   /** The floating 360° panel is in front of the eyes (set by the app each frame): run the cameras every frame. */
@@ -378,6 +381,27 @@ export class MineScene {
       this.ground.drop(p.x, p.z, vol, soil);
       this.marks.erase(p.x - 4, p.z - 4, p.x + 4, p.z + 4, (x, z) => this.ground.height(x, z));
       this.digPourTo = 'ground';
+    },
+    // The articulated truck's body: its sides and headboard (up to their tops) and its floor are steel;
+    // inside them, above the floor, is the room for the load. The tail is open.
+    solid: (pts) => {
+      const body = this.adt.group.getObjectByName('adt-body');
+      if (!body || !this.adt.group.visible) return 0;
+      const inv = this.digInv.copy(body.matrixWorld).invert();
+      let deepest = 0;
+      for (const p of pts) {
+        const q = this.digV.copy(p).applyMatrix4(inv);
+        const B = BODY;
+        if (q.z < B.front - 0.2 || q.z > B.tail || q.y < 0) continue;
+        const ax = Math.abs(q.x);
+        if (ax > B.half + 0.05) continue;
+        const rearFrom = B.tail - 1.2;
+        const top = q.z > rearFrom ? B.side + ((B.tailSide - B.side) * (q.z - rearFrom)) / 1.2 : B.side;
+        if (q.y > top) continue;
+        const into = ax >= B.inner || q.z < B.front ? top - q.y : Math.max(0, B.floor - q.y);
+        if (into > deepest) deepest = into;
+      }
+      return deepest;
     },
   };
   private digLeft = -10;
@@ -1017,6 +1041,7 @@ export class MineScene {
         ] as const
       ).map(([n, d]) => V(`${name}-seat-${n}`, machine, frame, [e.x, e.y, e.z], [e.x + d[0], e.y + d[1], e.z + d[2]], 70));
     const ld = this.haul.loader;
+    const ex = this.ex30;
     const dz = this.dozer.group;
     const tf = this.adt.front;
     const views: SilhouetteView[] = [
@@ -1030,21 +1055,29 @@ export class MineScene {
       ...seat('truck', this.adt.group, tf, ADT_EYE),
       V('loader-side', ld.group, ld.frontFrame, [13, 2.2, 1.6], [0, 2, 1.6], 34),
       V('loader-front34', ld.group, ld.frontFrame, [-7, 4, -7], [0, 2, 0], 34),
+      // The 30 t excavator, its arm in a digging pose, from the ground round it and from its seat (in the upper).
+      V('excavator30-side', ex.group, ex.group, [-18, 2.2, -1], [0, 2.4, -1], 34),
+      V('excavator30-front34', ex.group, ex.group, [-11, 5, -13], [0, 2.4, -2], 36),
+      V('excavator30-rear34', ex.group, ex.group, [9, 5, 12], [0, 2.2, -1], 36),
+      ...seat('excavator30', ex.group, ex.upper, DIG_EYE),
     ];
     const v = this.vehicle;
-    const shown = [dz.visible, this.adt.group.visible, ld.group.visible];
-    dz.visible = this.adt.group.visible = ld.group.visible = true;
+    const shown = [dz.visible, this.adt.group.visible, ld.group.visible, ex.group.visible];
+    dz.visible = this.adt.group.visible = ld.group.visible = ex.group.visible = true;
+    const exPose = ex.pose;
     // What they carry comes and goes with the work: left out, so the masks are the machines'.
-    const cargo = ['adt-load', 'adt-carryback', 'loader-load'].map((n) => this.scene.getObjectByName(n)).filter((o): o is Object3D => !!o);
+    const cargo = ['adt-load', 'adt-carryback', 'loader-load', 'excavator30-load'].map((n) => this.scene.getObjectByName(n)).filter((o): o is Object3D => !!o);
     const cargoShown = cargo.map((o) => o.visible);
     for (const o of cargo) o.visible = false;
     this.dozer.pins(0, 0, 0);
     this.adt.pins(0, 0);
     ld.pins(-0.38, 0.72);
+    ex.setPose(0, 0.3, 0.4, 0.6);
     try {
       return silhouettes(this.scene, views);
     } finally {
-      [dz.visible, this.adt.group.visible, ld.group.visible] = shown;
+      [dz.visible, this.adt.group.visible, ld.group.visible, ex.group.visible] = shown;
+      ex.setPose(...exPose);
       cargo.forEach((o, i) => (o.visible = cargoShown[i]));
       this.dozer.pins(v.lift, v.tilt, v.ripper);
       this.adt.update(this.t, 0, this.ts, this.truck.front, this.truck.rear);
@@ -1264,6 +1297,42 @@ export class MineScene {
     return this.machine === 'truck' ? ADT_PLAN : null;
   }
 
+  /**
+   * Dev: the excavator's cab monitor: pictures drawn so far, and for each camera whether it sees ground
+   * points behind and right of the machine (m from the slew centre, along the upper's heading) and how
+   * busy its picture is (the spread of its pixels' brightness: 0 for a blank screen).
+   */
+  digCams(points: Array<{ name: string; back: number; right: number }> = []): { drawn: number; sees: Record<string, string[]>; spread: number[] } {
+    const e = this.ex30;
+    e.upper.updateWorldMatrix(true, false);
+    e.cams.place(e.upper.matrixWorld);
+    const sees: Record<string, string[]> = {};
+    const p = new Vector3();
+    for (const pt of points) {
+      p.set(pt.right, 0, pt.back).applyMatrix4(e.upper.matrixWorld);
+      p.y = this.world.support(p.x, p.z);
+      sees[pt.name] = e.cams.specs.filter((_, i) => e.cams.sees(i, p)).map((s) => s.name);
+    }
+    const rt = e.cams.rt;
+    const n = e.cams.cams.length;
+    const w = rt.width / n;
+    const buf = new Uint16Array(w * rt.height * 4);
+    const spread = e.cams.cams.map((_, i) => {
+      this.renderer.readRenderTargetPixels(rt, i * w, 0, w, rt.height, buf);
+      let sum = 0;
+      let sq = 0;
+      const k = w * rt.height;
+      for (let j = 0; j < k; j++) {
+        const v = DataUtils.fromHalfFloat(buf[j * 4]) + DataUtils.fromHalfFloat(buf[j * 4 + 1]) + DataUtils.fromHalfFloat(buf[j * 4 + 2]);
+        sum += v;
+        sq += v * v;
+      }
+      const mean = sum / k;
+      return Math.round(Math.sqrt(Math.max(0, sq / k - mean * mean)) * 1000) / 1000;
+    });
+    return { drawn: e.cams.drawn, sees, spread };
+  }
+
   /** Dev: the truck's mirrors: pictures drawn so far, and what each shows from the seat (shares of its glass). */
   mirrorView(): { drawn: number; glasses: Array<{ name: string; widen: number; seen: Record<string, number> }> } | null {
     const m = this.adt.mirrors;
@@ -1405,6 +1474,7 @@ export class MineScene {
         fillSoil: SOILS[d.fillSoil].name,
         dug: r(d.dug),
         poured: r(d.poured),
+        bumps: d.bumps,
         pouredTo: this.digPourTo,
         mouthUp: r(this.ex30.mouthUp()),
         cutting: d.cutRate > 0.05,
@@ -2425,6 +2495,7 @@ export class MineScene {
     this.hear(head, dt);
     this.renderer.shadowMap.needsUpdate = true;
     this.mirrorsDue = truckNow && this.view.mode === 'cab' && !this.replay;
+    this.digCamsDue = this.machine === 'excavator' && this.view.mode === 'cab' && !this.replay;
     const dark = this.ghostsOn && (this.weather.night || this.weather.dusk) && this.view.mode === 'cab' && !this.eyeOverride;
     this.ghosts.dozer.update(dark && dozerNow);
     this.ghosts.truck.update(dark && truckNow);
@@ -2972,7 +3043,8 @@ export class MineScene {
           text: d.fill > 0.02 ? `Bucket ${d.fill.toFixed(2)} of ${EX30_BUCKET_M3.toFixed(2)} m³ (${pct}%) · ${d.fillMass.toFixed(1)} t ${SOILS[d.fillSoil].name.toLowerCase()}` : 'Bucket empty',
           colour: full ? '#41f08a' : undefined,
         });
-        if (d.blocked === 'ground') lines.push({ text: full ? 'Bucket full: curl it in, lift, swing to the truck or the pile' : 'Too hard for the bucket here: dig elsewhere, or rip it first', colour: '#ffb21a' });
+        if (d.blocked === 'truck') lines.push({ text: "Bucket on the truck's side: lift it clear, then swing over the body", colour: '#ffb21a' });
+        else if (d.blocked === 'ground') lines.push({ text: full ? 'Bucket full: curl it in, lift, swing to the truck or the pile' : 'Too hard for the bucket here: dig elsewhere, or rip it first', colour: '#ffb21a' });
         else if (this.digPourTo === 'truck' && d.fill < 0.05) lines.push({ text: `Into the truck: payload ${this.truck.payload.toFixed(1)} t`, colour: '#41f0ff' });
       }
       lines.push({ text: d.travel ? 'R: back to digging · W/S, A/D: the tracks' : 'ISO: A/D swing · W/S stick · ↑↓ boom · ←→ bucket · R: travel', colour: '#9fb8c4' });
@@ -4001,7 +4073,7 @@ export class MineScene {
     // A lever held with its joint at the end of its travel, or the teeth against the ground: the valve over relief.
     const held = Math.max(Math.abs(c.boom) > 0.3 && Math.abs(r.boom) < 0.02 ? Math.abs(c.boom) : 0, Math.abs(c.stick) > 0.3 && Math.abs(r.stick) < 0.02 ? Math.abs(c.stick) : 0, Math.abs(c.bucket) > 0.3 && Math.abs(r.bucket) < 0.02 ? Math.abs(c.bucket) : 0);
     // Or the bucket in the ground with more in its way than it can cut: the arm slowed to a crawl.
-    const crawl = d.blocked === 'ground' ? 0.8 * Math.max(Math.abs(c.boom), Math.abs(c.stick), Math.abs(c.bucket)) : 0;
+    const crawl = d.blocked === 'ground' || d.blocked === 'truck' ? 0.8 * Math.max(Math.abs(c.boom), Math.abs(c.stick), Math.abs(c.bucket)) : 0;
     const relief = running && d.engaged ? Math.max(held, crawl) : 0;
     sp.rpm = d.rpm;
     sp.fire = running ? 1 : 0;
@@ -4184,6 +4256,12 @@ export class MineScene {
       // Once a frame, after the first eye: the truck's mirrors in view, from that eye.
       this.mirrorsDue = false;
       this.adt.mirrors?.render(renderer, this.scene, c, this.mirrorEye.setFromMatrixPosition(c.matrixWorld), this.truck.front, MIRROR_LAYERS, far);
+    }
+    if (this.digCamsDue) {
+      // Once a frame, after the first eye: the excavator's monitor, if it is in view (one camera a frame).
+      this.digCamsDue = false;
+      this.ex30.upper.updateWorldMatrix(true, false);
+      this.ex30.cams.render(renderer, this.scene, c, this.ex30.upper.matrixWorld, MIRROR_LAYERS, far);
     }
     if (this.surroundDue) {
       // Once a frame, after the first eye (its shadows are reused): the 360 cameras.
