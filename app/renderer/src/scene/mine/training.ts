@@ -10,7 +10,9 @@ import {
   Quaternion,
   Vector3,
 } from 'three';
+import { BLADE_HALF_W } from './dozer';
 import type { Blade } from './ground';
+import { ADT } from './hauler';
 import { Simplex } from './noise';
 import { CLAY, COMPACTED, GRAVEL, ROCK, SAND, SOIL, SOILS } from './soil';
 import { LAYER_OVERLAY, type SurroundInfo } from './surround';
@@ -27,6 +29,12 @@ import { canvasTexture, makeCanvas } from '../../ui/canvasKit';
  *     (flat top, straight 1:2 sides).
  *  2. Pad: dumped loads and hollows to spread and level flat.
  *  3. Trench: a trench to backfill from its spoil heap, level with the ground.
+ *  4. Ground types: the same job in six materials.
+ *  5. Berm: a safety berm along the crest side, built from dumped loads, at
+ *     least half as high as the biggest wheel that drives past it.
+ *  6. Slot dozing: a slot cut down through a bank, the walls left standing
+ *     either side to hold the load on the blade.
+ *  7. Ramp: a ramp up to a platform cut and filled to a 10 % grade.
  *
  * The two yards sit on the working bench either side of the start, between
  * the crest berm and the bench road, turned to follow the bench.
@@ -87,6 +95,13 @@ interface Drill {
   stakes: Array<[number, number]>;
   /** Height over the floor marked on the stakes. */
   mark: number;
+  /** Where its soil is laid out, if more than the scoring box (yard frame: a0, a1, b0, b1). */
+  lay?: [number, number, number, number];
+  /**
+   * A check beyond the share on grade, from the ground's height over the floor at (a, b): a line
+   * for the display, and whether it is met (the drill is done only when it is).
+   */
+  check?: (h: (a: number, b: number) => number) => { ok: boolean; text: string };
 }
 
 // ---- 1: stockpile ----------------------------------------------------------------
@@ -183,6 +198,103 @@ function lanesSeed(a: number, b: number, n: Simplex): { firm: number; loose: num
   const q = ((b - (LANE.b1 - 2.5)) / 1.3) ** 2 + (la / (LANE.w / 2 - 0.5)) ** 6;
   const loose = q < 1 ? 0.75 * (1 - q) * (1 + 0.1 * n.noise(a, b)) : 0;
   return { firm: bank, loose, soil };
+}
+
+// ---- 5: berm ---------------------------------------------------------------------
+/**
+ * A safety berm along the crest side of the yard (-b), from loads dumped on the yard: at least half
+ * as high as the biggest wheel that drives past it (the articulated truck's, 29.5R25: 0.93 m; the
+ * common rule, as mid-axle height), built to 1.1 m, a 0.6 m top, its sides at the loose soil's
+ * angle of repose (about 1:1.5).
+ */
+export const BERM = { need: ADT.tyreR, h: 1.1, top: 0.3, run: 1.5, b: -6.5, a0: -15, a1: 15 };
+const BERM_HALF = BERM.top + BERM.h * BERM.run;
+function bermDesign(a: number, b: number): number {
+  if (a < BERM.a0 || a > BERM.a1) return 0;
+  return Math.max(0, Math.min(BERM.h, (BERM_HALF - Math.abs(b - BERM.b)) / BERM.run));
+}
+function bermSeed(a: number, b: number, n: Simplex): { firm: number; loose: number } {
+  // Seven loads tipped in a row on the yard, about 10 m^3 each.
+  let loose = 0;
+  for (let k = 0; k < 7; k++) {
+    const q = ((a - (-15 + k * 5 + 0.6 * n.noise(k, 1))) ** 2 + (b - 0.6) ** 2) / 2.4 ** 2;
+    if (q < 1) loose += 1.15 * (1 - q) * (1 + 0.1 * n.noise(a * 0.8, b * 0.8));
+  }
+  return { firm: 0, loose };
+}
+/** The berm's lowest top along its length (m over the floor): it must be at least BERM.need everywhere. */
+function bermLow(h: (a: number, b: number) => number): number {
+  let low = Infinity;
+  for (let a = BERM.a0 + 0.5; a <= BERM.a1 - 0.5; a += 0.5) {
+    let top = 0;
+    for (let b = BERM.b - BERM_HALF; b <= BERM.b + BERM_HALF; b += 0.25) top = Math.max(top, h(a, b));
+    low = Math.min(low, top);
+  }
+  return low;
+}
+
+// ---- 6: slot dozing --------------------------------------------------------------
+/**
+ * A bank of firm ground, 0.6 m high: cut a slot through it the blade's width plus a little, down to
+ * the floor (its walls battered about 40°), pushing the soil out of the far end; the walls left either side keep the load from
+ * spilling off the blade's ends, so each push carries more.
+ */
+export const SLOT = { a0: -12, a1: 4, half: BLADE_HALF_W + 0.25, batter: 0.75, wall: 2, bank: 0.6, bankB: 6 };
+function slotDesign(a: number, b: number): number {
+  if (a < SLOT.a0 || a > SLOT.a1) return 0;
+  return SLOT.bank * Math.min(1, Math.max(0, (Math.abs(b) - SLOT.half) / SLOT.batter));
+}
+function slotSeed(a: number, b: number, n: Simplex): { firm: number; loose: number } {
+  // The bank, its sides battered 1:1, a little uneven on top.
+  const d = Math.max(SLOT.a0 - a, a - SLOT.a1, Math.abs(b) - SLOT.bankB, 0);
+  return { firm: Math.max(0, SLOT.bank - d) * (1 + 0.05 * n.noise(a * 0.5, b * 0.5)), loose: 0 };
+}
+/** The walls: the share of their ground still standing (not cut into). */
+function slotWalls(h: (a: number, b: number) => number): number {
+  let ok = 0;
+  let all = 0;
+  for (let a = SLOT.a0 + 0.5; a <= SLOT.a1 - 0.5; a += 0.5) {
+    for (const s of [-1, 1]) {
+      for (let w = SLOT.half + SLOT.batter + 0.25; w <= SLOT.half + SLOT.wall; w += 0.25) {
+        all++;
+        if (h(a, s * w) > SLOT.bank - 0.12) ok++;
+      }
+    }
+  }
+  return all ? ok / all : 1;
+}
+
+// ---- 7: ramp ---------------------------------------------------------------------
+/**
+ * A ramp up to a platform 1.5 m high, 7 m wide (twice the truck's width, one way), at a 10 % grade
+ * (1:10): the soil for it dumped short and steep at its top and in heaps at its foot.
+ */
+export const RAMP = { a0: -7, a1: 8, h: 1.5, half: 3.5, grade: 0.1, platform: 18, pb: 5 };
+function rampDesign(a: number, b: number): number {
+  if (Math.abs(b) > RAMP.half) return 0;
+  return RAMP.h * Math.min(1, Math.max(0, (a - RAMP.a0) / (RAMP.a1 - RAMP.a0)));
+}
+function rampSeed(a: number, b: number, n: Simplex): { firm: number; loose: number } {
+  // The platform, its sides battered 1:1.
+  const d = Math.max(RAMP.a1 - a, a - RAMP.platform, Math.abs(b) - RAMP.pb, 0);
+  const firm = Math.max(0, RAMP.h - d);
+  // A short, steep ramp of loose soil tipped off the platform's edge (about 1:4), lumpy.
+  const steep = Math.abs(b) < RAMP.half + 0.5 && a > 2 && a < RAMP.a1 ? RAMP.h * ((a - 2) / (RAMP.a1 - 2)) * (1 + 0.12 * n.noise(a * 0.6, b * 0.6)) : 0;
+  const heap = (ca: number, cb: number, r: number, hh: number) => {
+    const q = ((a - ca) ** 2 + (b - cb) ** 2) / (r * r);
+    return q < 1 ? hh * (1 - q) : 0;
+  };
+  const loose = Math.max(0, steep - firm) + heap(-3, 1.5, 2.4, 0.95) + heap(-1.5, -1.8, 2.2, 0.8) + heap(-10, 0.5, 2.8, 1.3);
+  return { firm, loose };
+}
+/** The ramp's grade, end to end along its middle (rise over run), and its steepest 3 m. */
+function rampGrade(h: (a: number, b: number) => number): { grade: number; steep: number } {
+  const at = (a: number) => (h(a, -1.5) + h(a, 0) + h(a, 1.5)) / 3;
+  const a0 = RAMP.a0 + 1;
+  const a1 = RAMP.a1 - 1;
+  let steep = 0;
+  for (let a = a0; a + 3 <= a1; a += 0.5) steep = Math.max(steep, Math.abs(at(a + 3) - at(a)) / 3);
+  return { grade: (at(a1) - at(a0)) / (a1 - a0), steep };
 }
 
 const DRILLS: Drill[] = [
@@ -317,6 +429,105 @@ const DRILLS: Drill[] = [
     mark: 0,
     signs: LANES.map((m, i) => [LANE.a0 + (i + 0.5) * LANE.w, LANE.b1 + 1.4, SOILS[m].name] as [number, number, string]),
   },
+  {
+    name: 'Berm',
+    how: `push the dumped loads into a safety berm along the crest-side line: at least ${BERM.need.toFixed(2)} m high all along (half the truck's wheel), built to ${BERM.h} m, sides at 1:1.5; clear the yard behind it`,
+    steps: ['Push each load square toward the crest line', 'Build up in layers; track along the top to firm it', `No low spots: ${BERM.need.toFixed(2)} m or more all along`, 'Clean up the yard behind the berm'],
+    yard: 0,
+    a0: BERM.a0 - 1,
+    a1: BERM.a1 + 1,
+    b0: BERM.b - BERM_HALF - 0.5,
+    b1: 3.5,
+    tol: 0.15,
+    design: bermDesign,
+    seed: bermSeed,
+    start: { a: 0, b: 7.5, face: -1, across: true },
+    lines: (() => {
+      const L: Drill['lines'] = [];
+      const y = 0.03;
+      for (const b of [BERM.b - BERM_HALF, BERM.b + BERM_HALF]) L.push([[BERM.a0, y, b], [BERM.a1, y, b]]);
+      for (const b of [BERM.b - BERM.top, BERM.b + BERM.top]) L.push([[BERM.a0, BERM.h, b], [BERM.a1, BERM.h, b]]);
+      for (const a of [BERM.a0, BERM.a1]) L.push([[a, y, BERM.b - BERM_HALF], [a, BERM.h, BERM.b - BERM.top]], [[a, BERM.h, BERM.b + BERM.top], [a, y, BERM.b + BERM_HALF]]);
+      return L;
+    })(),
+    stakes: [
+      [BERM.a0 - 1, BERM.b],
+      [0, BERM.b - BERM_HALF - 0.8],
+      [BERM.a1 + 1, BERM.b],
+    ],
+    mark: BERM.h,
+    check: (h) => {
+      const low = bermLow(h);
+      return { ok: low >= BERM.need, text: `LOW ${Math.max(0, low).toFixed(2)} m · need ${BERM.need.toFixed(2)}` };
+    },
+  },
+  {
+    name: 'Slot dozing',
+    how: `cut a slot ${(SLOT.half * 2).toFixed(1)} m wide through the bank down to the floor (±10 cm), pushing the soil out of the far end; leave the walls either side standing`,
+    steps: ['Start the slot at the near face, blade level', 'Push down the slot, out past the far end', 'Keep inside the lines: do not cut the walls', 'Clean the slot floor to ±10 cm'],
+    yard: 0,
+    a0: SLOT.a0,
+    a1: SLOT.a1,
+    b0: -SLOT.half - SLOT.wall,
+    b1: SLOT.half + SLOT.wall,
+    tol: 0.1,
+    design: slotDesign,
+    seed: slotSeed,
+    lay: [SLOT.a0 - 2, SLOT.a1 + 2, -SLOT.bankB - 1, SLOT.bankB + 1],
+    start: { a: SLOT.a0 - 6, b: 0, face: 1 },
+    lines: (() => {
+      const y = 0.03;
+      const L: Drill['lines'] = [];
+      for (const s of [-1, 1]) L.push([[SLOT.a0, y, s * SLOT.half], [SLOT.a1, y, s * SLOT.half]]);
+      return L;
+    })(),
+    stakes: [
+      [SLOT.a0 - 0.8, -SLOT.half],
+      [SLOT.a0 - 0.8, SLOT.half],
+      [SLOT.a1 + 0.8, -SLOT.half],
+      [SLOT.a1 + 0.8, SLOT.half],
+    ],
+    mark: 0,
+    check: (h) => {
+      const w = slotWalls(h);
+      return { ok: w >= 0.9, text: `WALLS ${Math.round(w * 100)}% · keep 90%` };
+    },
+  },
+  {
+    name: 'Ramp',
+    how: `cut and fill the ramp up to the platform to a 10 % grade (1:10, ±10 cm), ${RAMP.half * 2} m wide: spread the steep tip at its top, bring in the heaps at its foot`,
+    steps: ['Push the heaps at the foot up into the ramp', 'Cut the steep tip at the top back down the ramp', 'Even the grade: 10 %, no steep spots', 'Check the grade on the lightbars, end to end'],
+    yard: 1,
+    a0: RAMP.a0 - 4,
+    a1: RAMP.a1,
+    b0: -RAMP.half,
+    b1: RAMP.half,
+    tol: 0.1,
+    design: rampDesign,
+    seed: rampSeed,
+    lay: [RAMP.a0 - 7, RAMP.platform + 1, -RAMP.pb - 1, RAMP.pb + 1],
+    start: { a: RAMP.a0 - 9, b: 0, face: 1 },
+    lines: (() => {
+      const L: Drill['lines'] = [];
+      for (const s of [-1, 1]) {
+        const b = s * RAMP.half;
+        L.push([[RAMP.a0, 0.03, b], [RAMP.a1, RAMP.h, b]], [[RAMP.a1, RAMP.h, b], [RAMP.platform, RAMP.h, b]]);
+      }
+      return L;
+    })(),
+    stakes: [
+      [RAMP.a0, -RAMP.half - 0.8],
+      [RAMP.a0, RAMP.half + 0.8],
+      [RAMP.a1, -RAMP.half - 0.8],
+      [RAMP.a1, RAMP.half + 0.8],
+    ],
+    mark: RAMP.h,
+    check: (h) => {
+      const g = rampGrade(h);
+      const ok = Math.abs(g.grade - RAMP.grade) <= 0.015 && g.steep <= 0.13;
+      return { ok, text: `GRADE ${(g.grade * 100).toFixed(1)}% · max ${(g.steep * 100).toFixed(0)}%` };
+    },
+  },
 ];
 export const DRILL_COUNT = DRILLS.length;
 /** The drills' names and what each asks, for the training menu. */
@@ -347,6 +558,8 @@ export class Training {
   score = 0;
   private cutVol = 0;
   private fillVol = 0;
+  /** The drill's own check, as of the last map update (null if it has none). */
+  checked: { ok: boolean; text: string } | null = null;
   /** Where the most is left to cut, and to fill (mine frame), from the last map update. */
   cutAt: [number, number] | null = null;
   fillAt: [number, number] | null = null;
@@ -406,6 +619,7 @@ export class Training {
     this.startT = this.now;
     this.best = 0;
     this.done = false;
+    this.checked = null;
     this.buildMarks(d, y);
     this.group.visible = true;
     this.nextMap = 0;
@@ -465,7 +679,7 @@ export class Training {
       if (out >= BLEND) return null;
       if (!inside(d, a, b, 3.5) && others.some((o) => inside(o, a, b, 3.5))) return null;
       const k = smooth(out / BLEND);
-      const s = inside(d, a, b, 4) ? d.seed(a, b, noise) : { firm: 0, loose: 0 };
+      const s = inside(d, a, b, 4) || laid(d, a, b) ? d.seed(a, b, noise) : { firm: 0, loose: 0 };
       return { firm: y.floor + s.firm * (1 - k) + (base - y.floor) * k, loose: s.loose * (1 - k), soil: s.soil ?? SOIL };
     });
     this.ground.settle(x0, z0, x1, z1);
@@ -633,7 +847,11 @@ export class Training {
     this.cutVol = cut;
     this.fillVol = fill;
     this.best = Math.max(this.best, this.score);
-    if (!this.done && this.score >= DONE) {
+    this.checked = d.check ? d.check((a, b) => {
+      const [x, z] = this.world(y, a, b);
+      return this.ground.height(x, z) - y.floor;
+    }) : null;
+    if (!this.done && this.score >= DONE && (!this.checked || this.checked.ok)) {
       this.done = true;
       this.onToast(`${d.name} drill done in ${clock(t - this.startT)} · ${Math.round(this.score * 100)} % on grade`);
       this.onDone(d.name, this.score, t - this.startT);
@@ -658,6 +876,7 @@ export class Training {
       lines: [
         { text: `ON GRADE ${pct}%  best ${Math.round(this.best * 100)}%`, colour: this.score >= DONE ? '#5dffa0' : '#cfefff' },
         { text: `CUT ${this.cutVol.toFixed(1)} m³  FILL ${this.fillVol.toFixed(1)} m³` },
+        ...(this.checked ? [{ text: this.checked.text, colour: this.checked.ok ? '#5dffa0' : '#ffb35c' }] : []),
         { text: `±${Math.round(d.tol * 100)} cm · ${clock(now - this.startT)}` },
         { text: 'T next · ⇧T start over', colour: '#9fb8c4' },
       ],
@@ -715,6 +934,10 @@ export class Training {
     const [x, z] = this.world(y, (d.a0 + d.a1) / 2, (d.b0 + d.b1) / 2);
     return { x, z, floor: y.floor };
   }
+}
+
+function laid(d: Drill, a: number, b: number): boolean {
+  return !!d.lay && a > d.lay[0] && a < d.lay[1] && b > d.lay[2] && b < d.lay[3];
 }
 
 function inside(d: Drill, a: number, b: number, margin: number): boolean {

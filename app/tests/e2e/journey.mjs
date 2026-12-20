@@ -32,6 +32,7 @@ import { quiz as quizSection } from './quiz.mjs';
 import { scenario as scenarioSection } from './scenario.mjs';
 import { rules as rulesSection } from './rules.mjs';
 import { realism as realismSection } from './realism.mjs';
+import { drills as drillsSection } from './drills.mjs';
 
 // Page conditions, as expressions.
 const machineIs = (m) => (m === 'truck' ? inTruck : inDozer);
@@ -47,9 +48,10 @@ async function driveOff(page, truck) {
 }
 
 export const SECTIONS = {
-  // (How real the dozer is: realism.mjs. The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs. Scenarios: scenario.mjs.)
+  // (How real the dozer is: realism.mjs. The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs. Scenarios: scenario.mjs. The berm, slot and ramp drills: drills.mjs.)
   rules: rulesSection,
   realism: realismSection,
+  drills: drillsSection,
   aar: aarSection,
   trainees: traineesSection,
   quiz: quizSection,

@@ -110,8 +110,18 @@ export class TrainingPanel {
       g.textAlign = 'left';
     }
 
+    // More than fit: a window of rows that keeps the chosen one in it, with marks for the rest.
+    const first = Math.max(0, Math.min(m.items.length - rows, m.sel - Math.floor(rows / 2)));
+    if (first > 0 || first + rows < m.items.length) {
+      g.textAlign = 'right';
+      g.fillStyle = 'rgba(255,255,255,0.55)';
+      g.font = `600 22px ${UI_FONT}`;
+      g.fillText(`${first > 0 ? '▲' : ' '} ${m.sel + 1} / ${m.items.length} ${first + rows < m.items.length ? '▼' : ' '}`, MW - PAD, HEAD - 14);
+      g.textAlign = 'left';
+    }
     let y = HEAD;
-    m.items.slice(0, rows).forEach((it, i) => {
+    m.items.slice(first, first + rows).forEach((it, k) => {
+      const i = first + k;
       const on = i === m.sel;
       const rh = ROW + (on ? SUB : 0);
       if (on) {

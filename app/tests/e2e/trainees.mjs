@@ -119,7 +119,7 @@ async function cab(page, r) {
   b = await page.evaluate(book);
   const t2 = await toasts(page);
   r.check(s.started === 0 && b.sessions.includes('dozer:drill:Stockpile:93:true') && b.sessions.includes('dozer:drill:Pad:62:false'), 'theory signed off: a drill starts; drills done are logged with their score', J(s) + J(b));
-  r.check(s.items.includes('drill:0:✓ done:open') && s.items.includes('assess::held') && t2.some((x) => /Cara Nunez: Stockpile logged · practice 1 \/ 4 drills/.test(x)), 'the menu ticks the drill done; the run still waits for practice', J(s.items) + J(t2));
+  r.check(s.items.includes('drill:0:✓ done:open') && s.items.includes('assess::held') && t2.some((x) => /Cara Nunez: Stockpile logged · practice 1 \/ 7 drills/.test(x)), 'the menu ticks the drill done; the run still waits for practice', J(s.items) + J(t2));
 
   // Practice released: an assessed run, under the trainee's name, logged when it ends.
   await page.evaluate(() => {
