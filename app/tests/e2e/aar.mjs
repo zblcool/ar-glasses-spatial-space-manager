@@ -18,7 +18,7 @@ async function makeRun(page) {
     a.operator = 'Review test';
     const o = {
       t: 0, dt: 0.1, x: 50, y: 0, z: -8.75, yaw: -Math.PI / 2, pitch: 0, roll: 0, speed: 0, v: 0, gear: 1, lift: 0, tilt: 0, ripper: 0, load: 0, rpm: 800,
-      engine: 'running', driving: true, blocked: 'none', headYaw: 0, headPitch: 0, view: 'cab', orbit: null, displayWatched: false, cameraWatched: false,
+      engine: 'running', driving: true, blocked: 'none', headYaw: 0, headPitch: 0, view: 'cab', orbit: null, walked: null, displayWatched: false, cameraWatched: false,
       belt: true, horn: false, lights: false, dark: false, edge: Infinity, person: Infinity, bladeGap: 1, faults: { hydraulic: false, overheat: false },
       hit: null, drill: null, machine: 'dozer', body: 0, limit: Infinity, zone: '', gas: 0, brakePedal: 0, dir: 1, retarder: false, loaded: false,
     };

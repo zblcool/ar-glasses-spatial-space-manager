@@ -10,7 +10,9 @@
  * been looked at the operator reports it, OK or fault. The score is on what they found: a fault passed
  * as OK costs most, a false alarm less.
  *
- * Pure logic: the scene gives it the eye and the gaze in the machine's frame each frame.
+ * Pure logic: the scene gives it the eye and the gaze each frame, in the machine's frame, or in the
+ * world with `locate` placing each step there (a step on a part that moves: the truck's rear unit,
+ * the excavator's upper or bucket).
  */
 import { Vector3 } from 'three';
 
@@ -18,9 +20,14 @@ export interface SopStep {
   id: string;
   /** What to check, as the card says it. */
   label: string;
-  /** The checkpoint, in the machine's frame (m), and the way its surface faces (out of the machine). */
+  /**
+   * The checkpoint, in the machine's frame (m), and the way its surface faces (out of the machine;
+   * zero: seen from any side). `frame`: the part of the machine they are in (an object's name in its
+   * model), else the machine's own.
+   */
   at: [number, number, number];
   normal: [number, number, number];
+  frame?: string;
   /** How near the eye must be (m), and how long the gaze must hold (s). */
   reach?: number;
   dwell?: number;
@@ -69,8 +76,11 @@ export class SopRun {
   readonly faulty: boolean[];
   readonly reports: (SopReport | null)[];
   pending = -1;
+  /** Where step i is this frame, and the way it faces, in the frame the eye is given in (null: the step's own). */
+  locate: ((i: number, at: Vector3, normal: Vector3) => void) | null = null;
   private readonly to = new Vector3();
   private readonly n = new Vector3();
+  private readonly p = new Vector3();
 
   constructor(readonly proc: SopProcedure) {
     this.done = proc.steps.map(() => false);
@@ -126,13 +136,23 @@ export class SopRun {
     return this.endT >= 0;
   }
 
-  /** May step i be checked from `eye` (machine frame): near enough and on its side? */
+  /** Step i's checkpoint and the way it faces, where the eye is (into `at`, `n`). */
+  private place(i: number, at: Vector3, n: Vector3): void {
+    const s = this.proc.steps[i];
+    at.set(...s.at);
+    n.set(...s.normal);
+    this.locate?.(i, at, n);
+  }
+
+  /** May step i be checked from `eye`: near enough and on its side (any side when it faces every way)? */
   canSee(i: number, eye: Vector3): boolean {
     const s = this.proc.steps[i];
-    const to = this.to.set(eye.x - s.at[0], eye.y - s.at[1], eye.z - s.at[2]);
+    this.place(i, this.p, this.n);
+    const to = this.to.subVectors(eye, this.p);
     const d = to.length();
     if (d > (s.reach ?? REACH) || d < 1e-6) return false;
-    return this.n.set(...s.normal).normalize().dot(to.divideScalar(d)) >= SOP_FACING;
+    if (this.n.lengthSq() < 1e-9) return true;
+    return this.n.normalize().dot(to.divideScalar(d)) >= SOP_FACING;
   }
 
   /**
@@ -147,8 +167,7 @@ export class SopRun {
     let bestCos = Math.cos(SOP_CONE);
     for (let i = 0; i < this.proc.steps.length; i++) {
       if (this.done[i] || !this.canSee(i, eye)) continue;
-      const s = this.proc.steps[i];
-      const to = this.to.set(s.at[0] - eye.x, s.at[1] - eye.y, s.at[2] - eye.z).normalize();
+      const to = this.to.subVectors(this.p, eye).normalize();
       const c = to.dot(gaze);
       if (c > bestCos) {
         bestCos = c;
@@ -230,5 +249,45 @@ export const DOZER_WALKAROUND: SopProcedure = {
     { id: 'track-r', label: 'Right track: shoes, rollers, idler; no loose or missing bolts, tension', at: [1.6, 0.55, -0.4], normal: [1, 0, 0] },
     { id: 'engine-r', label: 'Engine, right side: oil level in the sight gauge, no leaks under the hood', at: [0.8, 1.52, -2.62], normal: [1, 0, 0], fault: 'Engine oil low in the sight gauge' },
     { id: 'hoses-r', label: 'Tilt cylinder hoses on the right push arm: no leaks or rubbing', at: [1.78, 0.95, -2.2], normal: [1, 0.2, 0] },
+  ],
+};
+
+/**
+ * The articulated truck's walk-around (front unit's frame: its front axle's middle on the ground; the
+ * rear unit's: the bogie's middle): from the front, down the left side, round the back, up the right.
+ */
+export const TRUCK_WALKAROUND: SopProcedure = {
+  id: 'truck-walkaround',
+  title: 'Pre-start walk-around · truck',
+  steps: [
+    { id: 'lights', label: 'Headlights and bumper: lenses clean, not broken', at: [-0.66, 2.0, -3.17], normal: [0, 0, -1], frame: 'adt-front', fault: 'Left headlight broken' },
+    { id: 'tyre-fl', label: 'Front left tyre: no cuts or bulges, pressure, wheel nuts', at: [-1.72, 0.93, 0], normal: [-1, 0, 0], frame: 'adt-front', fault: 'Front left tyre: a cut in the sidewall to the cords' },
+    { id: 'hitch-l', label: 'Hitch and steering cylinders, left: pins, no leaks', at: [-0.62, 1.15, 1.75], normal: [-1, 0, 0], frame: 'adt-front' },
+    { id: 'hoist-l', label: 'Hoist cylinder, left: no leaks; body down on its pads', at: [-0.8, 1.1, -2.35], normal: [-1, 0, 0], frame: 'adt-rear', fault: 'Hoist cylinder, left: oil leaking at the gland, a pool under it' },
+    { id: 'tyres-rl', label: 'Bogie tyres, left: no cuts or bulges, rocks between the duals', at: [-1.72, 0.93, 0], normal: [-1, 0, 0], frame: 'adt-rear' },
+    { id: 'tail', label: 'Tail of the body and the rear lights: nothing hanging off', at: [0, 1.4, 2.45], normal: [0, 0, 1], frame: 'adt-rear' },
+    { id: 'tyres-rr', label: 'Bogie tyres, right: no cuts or bulges, rocks between the duals', at: [1.72, 0.93, 0], normal: [1, 0, 0], frame: 'adt-rear' },
+    { id: 'extinguisher', label: 'Fire extinguisher behind the cab: in place, pinned, gauge in the green', at: [0.86, 2.36, 0.94], normal: [1, 0, 0], frame: 'adt-front', fault: "Fire extinguisher's gauge in the red: discharged or leaking" },
+    { id: 'tyre-fr', label: 'Front right tyre: no cuts or bulges, pressure, wheel nuts', at: [1.72, 0.93, 0], normal: [1, 0, 0], frame: 'adt-front' },
+  ],
+};
+
+/**
+ * The 30 t excavator's walk-around (its undercarriage's frame, or the upper's, which swings; the
+ * bucket's, which moves with the arm): from the bucket, down the left side, round the counterweight,
+ * up the right side to the boom.
+ */
+export const EXCAVATOR_WALKAROUND: SopProcedure = {
+  id: 'excavator-walkaround',
+  title: 'Pre-start walk-around · excavator',
+  steps: [
+    { id: 'bucket', label: 'Bucket: teeth, side cutters, pins and their keepers', at: [0, -0.9, -1.3], normal: [0, 0, 0], frame: 'excavator30-bucket', reach: 7 },
+    { id: 'track-l', label: 'Left track: shoes, rollers, idler; no loose bolts, tension', at: [-1.6, 0.4, -0.3], normal: [-1, 0, 0], frame: 'excavator30-under', fault: 'Left track: shoe bolts backed out' },
+    { id: 'cab', label: 'Cab: glass, mirrors, the step and handrail', at: [-1.5, 1.2, -0.7], normal: [-1, 0, 0], frame: 'excavator30-upper' },
+    { id: 'counterweight', label: 'Counterweight and rear camera: no damage, lens clean', at: [0, 0.6, 2.6], normal: [0, 0, 1], frame: 'excavator30-upper' },
+    { id: 'engine-r', label: 'Engine, right side: oil level in the sight gauge, no leaks', at: [1.5, 0.6, 0.5], normal: [1, 0, 0], frame: 'excavator30-upper', fault: 'Engine oil low in the sight gauge' },
+    { id: 'extinguisher', label: 'Fire extinguisher by the deck steps: in place, pinned, gauge in the green', at: [1.64, 0.98, -0.6], normal: [1, 0, 0], frame: 'excavator30-upper', fault: "Fire extinguisher's gauge in the red: discharged or leaking" },
+    { id: 'track-r', label: 'Right track: shoes, rollers, idler; no loose bolts, tension', at: [1.6, 0.4, -0.3], normal: [1, 0, 0], frame: 'excavator30-under' },
+    { id: 'boom-hoses', label: 'Boom cylinder hoses: no leaks, rubbing or bulges', at: [0.7, 0.9, -1.58], normal: [0.3, 0.2, -1], frame: 'excavator30-upper', fault: 'Oil leaking from a boom cylinder hose: sprayed on the tank, a pool under it' },
   ],
 };

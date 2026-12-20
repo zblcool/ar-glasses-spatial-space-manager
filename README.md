@@ -587,7 +587,7 @@ The score stays on the card for half a minute and the menu row shows the best th
 
 ### Operator assistance, safety and training (Dozer Cab)
 
-**Pre-start walk-around (training menu).** The menu's **Pre-start walk-around · dozer** row takes you out of the cab (the engine must be off) and onto the ground beside the dozer, on foot: life size, the eye 1.7 m over the ground, 1.5 m out from the machine. Ten checkpoints on the dozer are ringed in AR (`scene/mine/sop.ts`, a general engine for procedures of steps with checkpoints on a machine):
+**Pre-start walk-around (training menu).** The menu's **Pre-start walk-around** row is for the machine you are on (dozer, truck or excavator). It takes you out of the cab (the engine must be off) and onto the ground beside the machine, on foot: life size, the eye 1.7 m over the ground, 1.5 m out from the machine. Its checkpoints are ringed in AR (`scene/mine/sop.ts`, a general engine for procedures of steps with checkpoints on a machine). Each checkpoint is on its part of the machine (the truck's front or rear unit, the excavator's undercarriage, upper or bucket), so it stays there when that part moves. The dozer has ten:
 
 - blade (cutting edge, end bits);
 - work lights;
@@ -612,7 +612,34 @@ Each run plants one or two faults at random, on the machine where they would sho
 - engine oil low in its sight gauge on the right hood door;
 - the fire extinguisher's gauge needle in the red.
 
-The gauges are always there at their right readings when nothing is wrong, so a low one has to be read, not just noticed. A toast keeps count (*✓ Blade: OK · 1 of 10 · next: Work lights*). At the end it gives the time, the faults found and the score (100, less 35 for each fault passed as OK and 10 for each false alarm). The card then lists each fault found, missed or falsely reported. [docs/sop/walkaround.jpg](docs/sop/walkaround.jpg) shows the rings on foot; [docs/sop/leak.jpg](docs/sop/leak.jpg) shows the leaking hose. Still to come (the next part of this block): the truck's and the excavator's walk-arounds, and the assessed run's walk-around check taken from this engine.
+The articulated truck has nine checkpoints:
+
+- headlights and bumper;
+- front left tyre (cuts, bulges, wheel nuts);
+- hitch and steering cylinders, left;
+- left hoist cylinder;
+- left bogie tyres;
+- the tail of the body and the rear lights;
+- right bogie tyres;
+- the fire extinguisher on the platform behind the cab;
+- front right tyre.
+
+Its planted faults: a broken left headlight (lens dark, cracked, a corner gone), a cut to the cords in the front left tyre's sidewall, the left hoist cylinder leaking at its gland (a pool under it), the extinguisher in the red.
+
+The 30 t excavator has eight checkpoints:
+
+- the bucket (teeth, side cutters, pins), seen from any side within 7 m;
+- left track;
+- the cab (glass, mirrors, step, handrail);
+- counterweight and rear camera;
+- engine, right side (oil sight gauge);
+- the fire extinguisher by the steps up to the deck, on the side of the tanks right of the boom;
+- right track;
+- the boom cylinder hoses.
+
+Its planted faults: shoe bolts backed out on the left track, engine oil low, the extinguisher in the red, a boom cylinder hose leaking (oil sprayed on the tank beside it and running down, a pool under it).
+
+The gauges are always there at their right readings when nothing is wrong, so a low one has to be read, not just noticed. A toast keeps count (*✓ Blade: OK · 1 of 10 · next: Work lights*). At the end it gives the time, the faults found and the score (100, less 35 for each fault passed as OK and 10 for each false alarm). The card then lists each fault found, missed or falsely reported. [docs/sop/walkaround.jpg](docs/sop/walkaround.jpg) shows the rings on foot; [docs/sop/leak.jpg](docs/sop/leak.jpg) shows the leaking hose; [docs/sop/truck.jpg](docs/sop/truck.jpg) and [docs/sop/excavator.jpg](docs/sop/excavator.jpg) show the truck's and the excavator's. In an assessed run, a finished walk-around also ticks the pre-start *walk round the machine* check. The key guide lists **1** / **2**. Still to come: the cab's own checks (in the seat) as a procedure, and the instructor choosing the faults.
 
 **AR guidance (O).** What a machine-control system and a spotter would tell the operator, drawn in the mine where it applies, not on a screen to look down at (`scene/mine/guidance.ts`). It is on the overlay layer, so the 360° cameras never see it. **O** turns it off and on.
 

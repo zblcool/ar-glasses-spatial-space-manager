@@ -34,6 +34,8 @@ export interface GuideState {
   payload: number;
   /** The truck's retarder is on. */
   retarder: boolean;
+  /** The walk-around on foot: '' (not on), 'On foot', or 'Report' (a checkpoint awaits 1 / 2). */
+  walk: string;
   rated: number;
   band: [number, number];
   held: (code: string) => boolean;
@@ -120,6 +122,7 @@ const COLUMNS: Section[][] = [
         { keys: ['Z', '⇧Z'], codes: ['KeyZ', ''], label: 'Zoom out / in', pad: 'LT RT' },
         { keys: ['I', 'K'], codes: ['KeyI', 'KeyK'], label: 'Seat / height', pad: 'D-pad ↕' },
         { keys: ['J', 'L'], codes: ['KeyJ', 'KeyL'], label: 'Orbit', pad: 'D-pad ↔' },
+        { keys: ['1', '2'], codes: ['Digit1', 'Digit2'], label: 'Walk-around: OK / fault', pad: '', value: (s) => s.walk },
         { keys: ['Tab'], codes: ['Tab'], label: 'Control center', pad: '' },
         { keys: ['⇧R'], codes: [''], label: 'Recenter view', pad: '' },
       ],

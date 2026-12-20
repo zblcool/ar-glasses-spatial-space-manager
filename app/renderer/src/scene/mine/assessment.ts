@@ -3,7 +3,8 @@
  * operating, a score, a record of everything (to save, and to replay).
  *
  * Pre-start (before the dozer first moves):
- *   1. Walk-around: look at the machine from all four sides (chase view, U, and orbit, J / L).
+ *   1. Walk-around: look at the machine from all four sides (chase view, U, and orbit, J / L), or do
+ *      the walk-around on foot from the training menu (sop.ts) to the end.
  *   2. Gauges checked: look at the cab display for a moment once the engine runs (Enter).
  *   3. Seat belt fastened (C, with the controls taken).
  *   4. Look round: head turned well left and well right in the last 10 s before moving.
@@ -110,6 +111,8 @@ export interface Observed {
   view: string;
   /** Chase camera bearing round the machine (rad, 0 = from behind), or null when not in chase view. */
   orbit: number | null;
+  /** When the walk-around on foot (the training menu's) was last finished, on this clock (null: never). */
+  walked: number | null;
   /** The cab display (or the floating 360 panel) is in front of the eyes. */
   displayWatched: boolean;
   /** The 360 view (cab display or the floating panel) looked at squarely: a check behind. */
@@ -266,7 +269,7 @@ export class Assessment {
     this.conditions.clear();
     this.checks.length = 0;
     this.checks.push(
-      { id: 'walkaround', label: 'Walk round the machine (U, then J / L)', done: false },
+      { id: 'walkaround', label: 'Walk round the machine (U, then J / L; or the walk-around, T)', done: false },
       { id: 'gauges', label: 'Engine on (Enter), look at the gauges', done: false },
       { id: 'belt', label: 'Fasten the seat belt (C)', done: o.belt },
       { id: 'look', label: 'Look left and right', done: false },
@@ -516,6 +519,7 @@ export class Assessment {
       this.sides.add(q);
       if (this.sides.size >= 4) this.tick(c('walkaround'), o);
     }
+    if (o.walked !== null && o.walked >= this.t0) this.tick(c('walkaround'), o);
     if (o.belt) this.tick(c('belt'), o);
     if (o.engine === 'running' && o.displayWatched) {
       this.gaugesT += o.dt;

@@ -13,7 +13,7 @@ async function logic(page, r) {
     const Z = await import('/src/scene/mine/zones.ts');
     const base = (machine) => ({
       t: 0, dt: 0.1, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, v: 0, gear: 1, lift: 0, tilt: 0, ripper: 0, load: 0, rpm: 800,
-      engine: 'running', driving: true, blocked: 'none', headYaw: 0, headPitch: 0, view: 'cab', orbit: null, displayWatched: false, cameraWatched: false,
+      engine: 'running', driving: true, blocked: 'none', headYaw: 0, headPitch: 0, view: 'cab', orbit: null, walked: null, displayWatched: false, cameraWatched: false,
       belt: true, horn: false, lights: false, dark: false, edge: Infinity, person: Infinity, bladeGap: 1, faults: { hydraulic: false, overheat: false },
       hit: null, drill: null, machine, body: 0, limit: machine === 'truck' ? 30 : Infinity, zone: machine === 'truck' ? 'haul road' : '',
       gas: 0, brakePedal: 0, dir: 1, retarder: false, loaded: false,
