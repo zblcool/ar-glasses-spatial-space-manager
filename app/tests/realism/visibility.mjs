@@ -2,10 +2,11 @@
 // visibility test circle): written to docs/realism/<machine>/ as visibility.json, visibility.svg
 // (a plan of the 12 m circle, the masked bearings dark) and dims.md.
 //
-//   node tests/realism/visibility.mjs --url=http://localhost:5180/ --machine=dozer|truck
+//   node tests/realism/visibility.mjs --url=http://localhost:5180/ --machine=dozer|truck|excavator30
 //
 // The dozer's blade is set to carry height (0.3 m) first; the truck stands straight and empty;
-// the seat where it starts. For the truck, also what each rear-view mirror shows.
+// the seat where it starts. For the truck, also what each rear-view mirror shows. The 30 t excavator
+// swung straight, its arm in a carry pose (boom 0.3 rad up, stick 0.4 out, bucket 0.6 curled).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { frames, launch, openMine, Report, until } from '../e2e/lib.mjs';
@@ -19,7 +20,18 @@ mkdirSync(out, { recursive: true });
 const r = new Report('realism');
 const b = await launch();
 const page = await openMine(b, url, r, { width: 640, height: 360 });
-if (machine === 'truck') {
+if (machine === 'excavator30') {
+  await page.evaluate(() => {
+    const m = window.__vow.mine;
+    m.switchMachine('excavator', true);
+    const d = m.digger;
+    d.swing = 0;
+    d.boom = 0.3;
+    d.stick = 0.4;
+    d.bucket = 0.6;
+    m.simulate(window.__vow.camera, 0.2);
+  });
+} else if (machine === 'truck') {
   await page.evaluate(() => window.__vow.mine.switchMachine('truck', true));
   await until(page, () => window.__vow.mine.machine === 'truck');
 } else {
@@ -30,7 +42,8 @@ if (machine === 'truck') {
 await frames(page, 5);
 const res = await page.evaluate(() => {
   const m = window.__vow.mine;
-  return { fov: m.visibility(2), dims: m.dims(), plan: m.plan(), mirrors: m.machine === 'truck' ? m.mirrorView() : null };
+  const ex = m.machine === 'excavator';
+  return { fov: m.visibility(2), dims: ex ? m.ex30Dims().dims : m.dims(), plan: m.plan(), mirrors: m.machine === 'truck' ? m.mirrorView() : null };
 });
 await b.close();
 const { fov, dims, plan, mirrors } = res;
@@ -79,7 +92,7 @@ ${outline}
 <text x="${C}" y="${C - 12.9 * S}" text-anchor="middle">ahead</text>
 <text x="10" y="600">Green: the ground the operator can see, from the nearest point on each bearing out to the 12 m test circle.</text>
 <text x="10" y="616">Black on the circle: the ground at 12 m hidden for both eyes. Red outside: a 1.5 m head at 12 m hidden.</text>
-<text x="10" y="632">Eye ${fov.eye.map((v) => v.toFixed(2)).join(', ')} m (machine frame) · ${machine === 'truck' ? 'the truck straight, empty' : 'blade at carry height'} · step ${fov.step}°</text>
+<text x="10" y="632">Eye ${fov.eye.map((v) => v.toFixed(2)).join(', ')} m (${machine === 'excavator30' ? "upper's frame" : 'machine frame'}) · ${machine === 'truck' ? 'the truck straight, empty' : machine === 'excavator30' ? 'swung straight, arm carried' : 'blade at carry height'} · step ${fov.step}°</text>
 </svg>
 `;
 writeFileSync(`${out}/visibility.svg`, svg);
@@ -90,9 +103,9 @@ const md = [
   '',
   'Written by `app/tests/realism/visibility.mjs`; the reference figures and their sources are in `app/renderer/src/scene/mine/reference.ts`.',
   '',
-  '| Figure | Model (m) | Reference (m) | Off | Matched |',
-  '|---|---|---|---|---|',
-  ...dims.map((d) => `| ${d.label} | ${d.model.toFixed(3)} | ${d.ref.toFixed(3)} | ${pct(d.off)} | ${d.ok ? 'yes' : '**no**'} |`),
+  ...(dims[0] && 'lo' in dims[0]
+    ? ['| Figure | Model | Class range | Within |', '|---|---|---|---|', ...dims.map((d) => `| ${d.label} | ${d.model.toFixed(2)} ${d.unit} | ${d.lo}–${d.hi} ${d.unit} | ${d.ok ? 'yes' : '**no**'} |`)]
+    : ['| Figure | Model (m) | Reference (m) | Off | Matched |', '|---|---|---|---|---|', ...dims.map((d) => `| ${d.label} | ${d.model.toFixed(3)} | ${d.ref.toFixed(3)} | ${pct(d.off)} | ${d.ok ? 'yes' : '**no**'} |`)]),
   '',
   '## What the machine hides on the 12 m circle (m of the circle)',
   '',

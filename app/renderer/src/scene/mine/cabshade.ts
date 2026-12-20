@@ -24,6 +24,10 @@ export interface CabBox {
   zRear: number;
   /** Lowest glass on each face (the top is the roof). */
   sill: { front: number; side: number; rear: number };
+  /** The cab's middle across the machine, when it isn't on the centre line (the excavator's, on the left). */
+  cx?: number;
+  /** A window in the roof, across from x0 to x1 (from the cab's middle) and z0 to z1 (an excavator's, to look up at the bucket). */
+  roofGlass?: { x0: number; x1: number; z0: number; z1: number };
 }
 
 /** Light the cab's own surfaces bounce about: the least a surface in it gets of the sky's share. */
@@ -48,11 +52,12 @@ const DIRS: Vector3[] = (() => {
 
 /** Whether a point is inside the cab (with a margin for the shell's own faces). */
 export function inCab(p: Vector3, c: CabBox, margin = 0.03): boolean {
-  return p.y > c.floor - margin && p.y < c.roof + margin && Math.abs(p.x) < c.x + margin && p.z > c.zFront(p.y) - margin && p.z < c.zRear + margin;
+  return p.y > c.floor - margin && p.y < c.roof + margin && Math.abs(p.x - (c.cx ?? 0)) < c.x + margin && p.z > c.zFront(p.y) - margin && p.z < c.zRear + margin;
 }
 
 /** Does a ray from p along d leave the cab through glass? */
 function throughGlass(p: Vector3, d: Vector3, c: CabBox): boolean {
+  const px = p.x - (c.cx ?? 0);
   let t = Infinity;
   let face = '';
   const hit = (tt: number, f: string) => {
@@ -63,10 +68,16 @@ function throughGlass(p: Vector3, d: Vector3, c: CabBox): boolean {
   };
   if (d.y > 0) hit((c.roof - p.y) / d.y, 'roof');
   if (d.y < 0) hit((c.floor - p.y) / d.y, 'floor');
-  if (d.x > 0) hit((c.x - p.x) / d.x, 'side');
-  if (d.x < 0) hit((-c.x - p.x) / d.x, 'side');
+  if (d.x > 0) hit((c.x - px) / d.x, 'side');
+  if (d.x < 0) hit((-c.x - px) / d.x, 'side');
   if (d.z > 0) hit((c.zRear - p.z) / d.z, 'rear');
   if (d.z < 0) hit((c.zFront(p.y) - p.z) / d.z, 'front');
+  if (face === 'roof' && c.roofGlass) {
+    const g = c.roofGlass;
+    const x = px + d.x * t;
+    const z = p.z + d.z * t;
+    return x > g.x0 && x < g.x1 && z > g.z0 && z < g.z1;
+  }
   if (face === 'roof' || face === 'floor' || !face) return false;
   const y = p.y + d.y * t;
   const top = c.roof - 0.07;

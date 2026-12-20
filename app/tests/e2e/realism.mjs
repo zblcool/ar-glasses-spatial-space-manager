@@ -47,6 +47,7 @@ export async function realism(page, r) {
   await haulDims(page, r);
   await excDims(page, r);
   await ex30Dims(page, r);
+  await ex30Cab(page, r);
   await cylinders(page, r);
   await silhouettes(page, r);
   await cabLight(page, r);
@@ -331,6 +332,57 @@ async function ex30Dims(page, r) {
     '30 t excavator, ISO pattern: left stick left swings left, forward pushes the stick out; right stick forward lowers the boom, left curls the bucket in',
     J(iso),
   );
+}
+
+/**
+ * The 30 t excavator's cab (block 10, part 4): what the operator sees from the seat, after the
+ * ISO 5006 test circle at 12 m, with the arm in a digging pose; the bucket held high seen through
+ * the roof window; and the sky coming into the cab through its glass only.
+ */
+async function ex30Cab(page, r) {
+  const was = await page.evaluate(() => window.__vow.mine.machine);
+  await page.evaluate(() => window.__vow.mine.switchMachine('excavator', true));
+  await until(page, () => window.__vow.mine.machine === 'excavator');
+  const v = await page.evaluate(async () => {
+    const m = window.__vow.mine;
+    const { EX30_ROOF_GLASS: G, EX30 } = await import('/src/scene/mine/excavator30.ts');
+    const pose = (boom, stick, bucket) => {
+      Object.assign(m.digger, { swing: 0, boom, stick, bucket });
+      m.simulate(window.__vow.camera, 0.05);
+    };
+    pose(0.3, 0.4, 0.6);
+    const f = m.visibility(2);
+    // The bucket raised over the cab's front: where the line from the eye to its teeth passes the roof.
+    pose(0.8, 0.9, 0.5);
+    const e = m.ex30;
+    e.group.updateMatrixWorld(true);
+    const tip = e.toothTip();
+    const a = e.upper.worldToLocal(m.camPos.clone()), b = e.upper.worldToLocal(tip.clone());
+    const cross = a.clone().lerp(b, (EX30.cab.roof - a.y) / (b.y - a.y));
+    const cx = (EX30.cab.x0 + EX30.cab.x1) / 2;
+    const inWindow = cross.x - cx > G.x0 && cross.x - cx < G.x1 && cross.z > G.z0 && cross.z < G.z1;
+    const up = Math.atan2(b.y - a.y, Math.hypot(b.x - a.x, b.z - a.z)) * 57.3;
+    const high = { sight: m.digSight([tip.toArray()])[0], inWindow, up, tipY: tip.y };
+    pose(0.3, 0.4, 0.6);
+    return { f, high, cabs: m.cabShade() };
+  });
+  const f = v.f;
+  const at = (deg) => Math.round((((deg % 360) + 360) % 360) / f.step);
+  const sector = (kind, name) => f.sectors[kind].find((s) => s.name === name);
+  // Bearings: + to the left. The cab sits left of the boom, so the arm masks the right-front.
+  const leftFront = [0, 2, 4, 6, 8, 10].every((d) => !f.head[at(d)]);
+  const arm = f.headMaskings.some((mk) => mk.to <= 0 && mk.from >= -20);
+  r.check(leftFront && arm, '30 t excavator: from the seat a person 12 m ahead and to the left-front is in view; the arm hides part of the right-front', J(f.headMaskings));
+  const abeamL = Math.min(...Array.from({ length: 21 }, (_, i) => f.nearest[at(70 + i * 2)]));
+  r.check(abeamL < 3.5 && sector('ground', 'left').masked < 2, `30 t excavator: to the left (the door side) the ground is in view from ${abeamL.toFixed(1)} m`, J({ abeamL, left: sector('ground', 'left') }));
+  const right = sector('ground', 'right'), rear = sector('ground', 'rear');
+  r.check(right.masked > 10 && rear.masked > 8, `30 t excavator: the ground to the right (${right.masked.toFixed(0)} m of the circle) and behind (${rear.masked.toFixed(0)} m) is hidden by the engine deck and counterweight: those need the mirrors and cameras`, J({ right, rear }));
+  const h = v.high;
+  r.check(h.sight.length === 0 && h.inWindow && h.up > 20, `30 t excavator: the bucket held ${h.tipY.toFixed(1)} m up over the cab's front is in view through the roof window (${h.up.toFixed(0)}° up)`, J(h));
+  const c = v.cabs.excavator;
+  r.check(c && c.inside > 1000 && c.mean > 0.25 && c.mean < 0.75 && c.min >= 0.16, `30 t excavator: the cab is shaded, ${c?.inside} vertices inside, ${((c?.mean ?? 0) * 100).toFixed(0)} % of the sky on average`, J(c));
+  await page.evaluate((m) => window.__vow.mine.switchMachine(m, true), was);
+  await until(page, (m) => window.__vow.mine.machine === m, 5000, was);
 }
 
 async function cylinders(page, r) {

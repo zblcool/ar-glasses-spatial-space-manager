@@ -9,6 +9,7 @@ import {
   DirectionalLight,
   FogExp2,
   Matrix4,
+  Raycaster,
   Mesh,
   type Material,
   type MeshStandardMaterial,
@@ -36,7 +37,7 @@ import { ADT_DISPLAY, ADT_EYE, ADT_PLAN, BODY, buildAdt, TRUCK_DIMS, TRUCK_RANGE
 import { buildDozer, CAB_FLOOR, DOZER_DIMS, DOZER_PARTS, EYE, LIFT_MAX, LIFT_MIN, TILT_MAX, type Dozer } from './dozer';
 import { compareDims, compareParts, compareRanges, DOZER_PART_REF, DOZER_REF, EXC_REF,
   EXC30_REF, HAUL_REF, LOADER_REF, LOADER_WORK_REF, TRUCK_RANGE_REF, TRUCK_REF, TRUCK_WORK_REF, type DimCheck } from './reference';
-import { fieldOfView, type FieldOfView } from './visibility';
+import { blocks, fieldOfView, type FieldOfView } from './visibility';
 import { DUST_COLOUR, Dust } from './dust';
 import { Turbo } from './exhaust';
 import { Ground } from './ground';
@@ -771,8 +772,48 @@ export class MineScene {
   /** Dev: what the machine driven hides from the seat where it is (after ISO 5006's 12 m test circle), a bearing every `step` degrees. */
   visibility(step = 2): FieldOfView {
     if (this.machine === 'truck') return fieldOfView(this.adt.group, this.view.seatEye(new Vector3(), ADT_EYE), step, this.truck.front);
+    // The excavator: from its seat in the upper, bearings from where the cab faces (it swings with it).
+    // Its frame: the upper's, dropped to the ground under it (the test circle lies on the ground).
+    if (this.machine === 'excavator') {
+      const e = this.ex30;
+      e.group.updateMatrixWorld(true);
+      const frame = new Matrix4().makeTranslation(0, -EX30.upperY, 0).premultiply(e.upper.matrixWorld);
+      const eye = this.view.seatEye(new Vector3(), DIG_EYE);
+      eye.y += EX30.upperY;
+      return fieldOfView(e.group, eye, step, frame);
+    }
     this.dozer.group.matrix.copy(this.vehicle.matrix);
     return fieldOfView(this.dozer.group, this.view.seatEye(new Vector3()), step);
+  }
+
+  /**
+   * Dev: from the excavator's seat, what is in the way of the operator's line of sight to each point (world,
+   * m): the names of the parts that hide it, none when it is in view (glass doesn't count, see visibility.ts).
+   */
+  digSight(points: Array<[number, number, number]>): string[][] {
+    const e = this.ex30;
+    e.group.updateMatrixWorld(true);
+    const eye = this.view.seatEye(new Vector3(), DIG_EYE).applyMatrix4(e.upper.matrixWorld);
+    const meshes: Object3D[] = [];
+    e.group.traverseVisible((o) => {
+      if (blocks(o)) meshes.push(o);
+    });
+    const ray = new Raycaster();
+    ray.layers.enableAll();
+    const dir = new Vector3();
+    return points.map(([x, y, z]) => {
+      dir.set(x, y, z).sub(eye);
+      const far = dir.length() - 0.3;
+      ray.set(eye, dir.normalize());
+      ray.far = Math.max(0.01, far);
+      const names = new Set<string>();
+      for (const h of ray.intersectObjects(meshes, false)) {
+        let o: Object3D | null = h.object;
+        while (o && !o.name) o = o.parent;
+        names.add(o?.name || 'part');
+      }
+      return [...names];
+    });
   }
 
   /** Dev: the machine driven, its model's sizes against the reference figures. */
@@ -1016,7 +1057,7 @@ export class MineScene {
    * vertices are inside their cab, their mean sky view (0..1, 1 out in the open), the materials
    * copied for it, and whether the paint outside kept the shared material.
    */
-  cabShade(): Record<'dozer' | 'truck', { inside: number; mean: number; min: number; materials: number }> {
+  cabShade(): Record<'dozer' | 'truck' | 'excavator', { inside: number; mean: number; min: number; materials: number }> {
     const stat = (root: Object3D) => {
       let inside = 0, sum = 0, min = 1;
       const mats = new Set<Material>();
@@ -1037,7 +1078,7 @@ export class MineScene {
       const r = (x: number) => Math.round(x * 1000) / 1000;
       return { inside, mean: r(inside ? sum / inside : 1), min: r(min), materials: mats.size };
     };
-    return { dozer: stat(this.dozer.group), truck: stat(this.adt.group) };
+    return { dozer: stat(this.dozer.group), truck: stat(this.adt.group), excavator: stat(this.ex30.upper) };
   }
 
   /** Dev: each stack's turbo (exhaust.ts): fuel, boost and the soot in the puffs, 0..1. */
@@ -1209,6 +1250,17 @@ export class MineScene {
 
   /** Dev: the machine driven, its plan outline (rectangles x0, x1, z0, z1 in its frame), where the model gives one. */
   plan(): Array<[number, number, number, number]> | null {
+    if (this.machine === 'excavator') {
+      // In the upper's frame (the eye's), swung straight: the crawlers, the upper's deck, the boom's foot.
+      const g = EX30.gauge / 2;
+      const t = EX30.idlerZ + EX30.beltR;
+      return [
+        [-g - EX30.shoe / 2, -g + EX30.shoe / 2, -t, t],
+        [g - EX30.shoe / 2, g + EX30.shoe / 2, -t, t],
+        [-1.49, 1.49, -1.6, 2.58],
+        [-0.2, 0.5, -3.2, -1.0],
+      ];
+    }
     return this.machine === 'truck' ? ADT_PLAN : null;
   }
 

@@ -186,7 +186,7 @@ The Windows package is a self-contained folder: `Viture Open Walker.exe` (Electr
 ```bash
 cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
-npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 50 min, 315 checks)
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 50 min, 320 checks)
 npm run test:e2e -- keys          # one part: keys · journey · haul
 npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · aar · trainees · quiz · scenario · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
@@ -570,6 +570,8 @@ The third machine to drive is a generic 30 t class hydraulic excavator (**EX-30*
 | **M** | **Y** | back to the dozer (at a standstill) |
 
 The views, the horn, the lights, the belt and the AR rings round people and machines work as in the dozer. The 360° cameras are the dozer's. The assessed run, its replay and the trainee's seat time are the dozer's and the truck's until the excavator's drills come (block 11): **G** says so, and you can't climb into the excavator during an assessed run. [docs/realism/excavator30/in-the-pit.jpg](docs/realism/excavator30/in-the-pit.jpg) shows the cab view and the chase view; [digging.jpg](docs/realism/excavator30/digging.jpg) shows a full bucket over the articulated truck, from the seat and from outside.
+
+The cab is built like the class's: a roof window with guard bars over the seat, so a bucket held high over the cab's front stays in view (look up), and the sun blind rolled up at the top of the windscreen. From the seat the left-front and the left side (the door side) are clear, the ground in view from 2 m out; the arm hides part of the right-front, and the engine deck and counterweight hide the ground to the right and behind on the 12 m test circle (that is what the mirrors and cameras are for on the real machine). The cab is lit by the sky through its glass only, like the dozer's and the truck's. [docs/realism/excavator30/visibility.svg](docs/realism/excavator30/visibility.svg) is the blind-spot map from the seat and [roof-window.jpg](docs/realism/excavator30/roof-window.jpg) the raised bucket seen through the roof.
 
 ### Operator assistance, safety and training (Dozer Cab)
 

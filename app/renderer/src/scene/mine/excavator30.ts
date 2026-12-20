@@ -1,5 +1,6 @@
 import { Box3, Color, Group, Mesh, MeshStandardMaterial, Object3D, Vector3 } from 'three';
 import { Builder, prismX, type V3 } from './build';
+import { shadeCab, type CabBox } from './cabshade';
 import type { Kit } from './materials';
 import { Strut } from './vehicles';
 
@@ -78,6 +79,26 @@ export const EX30_BUCKET_M3 = (() => {
 const EX30_LOAD_BASE: [number, number] = bk(-0.35, -0.95);
 const EX30_MOUTH_N: V3 = bk3(0, 0.64, -0.77);
 const EX30_MOUTH: V3 = bk3(0, -0.375, -0.675);
+
+/**
+ * The roof window, in the cab's frame (x from its middle, z as the upper's): over the operator's head and
+ * forward of it, to look up at the bucket at full height (loading a high truck, trimming a face).
+ */
+const C30 = EX30.cab;
+export const EX30_ROOF_GLASS = { x0: -0.38, x1: 0.38, z0: C30.z0 + 0.12, z1: -0.15 };
+
+/** The cab as cabshade.ts sees it: glass all round down to the sills, the roof window above. */
+export const EX30_CAB: CabBox = {
+  floor: C30.floor,
+  roof: C30.roof,
+  x: (C30.x1 - C30.x0) / 2 - 0.02,
+  cx: (C30.x0 + C30.x1) / 2,
+  zFront: () => C30.z0 + 0.02,
+  zRear: C30.z1 - 0.02,
+  // The front glass goes down to the floor; the door side nearly so, the right side above its console.
+  sill: { front: C30.floor + 0.06, side: C30.floor + 0.3, rear: C30.floor + 0.62 },
+  roofGlass: EX30_ROOF_GLASS,
+};
 
 /** Where the seated eye is in the upper (m): over the seat, 1.22 m above the cab floor. */
 export const EX30_EYE: V3 = [(EX30.cab.x0 + EX30.cab.x1) / 2, EX30.cab.floor + 1.22, -0.4];
@@ -173,7 +194,19 @@ export class Excavator30 {
     const l = C.z1 - C.z0;
     const h = C.roof - C.floor;
     up.box(k.darkSteel, [w, 0.06, l], [cx, C.floor - 0.03, cz]);
-    up.box(k.yellow, [w + 0.04, 0.08, l + 0.04], [cx, C.roof + 0.04, cz], [0, 0, 0], 0.02);
+    // The roof: a frame round a tinted window over the operator, three guard bars over it.
+    const RG = EX30_ROOF_GLASS;
+    const rz0 = RG.z0;
+    const rz1 = RG.z1;
+    up.box(k.yellow, [w + 0.04, 0.08, rz0 - C.z0 + 0.02], [cx, C.roof + 0.04, (C.z0 - 0.02 + rz0) / 2], [0, 0, 0], 0.02);
+    up.box(k.yellow, [w + 0.04, 0.08, C.z1 + 0.02 - rz1], [cx, C.roof + 0.04, (rz1 + C.z1 + 0.02) / 2], [0, 0, 0], 0.02);
+    for (const [a, b] of [
+      [C.x0 - 0.02, cx + RG.x0],
+      [cx + RG.x1, C.x1 + 0.02],
+    ])
+      up.box(k.yellow, [b - a, 0.08, rz1 - rz0], [(a + b) / 2, C.roof + 0.04, (rz0 + rz1) / 2]);
+    up.box(k.glass, [RG.x1 - RG.x0, 0.015, rz1 - rz0], [cx, C.roof + 0.05, (rz0 + rz1) / 2]);
+    for (const x of [-0.22, 0, 0.22]) up.box(k.darkSteel, [0.03, 0.03, rz1 - rz0 + 0.1], [cx + x, C.roof + 0.11, (rz0 + rz1) / 2]);
     up.box(k.yellow, [w, 0.42, l], [cx, C.floor - 0.27, cz]);
     for (const x of [C.x0 + 0.03, C.x1 - 0.03]) for (const z of [C.z0 + 0.03, C.z1 - 0.03]) up.box(k.black, [0.06, h, 0.06], [x, (C.floor + C.roof) / 2, z]);
     up.box(k.black, [0.05, h, 0.05], [C.x0 + 0.025, (C.floor + C.roof) / 2, C.z0 + 0.9]);
@@ -183,7 +216,8 @@ export class Excavator30 {
     up.box(k.glass, [0.02, h - 0.12, l - 0.12], [C.x0 + 0.01, (C.floor + C.roof) / 2, cz]);
     up.box(k.glass, [0.02, h - 0.55, l - 0.12], [C.x1 - 0.01, C.floor + 0.5 + (h - 0.55) / 2, cz]);
     up.box(k.glass, [w - 0.1, h - 0.7, 0.02], [cx, C.floor + 0.62 + (h - 0.7) / 2, C.z1 - 0.01]);
-    up.box(k.plastic, [w - 0.12, 0.3, 0.02], [cx, C.roof - 0.17, C.z0 + 0.05], [-0.25, 0, 0]);
+    // The sun blind rolled up at the top of the windscreen (pulled down it would hide the bucket held high).
+    up.box(k.plastic, [w - 0.12, 0.07, 0.07], [cx, C.roof - 0.08, C.z0 + 0.06]);
     // Inside: the seat, its consoles with the joysticks, the travel levers and pedals, the monitor.
     const F = C.floor;
     up.box(k.fabric, [0.5, 0.12, 0.5], [cx, F + 0.45, -0.1], [0, 0, 0], 0.04);
@@ -196,7 +230,10 @@ export class Excavator30 {
     for (const s of [-1, 1]) up.box(k.black, [0.12, 0.03, 0.3], [cx + s * 0.12, F + 0.04, C.z0 + 0.35], [0.3, 0, 0]);
     up.box(k.black, [0.22, 0.15, 0.04], [C.x1 - 0.12, F + 0.95, C.z0 + 0.14], [0, -0.5, 0]);
     up.box(k.lens, [0.19, 0.12, 0.005], [C.x1 - 0.12, F + 0.95, C.z0 + 0.115], [0, -0.5, 0]);
-    this.upper.add(up.build('excavator30-upper', false));
+    const shell = up.build('excavator30-upper', false);
+    // The sky's light inside comes in only through the glass, the roof window included (cabshade.ts).
+    shadeCab(shell, EX30_CAB);
+    this.upper.add(shell);
     // The joysticks: a grip on a short rod, each on a pivot on its console; the travel levers in front.
     const ctl = (o: Object3D, p: V3, grip: number) => {
       o.position.set(...p);

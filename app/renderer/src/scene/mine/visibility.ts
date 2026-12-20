@@ -30,10 +30,10 @@ export interface FieldOfView {
 const HEAD = 1.5;
 
 /** Does an object count as something that blocks the view? */
-function blocks(o: Object3D): boolean {
+export function blocks(o: Object3D): boolean {
   if (!(o instanceof Mesh) || !o.visible) return false;
   const name = o.name.toLowerCase();
-  if (name.includes('glass') || name.includes('ar-')) return false;
+  if (name.includes('glass') || name.includes('windscreen') || name.includes('ar-')) return false;
   const mats = Array.isArray(o.material) ? o.material : [o.material];
   return !mats.every((m) => m.transparent && m.opacity < 0.5 && !m.map);
 }
