@@ -49,6 +49,88 @@ export async function realism(page, r) {
   await cylinders(page, r);
   await silhouettes(page, r);
   await cabLight(page, r);
+  await clods(page, r);
+}
+
+/**
+ * Clods (R6): soil spilling round the ends of a loaded blade as the dozer pushes, falling, rolling
+ * a little and lying in a row either side of the cut; none from a blade standing still or carried
+ * empty. (The truck's tail lets its clods go with the rocks: the dump in stance().)
+ */
+async function clods(page, r) {
+  const c = await page.evaluate(() => {
+    const m = window.__vow.mine;
+    const cam = window.__vow.camera;
+    if (m.machine !== 'dozer') m.switchMachine('dozer', true);
+    const v = m.vehicle;
+    const from = { x: v.x, z: v.z, yaw: v.yaw };
+    v.engine = 'running';
+    // Carried empty, driving: nothing falls.
+    v.lift = 0.3;
+    const e0 = m.clods().emitted.blade;
+    for (let i = 0; i < 20; i++) {
+      m.drive({ throttle: 1, steer: 0, lift: 0, tilt: 0 });
+      m.simulate(cam, 0.1);
+    }
+    const carried = m.clods().emitted.blade - e0;
+    m.drive(null);
+    m.teleport(from.x, from.z, from.yaw);
+    m.simulate(cam, 0.5);
+    // Blade down, push 8 s.
+    for (let i = 0; i < 30; i++) {
+      m.drive({ throttle: 0, steer: 0, lift: -1, tilt: 0 });
+      m.simulate(cam, 0.1);
+    }
+    const e1 = m.clods().emitted.blade;
+    let load = 0;
+    let air = 0;
+    for (let i = 0; i < 80; i++) {
+      m.drive({ throttle: 1, steer: 0, lift: 0, tilt: 0 });
+      m.simulate(cam, 0.1);
+      load = Math.max(load, v.load);
+      air = Math.max(air, m.clods().clods.filter((k) => k.state === 'air').length);
+    }
+    const pushed = m.clods().emitted.blade - e1;
+    // Stopped against the load: nothing more falls.
+    for (let i = 0; i < 10; i++) {
+      m.drive({ throttle: 0, steer: 0, lift: 0, tilt: 0 });
+      m.simulate(cam, 0.1);
+    }
+    const e2 = m.clods().emitted.blade;
+    for (let i = 0; i < 20; i++) {
+      m.drive({ throttle: 0, steer: 0, lift: 0, tilt: 0 });
+      m.simulate(cam, 0.1);
+    }
+    const standing = m.clods().emitted.blade - e2;
+    const b = v.blade;
+    const out = m.clods().clods.filter((k) => k.src === 'blade');
+    const across = out.map((k) => Math.abs((k.x - b.cx) * b.ux + (k.z - b.cz) * b.uz));
+    const mesh = m.scene.getObjectByName('clods');
+    const res = {
+      carried,
+      pushed,
+      standing,
+      load,
+      air,
+      states: [...new Set(out.map((k) => k.state))],
+      across: [Math.min(...across), Math.max(...across)],
+      halfW: b.halfW,
+      left: out.filter((k, i) => (k.x - b.cx) * b.ux + (k.z - b.cz) * b.uz < 0).length,
+      gap: Math.max(...out.filter((k) => k.state === 'rest').map((k) => Math.abs(k.y - k.ground - k.r * 0.5))),
+      sizes: [Math.min(...out.map((k) => k.r)), Math.max(...out.map((k) => k.r))],
+      instanced: !!mesh?.isInstancedMesh,
+      drawn: mesh?.count,
+    };
+    m.drive(null);
+    m.teleport(from.x, from.z, from.yaw);
+    m.simulate(cam, 0.3);
+    return res;
+  });
+  r.check(
+    c.carried === 0 && c.standing === 0 && c.pushed >= 8 && c.load > 4 && c.air >= 1 && c.states.includes('rest') && c.across[0] > c.halfW - 0.3 && c.across[1] < c.halfW + 2.5 && c.left > 2 && c.left < c.pushed - 2 && c.gap < 0.06 && c.sizes[1] < 0.25 && c.instanced && c.drawn >= c.pushed,
+    `pushing a ${c.load.toFixed(1)} m³ blade for 8 s, ${c.pushed} clods spill round its ends (${c.left} left), fall and lie ${c.across[0].toFixed(1)}–${c.across[1].toFixed(1)} m out from its middle either side; none with the blade carried empty or standing (one instanced draw)`,
+    J(c),
+  );
 }
 
 /**
@@ -373,6 +455,7 @@ async function stance(page, r) {
     k.payload = 39;
     mine.simulate(cam, 1);
     const before = mine.spillRocks().emitted;
+    const tail0 = mine.clods().emitted.tail;
     const carryBefore = mine.stance().carry;
     let air = 0;
     let floor = 0;
@@ -394,6 +477,9 @@ async function stance(page, r) {
       mine.simulate(cam, 0.1);
     }
     const carryAfter = mine.stance().carry;
+    const lumps = mine.clods();
+    const tailOut = lumps.clods.filter((x) => x.src === 'tail');
+    const tailBack = tailOut.map((x) => (x.x - k.rx) * Math.sin(k.yawR) + (x.z - k.rz) * Math.cos(k.yawR));
     const mesh = mine.scene.getObjectByName('spill-rocks');
     mine.drive(null);
     mine.teleport(from.x, from.z, from.yaw);
@@ -410,12 +496,20 @@ async function stance(page, r) {
       carryBefore,
       carryAfter,
       instanced: !!mesh?.isInstancedMesh,
+      tail: lumps.emitted.tail - tail0,
+      tailLying: tailOut.filter((x) => x.state === 'rest').length,
+      tailBack: [Math.min(...tailBack), Math.max(...tailBack)],
     };
   }, load.from);
   r.check(
     dump.emitted >= 28 && dump.emitted <= 36 && dump.floor >= 3 && dump.air >= 3 && dump.lying === dump.emitted && dump.gap < 0.05 && dump.back[0] > 3.2 && dump.back[1] < 8 && dump.side < 2.2 && dump.instanced,
     `39 t tipped leaves as ${dump.emitted} rocks: down the floor, off the tail (up to ${dump.air} in the air at once), onto the pile ${dump.back[0].toFixed(1)}–${dump.back[1].toFixed(1)} m behind the bogie, all lying on it (one instanced draw)`,
     J(dump),
+  );
+  r.check(
+    dump.tail >= dump.emitted * 2 && dump.tail <= dump.emitted * 4 && dump.tailLying >= dump.tail * 0.8 && dump.tailBack[0] > 2.5 && dump.tailBack[1] < 10,
+    `with them ${dump.tail} clods of the load's fines off the tail, lying ${dump.tailBack[0].toFixed(1)}–${dump.tailBack[1].toFixed(1)} m behind the bogie`,
+    J({ tail: dump.tail, lying: dump.tailLying, back: dump.tailBack }),
   );
   r.check(!dump.carryBefore && dump.carryAfter, 'the body keeps its carry-back after the dump (packed against the headboard and along the floor)', J({ before: dump.carryBefore, after: dump.carryAfter }));
 }

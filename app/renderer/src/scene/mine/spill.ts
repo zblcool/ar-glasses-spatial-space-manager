@@ -53,6 +53,8 @@ export class SpillRocks {
   readonly mesh: InstancedMesh;
   /** Rocks let go so far, and the longest any fell (m), for the tests. */
   emitted = 0;
+  /** Told of each rock as it leaves the tail lip (mine frame position, velocity, its size). */
+  onLip: ((p: Vector3, v: Vector3, r: number) => void) | null = null;
   private owed = 0;
   private t = 0;
   private readonly rocks: Rock[] = [];
@@ -181,6 +183,7 @@ export class SpillRocks {
     k.v.x += (k.bx / BODY.inner) * 0.35;
     k.spin = 3 + 4 * (k.u / (k.u + 2));
     k.s = S.Air;
+    this.onLip?.(k.p, k.v, k.r);
   }
 
   /** Falling, tumbling; a bounce off the ground if it hits hard, else it stops there. */

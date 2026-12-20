@@ -45,6 +45,7 @@ import { GLARE, Kit, RETRO, SUN_MAP } from './materials';
 import { CabMount, DOZER_MOUNT, TRUCK_MOUNT } from './mount';
 import { Props } from './props';
 import { SpillRocks } from './spill';
+import { Clods } from './clods';
 import { EXC, EXC_PASSES, TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
@@ -61,7 +62,7 @@ import { Traffic, type Dozer as RoadBox, type MachineSound } from './traffic';
 import { GHOST_GAIN, GlassGhosts } from './cabghost';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
-import { SOILS } from './soil';
+import { GRAVEL, SOILS } from './soil';
 import { Assessment, Replay, RULES, type Mark, type Note, type Observed, type RunEvent, type RunRecord } from './assessment';
 import { RAMP_GRADE, ZONES, speedLimit, type Limit } from './zones';
 import { QUIZ_PASS, Quiz } from './quiz';
@@ -306,6 +307,8 @@ export class MineScene {
   private readonly adt: AdtModel;
   private readonly props: Props;
   private readonly spill: SpillRocks;
+  /** Lumps of soil off the blade's ends and the truck's tail. */
+  private readonly lumps: Clods;
   private readonly traffic: Traffic;
   private readonly dust: Dust;
   private readonly marks: TrackMarks;
@@ -526,6 +529,10 @@ export class MineScene {
     this.props = new Props(terrain, this.ground, kit, gravel, rock);
     this.spill = new SpillRocks(rock);
     this.scene.add(this.spill.mesh);
+    this.lumps = new Clods();
+    this.scene.add(this.lumps.mesh);
+    // The load off the tail is blasted rock with its fines: clods of it go with each rock.
+    this.spill.onLip = (p, v, r) => this.lumps.tailBurst(p, v, r, SOILS[GRAVEL]);
     this.scene.add(this.props.group);
     this.dust = new Dust();
     this.scene.add(this.dust.mesh);
@@ -1044,6 +1051,11 @@ export class MineScene {
     track('excavator', ex.struts, xp);
     ex.setPose(...keep);
     return { cylinders: out, link: [r(lmin), r(lmax)], linkLength: r(ZBAR_LINK) };
+  }
+
+  /** Dev: the clods let go so far by source, and each one out now (mine frame, the ground under it). */
+  clods(): { emitted: { blade: number; tail: number }; clods: Array<{ src: string; state: string; x: number; y: number; z: number; r: number; ground: number }> } {
+    return { emitted: { ...this.lumps.emitted }, clods: this.lumps.list(this.world) };
   }
 
   /** Dev: the rocks out of the body: how many were let go, and each one now (mine frame, the ground under it). */
@@ -2110,6 +2122,7 @@ export class MineScene {
     else this.effects(dt);
     // The load's rocks off the tail (and lying on the pile after, whichever machine is driven).
     this.spill.update(dt, truckNow && !this.replay ? this.truck.spilled : 0, this.truck.rear, this.truck.tip, this.world);
+    this.lumps.update(dt, this.world, truckNow ? null : this.vehicle.blade);
     this.placeCamera(head.position, dt);
     this.edges.update(t, a.x, a.y, a.z);
     this.observe(head, dt);
@@ -2926,6 +2939,7 @@ export class MineScene {
     this.terrain.setSite(site);
     this.ground.reset();
     this.spill.clear();
+    this.lumps.clear();
     if (!site) {
       this.props.heap();
       this.haul.heap();
@@ -3387,6 +3401,8 @@ export class MineScene {
     }
     // Soil rolling over in front of the blade.
     const b = v.blade;
+    // …and lumps of it spilling round the blade's ends.
+    if (!this.replay) this.lumps.bladeShed(dt, b, v.load, CAPACITY, v.speed, SOILS[this.loadSoil]);
     if (v.load > 0.6 && (Math.abs(v.speed) > 0.2 || v.slip > 0.3)) {
       this.dustAcc[2] += dt * (2 + v.load * 0.4);
       while (this.dustAcc[2] >= 1) {
