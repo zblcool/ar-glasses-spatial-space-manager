@@ -624,6 +624,13 @@ input.narrow {
   font-size: 12px;
   word-break: break-all;
 }
+.tbackup {
+  margin-top: 6px;
+  align-items: center;
+}
+.texpd.bad {
+  color: var(--red, #e66);
+}
 #tset summary {
   color: var(--dim);
   cursor: pointer;

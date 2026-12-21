@@ -1,6 +1,6 @@
 {
   "name": "viture-open-walker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Spatial desktop MVP for VITURE Luma Ultra (Electron + three.js)",
   "main": "dist-electron/main.cjs",

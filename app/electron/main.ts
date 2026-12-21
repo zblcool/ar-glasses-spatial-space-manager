@@ -1,16 +1,42 @@
-import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, powerMonitor, screen, session, shell, systemPreferences } from 'electron';
-import { createWriteStream, existsSync, mkdirSync, statSync } from 'node:fs';
+import { app, BrowserWindow, crashReporter, desktopCapturer, globalShortcut, ipcMain, Menu, powerMonitor, screen, session, shell, systemPreferences } from 'electron';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { AppConfig, DisplaysState, HelperStatus, PanoramaPayload, Prefs, SetupState } from '../shared/types';
+import type { AppConfig, AppFolder, AppInfo, DisplaysState, HelperStatus, PanoramaPayload, Prefs, SetupState } from '../shared/types';
 import { Displays } from './displays';
 import { HelperProcess } from './helper';
+import { createCrashLog, type CrashLog } from './log';
 import { registerMineIpc } from './mine';
 import { registerModelIpc } from './models';
+import { backupsDir, readKey, saveBackup, validKey, writeKey } from './store';
 
 // app/ in dev and `npm start`; the packaged (linked) app's loader points this at the repository.
 const APP_ROOT = process.env.VOW_APP_ROOT ?? app.getAppPath();
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
+/**
+ * The app's version, from the app code's own package.json (the Mac's linked launcher has a
+ * constant one of its own, so that a new version never changes the signed bundle).
+ */
+const VERSION = (() => {
+  try {
+    return (JSON.parse(readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')) as { version?: string }).version ?? app.getVersion();
+  } catch {
+    return app.getVersion();
+  }
+})();
+
+// Native crashes (the GPU process, a renderer) leave a minidump in app.getPath('crashDumps'); nothing is uploaded.
+crashReporter.start({ uploadToServer: false });
+/** The local crash log (electron/log.ts), from the moment the app is ready. */
+let crashLog: CrashLog | null = null;
+process.on('uncaughtException', (err) => {
+  console.error('[main] uncaught exception:', err);
+  crashLog?.add('main', `uncaught exception: ${err?.stack ?? String(err)}`);
+});
+process.on('unhandledRejection', (r) => {
+  console.error('[main] unhandled rejection:', r);
+  crashLog?.add('main', `unhandled rejection: ${r instanceof Error ? (r.stack ?? r.message) : String(r)}`);
+});
 
 /** Optional user settings in <userData>/settings.json; env vars take precedence. */
 interface Settings {
@@ -156,6 +182,7 @@ let status: HelperStatus = { state: 'mock', mode: 'mock', restarts: 0 };
 let immersive = false;
 
 function sendStatus(s: HelperStatus) {
+  if (s.state === 'crashed' && status.state !== 'crashed') crashLog?.add('helper', `the glasses' helper stopped (restart ${s.restarts}): ${s.detail ?? 'no detail'}`);
   status = s;
   win?.webContents.send('helper:status', s);
 }
@@ -307,7 +334,6 @@ function createWindow(autoEnter: boolean) {
   win.webContents.on('console-message', (e) => {
     if (DEV_SERVER_URL || e.level === 'error') console.log(`[renderer:${e.level}] ${e.message}`);
   });
-  win.webContents.on('render-process-gone', (_e, d) => console.error(`[main] renderer gone: ${d.reason}`));
   win.on('closed', () => (win = null));
 
   // When the window changes display: pick the FOV, re-cover the display in
@@ -372,7 +398,9 @@ function helperArgs(settings: Settings, dof: 3 | 6): string[] {
 async function main() {
   await app.whenReady();
   const logFile = startFileLog();
-  console.log(`[main] logging to ${logFile}; screen recording: ${screenPermission()}, accessibility: ${accessibilityTrusted()}, platform: ${process.platform}`);
+  crashLog = createCrashLog(app.getPath('logs'), VERSION);
+  watchProcesses(crashLog);
+  console.log(`[main] Viture Open Walker ${VERSION} (Electron ${process.versions.electron}${app.isPackaged ? ', installed' : ''}); logging to ${logFile}; screen recording: ${screenPermission()}, accessibility: ${accessibilityTrusted()}, platform: ${process.platform}`);
   // Windows/Linux would show Electron's default File/Edit/View menu bar (and Alt would focus it).
   if (!IS_MAC) Menu.setApplicationMenu(null);
   const settings = (await readJson<Settings>(userFile('settings.json'))) ?? {};
@@ -411,6 +439,7 @@ async function main() {
   ipcMain.handle('layout:save', (_e, layout: unknown) => writeJson(userFile('layout.json'), layout));
   ipcMain.handle('prefs:load', () => readJson<Partial<Prefs>>(userFile('prefs.json')));
   ipcMain.handle('prefs:save', (_e, prefs: Prefs) => writeJson(userFile('prefs.json'), prefs));
+  registerAppIpc(crashLog);
   registerModelIpc(() => win, userFile('model.json'), path.join(APP_ROOT, 'assets/models'), readJson, writeJson);
   registerMineIpc({
     getWindow: () => win,
@@ -548,6 +577,62 @@ async function main() {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow(false);
+  });
+}
+
+/** Version and folders; the renderers' stores (electron/store.ts); their errors for the crash log; backups. */
+function registerAppIpc(log: CrashLog) {
+  const dataDir = app.getPath('userData');
+  const logsDir = app.getPath('logs');
+  ipcMain.handle('app:info', (): AppInfo => ({ version: VERSION, platform: process.platform, dataDir, logsDir, packaged: app.isPackaged }));
+  ipcMain.on('app:folder', (_e, which: AppFolder) => {
+    const dir = which === 'logs' ? logsDir : which === 'backups' ? backupsDir(dataDir) : which === 'data' ? dataDir : null;
+    if (dir) void mkdir(dir, { recursive: true }).then(() => shell.openPath(dir));
+  });
+  ipcMain.on('store:get', (e, key: unknown) => {
+    e.returnValue = validKey(key) ? readKey(dataDir, key) : null;
+  });
+  ipcMain.on('store:set', (_e, key: unknown, value: unknown) => {
+    try {
+      if (!validKey(key) || typeof value !== 'string' || !writeKey(dataDir, key, value)) console.warn(`[main] store: refused ${String(key)}`);
+    } catch (err) {
+      log.add('main', `could not store ${String(key)}: ${String(err)}`);
+    }
+  });
+  ipcMain.handle('backup:save', (_e, file: unknown, json: unknown) => {
+    const out = typeof file === 'string' && typeof json === 'string' ? saveBackup(dataDir, file, json) : null;
+    if (out) shell.showItemInFolder(out);
+    return out;
+  });
+  ipcMain.on('log:error', (e, message: unknown) => {
+    const page = e.sender.getURL().includes('instructor') ? 'console' : 'renderer';
+    if (log.page(page, String(message))) console.error(`[${page}] ${String(message).split('\n')[0]}`);
+  });
+}
+
+/**
+ * Logs a crashed page or helper process. A page that crashed (not one closed) is loaded again,
+ * up to three times in five minutes, so a crash mid-lesson costs a reload, not the session.
+ */
+function watchProcesses(log: CrashLog) {
+  const reloads: number[] = [];
+  app.on('render-process-gone', (_e, wc, d) => {
+    const page = wc.getURL().includes('instructor') ? 'console' : 'renderer';
+    log.add(page, `${page === 'console' ? "the instructor's console" : 'the app window'} went away: ${d.reason} (exit code ${d.exitCode})`);
+    console.error(`[main] ${page} gone: ${d.reason}`);
+    if (d.reason === 'clean-exit' || wc.isDestroyed()) return;
+    const now = Date.now();
+    while (reloads.length && now - reloads[0] > 5 * 60_000) reloads.shift();
+    if (reloads.length >= 3) {
+      log.add(page, 'not reloaded: three crashes in five minutes');
+      return;
+    }
+    reloads.push(now);
+    setTimeout(() => !wc.isDestroyed() && wc.reload(), 500);
+  });
+  app.on('child-process-gone', (_e, d) => {
+    if (d.reason === 'clean-exit') return;
+    log.add(d.type.toLowerCase(), `${d.name ?? d.type} process went away: ${d.reason} (exit code ${d.exitCode})`);
   });
 }
 

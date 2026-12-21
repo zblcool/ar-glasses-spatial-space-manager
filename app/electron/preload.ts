@@ -51,6 +51,12 @@ const api: VowApi = {
   onInstructorState: (cb) => subscribe<unknown>('instructor:state', cb),
   sendInstructorCommand: (cmd) => ipcRenderer.send('instructor:command', cmd),
   onInstructorCommand: (cb) => subscribe<unknown>('instructor:command', cb),
+  getAppInfo: () => ipcRenderer.invoke('app:info'),
+  showFolder: (which) => ipcRenderer.send('app:folder', which),
+  storeGet: (key) => ipcRenderer.sendSync('store:get', key) as string | null,
+  storeSet: (key, value) => ipcRenderer.send('store:set', key, value),
+  saveBackup: (file, json) => ipcRenderer.invoke('backup:save', file, json),
+  logError: (message) => ipcRenderer.send('log:error', String(message).slice(0, 8000)),
 };
 
 contextBridge.exposeInMainWorld('vow', api);

@@ -119,6 +119,27 @@ const browserFallback: VowApi = {
   onInstructorState: (cb) => listen('state', cb),
   sendInstructorCommand: (cmd) => channel().postMessage({ kind: 'command', cmd }),
   onInstructorCommand: (cb) => listen('command', cb),
+  getAppInfo: async () => ({ version: APP_VERSION, platform: 'browser', dataDir: null, logsDir: null, packaged: false }),
+  showFolder: () => {},
+  storeGet: (key) => {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  storeSet: (key, value) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* storage unavailable */
+    }
+  },
+  saveBackup: async (file, json) => {
+    download(file, json, 'application/json');
+    return `${file} (downloaded)`;
+  },
+  logError: (message) => console.error(`[vow] ${message}`),
 };
 
 let bc: BroadcastChannel | null = null;
@@ -169,6 +190,44 @@ function pickModelInBrowser(): Promise<ModelPayload | null> {
 
 export const vow: VowApi = window.vow ?? browserFallback;
 export const inElectron = !!window.vow;
+
+/** The app's version (package.json, put in by Vite). */
+export const APP_VERSION: string = __VOW_VERSION__;
+
+/**
+ * The store the mine and the console keep their data in (VowApi.storeGet/storeSet: files in the
+ * data folder in the app, local storage in a browser). In the app, a key still only in the page's
+ * local storage (kept there by a version before 0.2) is moved into its file the first time it is read.
+ */
+export const appStore = {
+  get(key: string): string | null {
+    const v = vow.storeGet(key);
+    if (v !== null || !inElectron) return v;
+    let old: string | null = null;
+    try {
+      old = localStorage.getItem(key);
+    } catch {
+      /* none */
+    }
+    if (old !== null) vow.storeSet(key, old);
+    return old;
+  },
+  set(key: string, value: string): void {
+    vow.storeSet(key, value);
+  },
+};
+
+/** Sends the page's uncaught errors to the crash log (the app) or the console (a browser). */
+export function reportErrors(page: string): void {
+  window.addEventListener('error', (e) => {
+    const where = e.filename ? ` (${e.filename.replace(/^.*\//, '')}:${e.lineno}:${e.colno})` : '';
+    vow.logError(`${page}: ${e.message}${where}${e.error instanceof Error && e.error.stack ? `\n${e.error.stack}` : ''}`);
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const r = e.reason as unknown;
+    vow.logError(`${page}: unhandled rejection: ${r instanceof Error ? (r.stack ?? r.message) : String(r)}`);
+  });
+}
 
 /** Wall-clock milliseconds on the same timebase as the helper's `t` field. */
 export const epochNow = (): number => performance.timeOrigin + performance.now();

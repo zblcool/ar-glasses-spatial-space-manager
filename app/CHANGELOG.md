@@ -1,0 +1,26 @@
+# Update notes
+
+The newest version comes first. The app shows the first section's points after an update
+(the setup card: "What's new"), so keep each one short. The full story of each change is in
+the git log and in the README.
+
+## 0.2.0 — 2026-12-21
+
+- An installer for Windows (Setup.exe: Start menu, uninstall from Settings) and a disk image for macOS, made by `npm run package`.
+- A first-run card: the version, where your trainees and settings are kept, the crash log; after an update, what's new.
+- Trainees are kept in a file in the app's data folder (no longer in the window's browser storage), with a daily backup; the console backs them up to a file and imports them, combining logs, so they move between computers.
+- A local crash log (errors.log, nothing uploaded); a window that crashes is reloaded by itself.
+- Resolution follows the frame rate; the mine is compiled and its ground made ahead, so its first minute is smooth.
+- The instructor watches the operator's view live, points into the cab and records clips.
+- Pre-start walk-arounds on foot for the dozer, the truck and the excavator, counted in the assessed run.
+- A 30 t excavator to drive and dig with, and its loading drill.
+- Dozer drills for a safety berm, slot dozing and a ramp to grade.
+- The dozer, the truck, the loader and the haul trucks sized to their class from spec sheets, with cabs, glass, worn paint, dusk and night lighting.
+- Haul drill v2: edge dump, paddock dump, the queue at the loader, reverse spotting.
+- Training: trainees, stages and sign-offs, a theory quiz, an after-action review, training records to print and sign.
+- The mine runs in a phone-class browser (the neckband's) at a lighter quality; see docs/PORTING.md.
+
+## 0.1.0
+
+- The spatial desktop: your displays around you in the glasses, 3DoF and 6DoF, a panorama, Cinema.
+- The Dozer Cab: a crawler dozer in an open-pit mine, an articulated truck, a wheel loader, an instructor's console.

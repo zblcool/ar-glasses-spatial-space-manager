@@ -181,7 +181,7 @@ export function gate(t: Trainee, c: CourseDef, what: 'drill' | 'assessment'): { 
   return { ok: true, why: '' };
 }
 
-/** The trainees, kept as JSON (the cab stores it in the browser's local storage). */
+/** The trainees, kept as JSON (the cab stores it through the mine's host: a file in the app's data folder, a browser's local storage). */
 export class TraineeBook {
   data: BookData;
   /** Bumped on every change: the console is sent the book again. */
@@ -293,9 +293,123 @@ export class TraineeBook {
     return JSON.stringify(this.data);
   }
 
+  /**
+   * Brings a backup (or another computer's book) in, losing nothing on either side: a trainee
+   * already here (the same id; else the same employee no.; else, with neither numbered, the same
+   * name) gets the sessions and sign-offs they don't have, the rest are added. Record details
+   * fill only the empty fields. The trainee in the seat stays. Null when the file isn't a book.
+   */
+  merge(text: string): MergeResult | null {
+    const from = readBackup(text);
+    if (!from) return null;
+    const r = mergeInto(this.data, from);
+    if (r.added || r.updated || r.settings) this.changed();
+    return r;
+  }
+
   private changed(): void {
     this.version++;
   }
+}
+
+export interface MergeResult {
+  /** Trainees in the file. */
+  total: number;
+  added: number;
+  /** Trainees already here who got something from the file. */
+  updated: number;
+  /** Sessions brought in (the added trainees' and the new ones of those here). */
+  sessions: number;
+  /** Record details filled in. */
+  settings: number;
+}
+
+/** What the console's Back up writes: the book, with what wrote it and when. */
+export interface BackupFile {
+  kind: 'vow-trainees';
+  app: string;
+  exported: string;
+  book: BookData;
+}
+
+export function backupFile(book: BookData, app: string, now = new Date()): { name: string; json: string } {
+  const f: BackupFile = { kind: 'vow-trainees', app, exported: now.toISOString(), book };
+  return { name: `trainees-backup-${now.toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`, json: JSON.stringify(f, null, 1) };
+}
+
+/** A backup file, or a book as stored (trainees.json, the daily backups); null if it is neither. */
+export function readBackup(text: string): BookData | null {
+  let d: unknown;
+  try {
+    d = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const o = d as Partial<BackupFile> & Partial<BookData>;
+  const book = o && o.kind === 'vow-trainees' ? o.book : o;
+  if (!book || typeof book !== 'object' || !Array.isArray((book as BookData).trainees)) return null;
+  return parse(JSON.stringify(book));
+}
+
+const sessionKey = (x: Session) => (x.kind === 'seat' ? `seat|${x.course}|${x.at.slice(0, 10)}` : `${x.kind}|${x.course}|${x.name}|${x.at}`);
+
+/** Merges `from` into `into` (see TraineeBook.merge). Pure apart from `into`. */
+export function mergeInto(into: BookData, from: BookData): MergeResult {
+  const r: MergeResult = { total: from.trainees.length, added: 0, updated: 0, sessions: 0, settings: 0 };
+  const norm = (s: string) => s.trim().toLowerCase();
+  for (const t of from.trainees) {
+    const here =
+      into.trainees.find((x) => x.id === t.id) ??
+      (t.employee ? into.trainees.find((x) => x.employee && norm(x.employee) === norm(t.employee)) : !t.employee ? into.trainees.find((x) => !x.employee && norm(x.name) === norm(t.name)) : undefined);
+    if (!here) {
+      const copy: Trainee = JSON.parse(JSON.stringify(t));
+      if (into.trainees.some((x) => x.id === copy.id)) copy.id = `${copy.id}-${Date.now().toString(36)}`;
+      into.trainees.push(copy);
+      r.added++;
+      r.sessions += copy.sessions.length;
+      continue;
+    }
+    let changed = false;
+    const have = new Map(here.sessions.map((x) => [sessionKey(x), x]));
+    for (const x of t.sessions) {
+      const k = sessionKey(x);
+      const mine = have.get(k);
+      if (!mine) {
+        const c = { ...x };
+        here.sessions.push(c);
+        have.set(k, c);
+        r.sessions++;
+        changed = true;
+      } else if (x.kind === 'seat' && x.secs > mine.secs) {
+        // The same day's time in the seat, on both: the longer one (it counted more of it).
+        mine.secs = x.secs;
+        mine.at = x.at > mine.at ? x.at : mine.at;
+        changed = true;
+      }
+    }
+    for (const [k, v] of Object.entries(t.signed ?? {})) {
+      if (!here.signed[k]) {
+        here.signed[k] = { ...v };
+        changed = true;
+      }
+    }
+    if (!here.employee && t.employee) {
+      here.employee = t.employee;
+      changed = true;
+    }
+    if (changed) {
+      here.sessions.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+      if (here.sessions.length > MAX_SESSIONS) here.sessions.splice(0, here.sessions.length - MAX_SESSIONS);
+      r.updated++;
+    }
+  }
+  for (const k of Object.keys(into.settings) as Array<keyof Settings>) {
+    if (!into.settings[k] && from.settings[k]) {
+      into.settings[k] = from.settings[k];
+      r.settings++;
+    }
+  }
+  return r;
 }
 
 function parse(json?: string | null): BookData {

@@ -1,5 +1,5 @@
 import { AutoResolution } from './perf/AutoResolution';
-import { mineHost, QUALITY } from './scene/mine/host';
+import { mineHost, QUALITY, setMineHost } from './scene/mine/host';
 import { Euler, MathUtils, PMREMGenerator, Quaternion, PerspectiveCamera, Scene, SRGBColorSpace, StereoCamera, Texture, Vector2, Vector3, WebGLRenderer } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { DisplaysState, HelperStatus, Prefs } from '../../shared/types';
@@ -25,7 +25,7 @@ import { HandOutline } from './ui/HandOutline';
 import { Hud } from './ui/Hud';
 import { Overlay } from './ui/Overlay';
 import { Setup } from './ui/Setup';
-import { vow } from './vow';
+import { appStore, reportErrors, vow } from './vow';
 
 const HANDS_GAZE_TOAST = 'Hands: look at something (the ring is your aim) and pinch or tap anywhere to click · keep pinching and move the hand (or the head) to drag · Hand Aim: fingertip instead';
 const HANDS_FINGER_TOAST = 'Hands: the dot is your index fingertip · tap (a quick dip of the finger) to click, keep it down to drag · a pinch works too · holding a screen, push / pull to move it back / in';
@@ -44,9 +44,15 @@ const CINEMA_FILL_H = 0.75;
 const CINEMA_DIM = 0.15; // linear: about 40 % brightness on screen
 const CINEMA_TWEEN_S = 1.4;
 
+// Uncaught errors go to the local crash log (electron/log.ts).
+reportErrors('renderer');
+// The mine keeps its trainees, view and switches in the app's data folder (a browser: local storage).
+setMineHost({ store: appStore });
+
 async function boot() {
   const config = await vow.getConfig();
-  const prefs: Prefs = { ...DEFAULT_PREFS, ...((await vow.loadPrefs()) ?? {}) };
+  const storedPrefs = await vow.loadPrefs();
+  const prefs: Prefs = { ...DEFAULT_PREFS, ...(storedPrefs ?? {}) };
   let savePrefsTimer: number | null = null;
   const savePrefs = () => {
     if (savePrefsTimer !== null) clearTimeout(savePrefsTimer);
@@ -615,6 +621,12 @@ async function boot() {
       prefs.autoEnter = on;
       savePrefs();
     },
+    seenVersion: () => prefs.seenVersion,
+    setSeenVersion: (v) => {
+      prefs.seenVersion = v;
+      savePrefs();
+    },
+    firstRun: storedPrefs === null,
   });
   void setup.showIfNeeded();
 
@@ -746,5 +758,9 @@ function setAnisotropy(tex: Texture, n: number) {
 
 boot().catch((err) => {
   console.error(err);
-  document.body.insertAdjacentHTML('beforeend', `<pre class="panel" style="top:40%;left:20%">${String(err)}</pre>`);
+  // In the crash log too: the window shows nothing else when the start fails (most often: no WebGL 2).
+  vow.logError(`renderer: the app could not start: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+  const gl = /WebGL/i.test(String(err));
+  const why = gl ? 'The 3D view could not start on this graphics card: update its driver, or start the app on the other card. ' : '';
+  document.body.insertAdjacentHTML('beforeend', `<pre class="panel" style="top:40%;left:20%;white-space:pre-wrap;max-width:60%">${why}${String(err).replace(/</g, '&lt;')}\n\nThe crash log (errors.log, in the app's log folder) has the details.</pre>`);
 });

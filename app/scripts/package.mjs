@@ -6,6 +6,11 @@
 //   --win     On macOS/Linux: make the Windows package too (cross-build: Electron for
 //             Windows is downloaded, the helper is cross-compiled with MinGW-w64).
 //   --no-helper  Windows: package without viture-pose-helper (mouse only, simulated head).
+//   Windows also gets "Viture Open Walker Setup <version>.exe" (an installer) when NSIS's
+//             makensis is installed (--installer: insist on it; --no-installer: skip it).
+//   --dmg     macOS: a self-contained copy of the app to hand out, and a disk image of it:
+//             release/dist/Viture Open Walker.app and "Viture Open Walker <version>.dmg"
+//             (ad-hoc signed: on another Mac, right-click → Open the first time).
 //
 // macOS: "Viture Open Walker.app" for this Mac only (ad-hoc signed, not notarized).
 //
@@ -25,6 +30,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { APP_DIR } from './electron-build.mjs';
+import { hasMakensis, macDiskImage, windowsInstaller } from './installer.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(APP_DIR, '..');
@@ -33,6 +39,10 @@ const OUT_DIR = path.join(APP_DIR, 'release');
 const force = process.argv.includes('--force');
 const noHelper = process.argv.includes('--no-helper');
 const forWindows = process.platform === 'win32' || process.argv.includes('--win');
+const wantInstaller = process.argv.includes('--installer');
+const noInstaller = process.argv.includes('--no-installer');
+const wantDmg = process.argv.includes('--dmg');
+const VERSION = JSON.parse(readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version;
 const electronVersion = require('electron/package.json').version;
 
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...opts });
@@ -48,7 +58,74 @@ step('building renderer + main');
 run('node', [path.join(APP_DIR, 'scripts/build.mjs')]);
 
 if (process.platform === 'darwin') packageMac();
+if (process.platform === 'darwin' && wantDmg) packageMacDist();
 if (forWindows) await packageWindows();
+
+/**
+ * The app code a self-contained package carries, into `appDir` (resources/app):
+ *   package.json, dist/ (the renderer), dist-electron/ (main + preload, no source maps),
+ *   assets/ (the panorama, the models, the sample sites), CHANGELOG.md.
+ */
+function copyAppFiles(appDir) {
+  mkdirSync(appDir, { recursive: true });
+  // Same name as the dev build and the Mac app: settings, layouts and trainees live in the same data folder.
+  writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'viture-open-walker', version: VERSION, main: 'dist-electron/main.cjs' }, null, 2) + '\n');
+  const noMaps = (src) => !src.endsWith('.map');
+  cpSync(path.join(APP_DIR, 'dist'), path.join(appDir, 'dist'), { recursive: true });
+  cpSync(path.join(APP_DIR, 'dist-electron'), path.join(appDir, 'dist-electron'), { recursive: true, filter: noMaps });
+  cpSync(path.join(APP_DIR, 'CHANGELOG.md'), path.join(appDir, 'CHANGELOG.md'));
+  // What the main process reads from assets/ (the renderer's public files are already in dist/).
+  const assets = path.join(APP_DIR, 'assets');
+  for (const f of readdirSync(assets)) {
+    if (/^panorama\.(jpe?g|png|webp)$/i.test(f)) cpSync(path.join(assets, f), path.join(appDir, 'assets', f));
+  }
+  for (const d of ['models', 'public/sites']) {
+    if (existsSync(path.join(assets, d))) cpSync(path.join(assets, d), path.join(appDir, 'assets', d), { recursive: true });
+  }
+}
+
+/**
+ * macOS, to hand out: a self-contained app (its code inside it, unlike the linked one above)
+ * and a disk image. Each build is a new identity to macOS, so permissions are granted again
+ * after installing a new version — fine for other people's Macs, which is what it is for.
+ */
+function packageMacDist() {
+  const DIST = path.join(OUT_DIR, 'dist');
+  const APP = path.join(DIST, `${NAME}.app`);
+  step('self-contained app for the disk image');
+  const electronApp = path.join(path.dirname(require.resolve('electron/package.json')), 'dist/Electron.app');
+  rmSync(DIST, { recursive: true, force: true });
+  mkdirSync(DIST, { recursive: true });
+  run('ditto', [electronApp, APP]);
+  const plist = path.join(APP, 'Contents/Info.plist');
+  for (const [key, value] of [
+    ['CFBundleName', NAME],
+    ['CFBundleDisplayName', NAME],
+    ['CFBundleIdentifier', 'local.viture-open-walker'],
+    ['CFBundleShortVersionString', VERSION],
+    ['CFBundleVersion', VERSION],
+    ['NSCameraUsageDescription', 'Viture Open Walker uses the camera only for hand tracking (point and pinch), when you turn on Hands. Video stays on this Mac.'],
+  ]) {
+    run('plutil', ['-replace', key, '-string', value, plist]);
+  }
+  rmSync(path.join(APP, 'Contents/Resources/default_app.asar'), { force: true });
+  copyAppFiles(path.join(APP, 'Contents/Resources/app'));
+  // The native helpers built above (packageMac): the glasses' pose helper and the display helper.
+  const helperOut = path.join(ROOT, 'helper/build');
+  const helperDir = path.join(APP, 'Contents/Resources/helper');
+  mkdirSync(helperDir, { recursive: true });
+  for (const f of readdirSync(helperOut)) {
+    const src = path.join(helperOut, f);
+    if (statSync(src).isFile() && (/\.dylib$/.test(f) || !/\./.test(f))) cpSync(src, path.join(helperDir, f));
+  }
+  step('ad-hoc signing the self-contained app');
+  run('codesign', ['--force', '--deep', '--sign', '-', APP]);
+  run('codesign', ['--verify', '--deep', '--strict', APP]);
+  step('disk image');
+  const dmg = macDiskImage({ name: NAME, version: VERSION, app: APP, outDir: OUT_DIR });
+  console.log(`\n[package] done: ${path.relative(ROOT, dmg)}`);
+  console.log('  Open it, drag the app to Applications. Not notarized: the first time, right-click the app → Open.');
+}
 
 function packageMac() {
   const APP = path.join(OUT_DIR, `${NAME}.app`);
@@ -148,24 +225,7 @@ async function packageWindows() {
   rmSync(path.join(DIR, 'resources/default_app.asar'), { force: true });
 
   const res = path.join(DIR, 'resources');
-  const appDir = path.join(res, 'app');
-  mkdirSync(appDir, { recursive: true });
-  // Same name as the dev build and the Mac app: settings, layouts and runs live in %APPDATA%\viture-open-walker.
-  writeFileSync(
-    path.join(appDir, 'package.json'),
-    JSON.stringify({ name: 'viture-open-walker', version: '1.0.0', main: 'dist-electron/main.cjs' }, null, 2) + '\n',
-  );
-  const noMaps = (src) => !src.endsWith('.map');
-  cpSync(path.join(APP_DIR, 'dist'), path.join(appDir, 'dist'), { recursive: true });
-  cpSync(path.join(APP_DIR, 'dist-electron'), path.join(appDir, 'dist-electron'), { recursive: true, filter: noMaps });
-  // What the main process reads from assets/ (the renderer's public files are already in dist/).
-  const assets = path.join(APP_DIR, 'assets');
-  for (const f of readdirSync(assets)) {
-    if (/^panorama\.(jpe?g|png|webp)$/i.test(f)) cpSync(path.join(assets, f), path.join(appDir, 'assets', f));
-  }
-  for (const d of ['models', 'public/sites']) {
-    if (existsSync(path.join(assets, d))) cpSync(path.join(assets, d), path.join(appDir, 'assets', d), { recursive: true });
-  }
+  copyAppFiles(path.join(res, 'app'));
 
   if (!noHelper) {
     const helperDir = path.join(res, 'helper');
@@ -185,8 +245,20 @@ async function packageWindows() {
     zipped = false;
   }
 
+  let setup = null;
+  if (!noInstaller && (wantInstaller || hasMakensis())) {
+    if (!hasMakensis()) {
+      console.error('[package] --installer: makensis (NSIS) is not installed (Windows: nsis.sourceforge.io; macOS: brew install makensis; Linux: apt install nsis)');
+      process.exit(1);
+    }
+    step('the installer (NSIS)');
+    setup = windowsInstaller({ name: NAME, version: VERSION, dir: DIR, outDir: OUT_DIR });
+  }
+
   const mb = (p) => `${(statSync(p).size / 1e6).toFixed(0)} MB`;
   console.log(`\n[package] done: ${path.relative(ROOT, DIR)}${zipped ? `  (+ .zip, ${mb(zip)})` : ''}`);
+  if (setup) console.log(`  Installer: ${path.relative(ROOT, setup)} (${mb(setup)}): installs for this user, Start menu, uninstall in Settings → Apps.`);
+  else console.log('  No installer: install NSIS (makensis) to get one too.');
   console.log(`  Run "${NAME}.exe" in that folder (unsigned: SmartScreen asks once — More info → Run anyway).`);
   console.log(
     noHelper

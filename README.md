@@ -152,7 +152,9 @@ The script prints the cdhash and says whether permissions need re-granting. That
 
 The main-display switch and window sweep run only while fullscreen on the glasses *and* Screen Recording is granted. Otherwise the glasses would show blank screens, and system prompts would open behind the app. **⌃⌥Q** (global) or **F** leaves fullscreen.
 
-**Log file.** Main-process and helper output is mirrored to `~/Library/Logs/viture-open-walker/main.log`. The packaged app has no terminal, so read this when something goes wrong.
+**Log file.** Main-process and helper output is mirrored to `~/Library/Logs/viture-open-walker/main.log`. The packaged app has no terminal, so read this when something goes wrong. Crashes and errors also go to `errors.log` beside it (see *Your data, backups and the crash log*).
+
+**To hand out on another Mac.** `npm run package -- --dmg` also makes a self-contained copy, `app/release/dist/Viture Open Walker.app` (the code inside the bundle, the version in its Info.plist), and a disk image, `app/release/Viture Open Walker <version>.dmg`, with the app and a link to Applications. It is ad-hoc signed and not notarized, so on another Mac the first start is right-click → Open. Each new version is a new identity to macOS, so Screen Recording and Accessibility are granted again after updating: that is why your own Mac keeps the linked bundle. The disk image is built with `hdiutil` and has not been made on a Mac yet (the scripts were written and checked on Linux).
 
 `npm run build && npm start` still runs the built bundles unpackaged.
 
@@ -172,27 +174,52 @@ The app also runs on Windows 10/11 (x64). What differs from macOS:
 npm install
 npm run helper       # helper\build\viture-pose-helper.exe + the SDK DLLs
 npm run dev          # or: npm run dev:mock
-npm run package      # app\release\Viture Open Walker-win32-x64\ (+ .zip)
+npm run package      # app\release\Viture Open Walker-win32-x64\ (+ .zip) and "Viture Open Walker Setup <version>.exe"
 ```
 
 **Package for Windows from a Mac (or Linux).** `npm run package -- --win` downloads Electron for Windows (cached by Electron's own downloader), cross-compiles the helper with MinGW-w64 (`brew install mingw-w64`; it needs the Windows SDK DLLs in `SDK_DIR`) and writes the same folder and .zip. `--no-helper` packages without the helper: mouse only, simulated head.
 
 The Windows package is a self-contained folder: `Viture Open Walker.exe` (Electron, renamed), `resources\app\` (the built code and assets) and `resources\helper\` (the helper and the SDK DLLs; check the SDK's licence before sharing it). It isn't signed, so SmartScreen asks once (More info → Run anyway). It still has Electron's icon.
 
+**The installer.** When NSIS's `makensis` is installed (Windows: the NSIS installer; macOS: `brew install makensis`; Linux: `apt install nsis`), the same run also writes `app/release/Viture Open Walker Setup <version>.exe` (about 150 MB). It installs for the user who runs it, with no administrator, into `%LOCALAPPDATA%\Programs\Viture Open Walker`, adds a Start menu shortcut (and a desktop one, ticked by default) and an uninstaller in Settings → Apps, and can start the app at the end. Installing a newer version over an older one replaces the old code. Neither installing nor uninstalling touches your data in `%APPDATA%\viture-open-walker`. `--installer` stops with an error if `makensis` is missing; `--no-installer` skips it. The installer was built on Linux and its contents checked; it has not yet been run on a Windows PC.
+
 **Status.** The Windows pose helper and the package are built and checked here by cross-compiling (MinGW, against a stand-in SDK) and by running the packaged app code; they have **not yet been run on a real Windows PC with the glasses**. The VITURE SDK for Windows has to come from VITURE.
+
+### Your data, backups and the crash log
+
+Everything the app keeps is in its data folder: `~/Library/Application Support/viture-open-walker` on a Mac, `%APPDATA%\viture-open-walker` on Windows. The setup card names it on the first run and has buttons to open it and the log folder.
+
+![The setup card on a first run: the version, where the data is kept, the data and log folders](docs/product/setup-welcome.png)
+
+- `trainees.json`: the trainees, their logs and sign-offs, and the training record's details. Before 0.2 these were kept in the window's browser storage, which a cleared cache or a new computer lost; the first start of 0.2 moves them into this file by itself.
+- `store/`: the instructor's scenario library, the mine's view and its rule switches.
+- `backups/trainees-<date>.json`: the trainees as they were at the first change of each day, the newest 30 days. To undo a bad day, copy yesterday's over `trainees.json` with the app closed.
+- `prefs.json`, `layout.json`, `settings.json`: the workspace. `runs/`, `training/`, `scenarios/`, `clips/`: what you saved.
+
+**Back up and move trainees.** On the instructor's console, under the trainee card, **Back up trainees…** writes every trainee and their log to one file in `backups/` and shows it in the file manager. Copy it to a USB stick, a share, or another computer. **Import…** reads such a file, or another computer's `trainees.json`, and merges it, so nothing is lost on either side. A trainee who is already here gets only the sessions and sign-offs they don't have. The match is by id, else by employee number, else by name when neither has a number. Everyone else is added. The record details fill in only empty fields, and the trainee in the seat stays. Importing the same file twice changes nothing. In a browser, Back up downloads the file.
+
+**The crash log.** `errors.log` in the log folder (`~/Library/Logs/viture-open-walker`, `%APPDATA%\viture-open-walker\logs`) gets one entry per problem: when, which part, the version and the platform, and the message with its stack. It records:
+- uncaught errors in the main process, the app's window and the console;
+- a window that crashed;
+- a GPU or helper process that went away;
+- the glasses' helper stopping.
+
+A page throwing every frame is cut off at 30 entries a minute, and the file is rotated at 2 MB. A window that crashes is loaded again by itself, up to three times in five minutes. Native crashes also leave a minidump in Electron's `Crashpad` folder. Nothing is uploaded: send the file when you report a problem.
+
+**Version and update notes.** The version is `app/package.json`'s. It is shown on the setup card and in the console's title. The update notes are [app/CHANGELOG.md](app/CHANGELOG.md), newest first. After an update, the setup card shows the new version's points once ("What's new").
 
 ### End-to-end tests
 
 ```bash
 cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
-npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 80 min, 355 checks)
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 85 min, 370 checks)
 npm run test:e2e -- keys          # one part: keys · journey · haul
-npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · excavator · walkaround · aar · trainees · quiz · scenario · live · workspace · android · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
+npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · excavator · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
 ```
 
-The tests drive the renderer in headless Chromium against the Vite dev server (the dev-only `window.__vow` hooks), not Electron or the glasses. WebGL runs in software (SwiftShader) so they behave the same on any machine; `VOW_TEST_GPU=1` uses the GPU. They wait on rendered frames and on the mine's state, not on clock time, because software WebGL runs the sim several times slower than real time. `--url=http://localhost:5173/` uses a dev server that is already running.
+The tests drive the renderer in headless Chromium against the Vite dev server (the dev-only `window.__vow` hooks), not the glasses; only the **product** section also starts the real app (Electron). WebGL runs in software (SwiftShader) so they behave the same on any machine; `VOW_TEST_GPU=1` uses the GPU. They wait on rendered frames and on the mine's state, not on clock time, because software WebGL runs the sim several times slower than real time. `--url=http://localhost:5173/` uses a dev server that is already running.
 
 - **keys:** every machine key parked and driving, in the dozer and the truck. VOW keeps Tab and Esc (parked), and no key means two things.
 - **journey:** first **rules**: each rule of the assessed run fed made-up observations (`assessment.ts` and `zones.ts` straight from the dev server: horn signals, both pedals, coasting in N, the selector, the retarder, the speed zones, a group switched off), then the same through the keys in the truck's cab and the console's switches. Then **trainees**, training management: the book on its own (stages, gates, a drill under its mark, releases, time in the simulator, the trend, the training record's fields, the JSON kept), the cab (G and the drills held back until the theory is signed off, drills and runs logged, the haul drill to the truck course, a minute in the seat, free practice with no trainee), and the console in a tab beside a cab (add a trainee, sign off, the details, the chart, the export downloaded). Then **quiz**, the theory quiz: the banks on their own (five questions a course, three options, each with why; four right passes, three is not yet; theory done by a pass, that course only), then in the cab (T opens on the quiz, ↑ ↓ and Enter, a wrong answer shown, the other keys held, 4 / 5 passed and kept, the drills open; the truck's quiz failed; Esc mid-way logs nothing; not while moving; the gamepad's D-pad, A and Back), and the console's Quiz button following it to a pass. Then **scenario**: the file on its own (the samples read back as they are, a bad file checked field by field, the clock firing each event once), then in the cab (the conditions at the start, rain wetting the ground and cutting the dozer's push, events on the clock, brake fade, dust, night, the ground drying, a light vehicle head-on stopping short on the machine's level and labelled, Clear, Stop, a bad file refused, the run's record), and the console (a ready-made scenario edited and run in the truck, Save to the list and a file, Open a hand-written file, the new injects, Stop). Then **aar**, the after-action review: a made-up 60 s run with three deductions, its marks, jumps, speeds, notes and CSV, then in the cab Space, ← →, ↑ ↓ and R on the replay, the console's notes and controls, the free camera flying (W, E) while the machine stays put, saving with the notes, and ⇧G leaving it. Then the ways a trainee could get stuck. Switching machines while moving, from a drill, rolled over or on an imported site. Starting the drills from the keyboard and the gamepad (every pad button parked and driving). An assessed run and its replay (keys that would move a machine are held back). ⌫ in a drill and mid-haul. ⇧P back from a site.
@@ -202,6 +229,7 @@ The tests drive the renderer in headless Chromium against the Vite dev server (t
 - **live** (a journey section): the instructor's live view of the operator (see *Watching the operator*): nothing sent until the console asks, the picture and where they look, a click putting the AR marker there, a recorded clip, stopping.
 - **workspace** (a journey section): the resolution governor fed made-up frame times and applied to the canvas, the mine's shaders compiled ahead and its ground made ahead (switching machine and starting drills compile nothing and make no tiles), presses dropped on a lost focus or a stalled hand camera, and the head-tracking helper restarted after 4 s without a pose and on waking (a fake helper, in Node). See *Smoothness and recovery*.
 - **android** (a journey section): the mine in an emulated Android browser (an Android user agent, touch, 2 device pixels a pixel, 640 × 360): it picks its lite quality, runs and draws, its processor time a frame is measured as it is and with the processor 4× slower, it is driven with a gamepad, and `?quality=full` overrides it. The figures are in [docs/PORTING.md](docs/PORTING.md).
+- **product** (a journey section): the stores as files (`electron/store.ts` in Node: the keys' files, the day backups and the newest 30 kept, odd keys and names refused), the crash log (`electron/log.ts`: an entry's fields, a flood cut at 30 a minute, rotation), the Windows installer's script and, with `makensis`, an installer built from a stand-in folder, the trainees' merge (by id, number or name, twice is no change, junk refused), the update notes against the version, the setup card's welcome and what's new in the browser, and the console's Back up (a download) and Import (merged into the cab's book, again: no change, a wrong file refused). Then the real app, started with Playwright's Electron (under Xvfb on a Linux with no screen): its version and data folder and a first-run welcome, a key moved from the old local storage to its file, `trainees.json` with the day's backup, a console backup in `backups/`, errors and a crashed window in `errors.log` with the window loaded again, and the next start after 0.1.0 showing what's new with the trainees still there.
 - **haul:** the haul drill end to end with an autopilot (through `mine.drive` and `mine.simulate`, so it is the same every time, steering by the same pure pursuit as truck 21). It drives three loads: wait at the queue bar while truck 21 is loaded and go in on the blast, spot, load, check the payload, horn and skim on the overload, then tip in the bay, back into the paddock and back up to the edge berm. Each load must be in the band and score over 80 %, and the loader's bucket must never pass through the body's sides (every vertex against the side walls on every frame, tipping and skimming); the edge load must stop short of the berm, square, without touching it. Then **the queue, the berm, giving way**: the way in ends at the bar, pulling past it is charged, truck 21 tips on its stockpile and parks, waits its turn when sent back while you are at the loader, goes in once you have left; and backing hard into the berm and up it is charged (reverse-fast, berm-touch, berm-climb) with the card saying stop.
 
 The exit code is the number of failures (0 = all passed).

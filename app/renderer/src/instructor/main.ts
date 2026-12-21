@@ -10,22 +10,23 @@
  */
 import type { Mark, Note, RunEvent, RunRecord } from '../scene/mine/assessment';
 import type { ConsoleMessage, InstructorCommand, MineSnapshot } from '../scene/mine/MineScene';
-import { COURSE_IDS, STAGES, STAGE_LABEL, duration, exportRecord, progress, trend, type BookData, type Course, type CourseDef, type Settings, type Trainee } from '../scene/mine/trainees';
+import { COURSE_IDS, STAGES, STAGE_LABEL, backupFile, duration, exportRecord, progress, readBackup, trend, type BookData, type Course, type CourseDef, type Settings, type Trainee } from '../scene/mine/trainees';
 import { SAMPLE_SITES } from '../scene/mine/site/samples';
 import { FAULTS, SAMPLES, WEATHERS, blank, clock as mmss, describe, fileName, parse as parseScenario, type Scenario, type ScenarioAction } from '../scene/mine/scenario';
 import { VEHICLE_SCRIPTS } from '../scene/mine/lightvehicle';
-import { inElectron, vow } from '../vow';
+import { APP_VERSION, appStore, inElectron, reportErrors, vow } from '../vow';
 import './style.css';
 
 const $ = <T extends HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 const send = (c: InstructorCommand) => vow.sendInstructorCommand(c);
+reportErrors('console');
 const clock = (s: number) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
 const deg = (r: number) => `${((r * 180) / Math.PI).toFixed(1)}°`;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 document.querySelector('#app')!.innerHTML = `
 <header>
-  <div class="brand"><b>VOW</b> Instructor console <span class="sub">Dozer Cab</span></div>
+  <div class="brand"><b>VOW</b> Instructor console <span class="sub">Dozer Cab</span> <span id="ver" class="sub" title="This version (its update notes: CHANGELOG.md)">v${APP_VERSION}</span></div>
   <div id="site" class="site">—</div>
   <div id="link" class="link off">waiting for the cab…</div>
 </header>
@@ -82,6 +83,12 @@ document.querySelector('#app')!.innerHTML = `
           <button id="texp-truck" title="The truck course's training record: a page to print and sign, and a CSV">Export truck record</button>
         </div>
         <div id="texpd" class="texpd"></div>
+      </div>
+      <div class="row tbackup">
+        <button id="tbak" class="quiet small" title="Save every trainee and their log to one file (to keep, or to take to another computer)">Back up trainees…</button>
+        <button id="timp" class="quiet small" title="Bring trainees in from a backup or another computer's book: nothing here is lost, logs are combined">Import…</button>
+        <input id="timpf" type="file" accept=".json,application/json" hidden />
+        <span id="tbakd" class="texpd"></span>
       </div>
       <details id="tset">
         <summary>Training record details (go on every export)</summary>
@@ -275,6 +282,9 @@ vow.onInstructorState((m) => {
     traineeLive(snap);
   } else if (msg.kind === 'frame') {
     liveFrame(msg);
+  } else if (msg.kind === 'imported') {
+    $('#tbakd').textContent = msg.text;
+    $('#tbakd').classList.toggle('bad', !msg.ok);
   } else if (msg.kind === 'trainees') {
     book = msg.book;
     courseDefs = msg.courses;
@@ -755,6 +765,37 @@ $('#tcourses').addEventListener('click', (e) => {
   const [course, stage, on] = b.dataset.sign!.split(':');
   if ((COURSE_IDS as string[]).includes(course) && (STAGES as string[]).includes(stage)) send({ type: 'trainee', op: 'sign', id: t.id, course: course as Course, stage: stage as (typeof STAGES)[number], on: on === '1' });
 });
+$('#tbak').onclick = async () => {
+  if (!book) {
+    $('#tbakd').textContent = 'No trainees yet: start the Dozer Cab first';
+    return;
+  }
+  const f = backupFile(book, APP_VERSION);
+  const where = await vow.saveBackup(f.name, f.json).catch(() => null);
+  $('#tbakd').classList.toggle('bad', !where);
+  $('#tbakd').textContent = where ? `Backed up ${book.trainees.length} trainee${book.trainees.length === 1 ? '' : 's'}: ${where}` : 'Not backed up';
+};
+$('#timp').onclick = () => ($('#timpf') as HTMLInputElement).click();
+$('#timpf').addEventListener('change', async () => {
+  const inp = $('#timpf') as HTMLInputElement;
+  const file = inp.files?.[0];
+  inp.value = '';
+  if (!file) return;
+  if (file.size > 20 * 1024 * 1024) {
+    $('#tbakd').textContent = `Not imported: ${file.name} is too big for a trainees backup`;
+    return;
+  }
+  const json = await file.text();
+  // Checked here first, so a wrong file says so at once (the cab checks again, and merges).
+  if (!readBackup(json)) {
+    $('#tbakd').classList.add('bad');
+    $('#tbakd').textContent = `Not imported: ${file.name} is not a trainees backup`;
+    return;
+  }
+  $('#tbakd').classList.remove('bad');
+  $('#tbakd').textContent = `Importing ${file.name}…`;
+  send({ type: 'trainee', op: 'import', json, file: file.name });
+});
 for (const inp of document.querySelectorAll<HTMLInputElement>('[data-set]')) {
   inp.addEventListener('change', () => send({ type: 'trainee', op: 'settings', settings: { [inp.dataset.set!]: inp.value } }));
 }
@@ -1090,7 +1131,7 @@ let libSel = '';
 
 function library(): Scenario[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(LIB_KEY) ?? '[]');
+    const raw = JSON.parse(appStore.get(LIB_KEY) ?? '[]');
     return Array.isArray(raw) ? raw.map((x) => parseScenario(x).scenario).filter((x): x is Scenario => !!x) : [];
   } catch {
     return [];
@@ -1098,7 +1139,7 @@ function library(): Scenario[] {
 }
 
 function storeLibrary(list: Scenario[]): void {
-  localStorage.setItem(LIB_KEY, JSON.stringify(list));
+  appStore.set(LIB_KEY, JSON.stringify(list));
 }
 
 const ACTIONS: Array<[string, string]> = [

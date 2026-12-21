@@ -254,7 +254,9 @@ export type TraineeCommand =
   | { type: 'trainee'; op: 'rename'; id: string; name: string; employee?: string }
   /** Sign the theory off, or release the trainee past practice / the assessment (on false: take it back). */
   | { type: 'trainee'; op: 'sign'; id: string; course: Course; stage: Stage; on: boolean }
-  | { type: 'trainee'; op: 'settings'; settings: Partial<Settings> };
+  | { type: 'trainee'; op: 'settings'; settings: Partial<Settings> }
+  /** A backup (or another computer's book) merged in: trainees.ts TraineeBook.merge. */
+  | { type: 'trainee'; op: 'import'; json: string; file?: string };
 
 /** The replay as the timeline panel in the glasses shows it. */
 export interface ReplayView {
@@ -280,7 +282,9 @@ export type ConsoleMessage =
   /** `whole`: the whole site (else the close-up round the machine). */
   | { kind: 'map'; whole: boolean; cx: number; cz: number; half: number; n: number; heights: number[]; lo: number; hi: number; site: string }
   /** The trainees (sent when the book changes, or when the console asks). */
-  | { kind: 'trainees'; version: number; book: BookData; courses: Record<Course, CourseDef> };
+  | { kind: 'trainees'; version: number; book: BookData; courses: Record<Course, CourseDef> }
+  /** How an import went (the console says so under the trainee card). */
+  | { kind: 'imported'; ok: boolean; text: string };
 
 /** The run as the instructor's console shows it (sent a few times a second). */
 export interface MineSnapshot {
@@ -2397,6 +2401,16 @@ export class MineScene {
       case 'settings':
         b.setSettings(c.settings);
         break;
+      case 'import': {
+        const r = typeof c.json === 'string' ? b.merge(c.json) : null;
+        const from = c.file ? ` from ${c.file}` : '';
+        const text = !r
+          ? `Not imported${from}: not a trainees backup`
+          : `Imported${from}: ${r.total} trainee${r.total === 1 ? '' : 's'} (${r.added} new, ${r.updated} with something new, ${r.total - r.added - r.updated} already up to date) · ${r.sessions} session${r.sessions === 1 ? '' : 's'} brought in`;
+        this.onConsole({ kind: 'imported', ok: !!r, text });
+        this.onToast(text);
+        break;
+      }
     }
     this.saveTrainees();
   }

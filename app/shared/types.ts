@@ -189,7 +189,25 @@ export interface Prefs {
   modelLayouts?: Record<string, ModelLayout>;
   /** Lower the resolution while the frame rate can't keep up (missing: on). */
   autoRes?: boolean;
+  /** The version whose setup card (first run) or "what's new" (after an update) was last seen. */
+  seenVersion?: string;
 }
+
+/** About this install: shown on the setup card and the instructor's console. */
+export interface AppInfo {
+  version: string;
+  /** process.platform, or 'browser'. */
+  platform: string;
+  /** Where the trainees, layouts and settings are kept; null in a browser (its own storage). */
+  dataDir: string | null;
+  /** The crash log (errors.log) and the main log; null in a browser. */
+  logsDir: string | null;
+  /** Running from an installer's copy (not the repository). */
+  packaged: boolean;
+}
+
+/** The folders the setup card can open. */
+export type AppFolder = 'data' | 'logs' | 'backups';
 
 /** API exposed on window.vow by the preload script. */
 export interface VowApi {
@@ -263,6 +281,20 @@ export interface VowApi {
   sendInstructorCommand(cmd: unknown): void;
   /** The cab: a command from the console. */
   onInstructorCommand(cb: (cmd: unknown) => void): () => void;
+  /** Version, platform, the data and log folders. */
+  getAppInfo(): Promise<AppInfo>;
+  /** Opens one of the app's folders in the file manager (nothing in a browser). */
+  showFolder(which: AppFolder): void;
+  /**
+   * A small store kept between sessions (electron/store.ts: files in the data folder; a browser:
+   * its local storage). Read synchronously: the mine reads its stores while it is built.
+   */
+  storeGet(key: string): string | null;
+  storeSet(key: string, value: string): void;
+  /** Writes the trainees' book as a backup file (backups/, shown in the file manager); a browser downloads it. Where it went, or null. */
+  saveBackup(file: string, json: string): Promise<string | null>;
+  /** A page's error, for the local crash log (electron/log.ts); a browser only prints it. */
+  logError(message: string): void;
 }
 
 /** A site survey file as read from disk. */

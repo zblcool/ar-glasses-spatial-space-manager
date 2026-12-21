@@ -131,6 +131,49 @@ body.setup-open #scene {
   font-size: 26px;
   font-weight: 650;
 }
+.setup-ver {
+  margin-left: 6px;
+  font-size: 14px;
+  font-weight: 450;
+  color: rgba(232, 238, 247, 0.55);
+}
+.setup-news {
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  border-radius: 18px;
+  background: rgba(47, 124, 246, 0.16);
+  border: 1px solid rgba(47, 124, 246, 0.4);
+}
+.setup-news .zh {
+  color: rgba(232, 238, 247, 0.6);
+  margin-left: 4px;
+}
+.setup-news small {
+  display: block;
+  margin-top: 4px;
+  color: rgba(232, 238, 247, 0.75);
+}
+.setup-news small.inline {
+  display: inline;
+}
+.setup-news code {
+  font-size: 12px;
+  word-break: break-all;
+}
+.setup-news ul {
+  margin: 6px 0 4px;
+  padding-left: 20px;
+  font-size: 13px;
+}
+.setup-folders {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.setup-btn.small {
+  padding: 6px 12px;
+  font-size: 13px;
+}
 .setup-sub {
   margin: 4px 0 18px;
   color: rgba(232, 238, 247, 0.65);
