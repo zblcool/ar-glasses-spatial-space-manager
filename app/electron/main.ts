@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, screen, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, Menu, powerMonitor, screen, session, shell, systemPreferences } from 'electron';
 import { createWriteStream, existsSync, mkdirSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -434,6 +434,8 @@ async function main() {
   // 3D and virtual displays don't fit in the display bandwidth together (M2): pause
   // the virtual displays before going 3D, bring them back after returning to 2D.
   ipcMain.on('glasses:3d', (_e, on: boolean) => {
+    // The glasses stop sending poses for a few seconds while they re-sync: not a stall.
+    helper?.quiet(15_000);
     void withFullscreenPaused(async () => {
       if (on) {
         await (displays?.pauseVirtual() ?? Promise.resolve());
@@ -540,6 +542,8 @@ async function main() {
       onStatus: sendStatus,
     });
     helper.start();
+    // After sleep the glasses' USB link is usually gone while the helper still waits on it: start it afresh.
+    powerMonitor.on('resume', () => helper?.kick('the computer woke from sleep'));
   }
 
   app.on('activate', () => {

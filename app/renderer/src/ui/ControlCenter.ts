@@ -15,6 +15,7 @@ export type ControlAction =
   | { kind: 'dof' }
   | { kind: 'ambient' }
   | { kind: 'debug' }
+  | { kind: 'autoRes' }
   | { kind: 'hands' }
   | { kind: 'handsCamera' }
   | { kind: 'handAim' }
@@ -36,6 +37,9 @@ export interface ControlState {
   dof: 3 | 6;
   ambient: boolean;
   debug: boolean;
+  /** Resolution kept to the frame rate, and the share of full resolution drawn now (1 = full). */
+  autoRes: boolean;
+  resScale: number;
   /** Hand pointer on, and what it is doing (e.g. "Tracking", "Show a hand"). */
   hands: boolean;
   handsLine: string;
@@ -205,6 +209,7 @@ export class ControlCenter {
       ['Hand Cam', s.handsCamera === 'glasses' ? 'Glasses' : 'Mac', s.handsCamera === 'glasses' ? 'head' : 'laptop', { kind: 'handsCamera' }, false],
       ['Hand Aim', s.handAim === 'gaze' ? 'Look + pinch' : 'Fingertip', s.handAim === 'gaze' ? 'eye' : 'hand', { kind: 'handAim' }, false],
       ['Debug', s.debug ? 'Shown' : 'Hidden', 'debug', { kind: 'debug' }, s.debug],
+      ['Resolution', s.autoRes ? `Auto · ${Math.round(s.resScale * 100)} %` : 'Full', 'display', { kind: 'autoRes' }, s.autoRes],
       ['Close', undefined, 'close', { kind: 'close' }, false],
     ];
     tiles.forEach(([label, sub, icon, action, on], i) => {

@@ -101,6 +101,8 @@ const SNAP_RINGS_DEG = [0.8, 1.6, 2.6];
 const SNAP_SPOKES = 8;
 /** The mouse keeps the pointer this long after it last moved, before gaze takes it back. */
 const MOUSE_HOLD_MS = 1500;
+/** A hand press with no hand frame for this long is dropped (the camera stalled or stopped mid-pinch). */
+const HAND_STALE_MS = 600;
 
 /**
  * Mouse, hand and keyboard control. Mouse and hand both arrive as a pointer
@@ -115,6 +117,8 @@ export class Interaction {
   private readonly raycaster = new Raycaster();
   private readonly ndc = new Vector2();
   private drag: Drag | null = null;
+  /** When the last hand frame came (ms). */
+  private handAt = 0;
   private downAt: { x: number; y: number } | null = null;
   private hovered: VirtualScreen | null = null;
   /** Which input owns the current press (the other one is ignored until release). */
@@ -159,6 +163,27 @@ export class Interaction {
     });
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
+    // A press whose release never comes (the pointer taken away by the system, the window left for
+    // another app or a mirrored display) is dropped, not left holding every later press off.
+    canvas.addEventListener('lostpointercapture', () => {
+      if (this.active === 'mouse') this.endPress();
+    });
+    window.addEventListener('blur', () => {
+      if (this.active) this.cancel();
+    });
+  }
+
+  /** Drop a press in progress without clicking (and the hand's pinch state with it). */
+  cancel(): void {
+    if (this.active) this.endPress();
+    this.handDown = false;
+    this.gazeRef = null;
+    this.gazeNdc.set(0, 0);
+  }
+
+  /** Whether a press is in progress, and by what (for the tests). */
+  get pressing(): 'mouse' | 'hand' | null {
+    return this.active;
   }
 
   // ---- picking ------------------------------------------------------------
@@ -307,6 +332,7 @@ export class Interaction {
    * dropped, not clicked).
    */
   handInput(ndc: Vector2 | null, pinched: boolean, reach = 0, pinch = 0): void {
+    this.handAt = performance.now();
     this.cursor.setPinch(ndc ? pinch : 0);
     if (this.handAim === 'gaze') return this.gazeInput(ndc, pinched, reach);
     if (!ndc) {
@@ -376,6 +402,8 @@ export class Interaction {
    * carry a drag along. Leaves the pointer to the mouse while it is in use.
    */
   gazeFrame(): void {
+    // The hand camera stopped mid-pinch: drop the press rather than hold it for ever.
+    if (this.active === 'hand' && performance.now() - this.handAt > HAND_STALE_MS) this.cancel();
     if (this.handAim !== 'gaze') return;
     if (this.active === 'mouse' || (!this.active && performance.now() - this.mouseAt < MOUSE_HOLD_MS)) return;
     this.cursor.setStyle('ring');
@@ -395,6 +423,7 @@ export class Interaction {
 
   /** Hands off: drop the gaze reticle. */
   handsOff(): void {
+    this.cancel();
     this.setHandAim(this.handAim);
     this.cursor.setStyle('dot');
     this.cursor.hide();

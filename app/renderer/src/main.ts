@@ -1,3 +1,4 @@
+import { AutoResolution } from './perf/AutoResolution';
 import { Euler, MathUtils, PMREMGenerator, Quaternion, PerspectiveCamera, Scene, SRGBColorSpace, StereoCamera, Texture, Vector2, Vector3, WebGLRenderer } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { DisplaysState, HelperStatus, Prefs } from '../../shared/types';
@@ -63,7 +64,16 @@ async function boot() {
 
   const canvas = document.getElementById('scene') as HTMLCanvasElement;
   const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(window.devicePixelRatio);
+  // Drawn at a share of the display's pixels while the frame rate can't keep up (perf/AutoResolution).
+  // Off in a scripted browser (tests): its frame times say nothing about the machine.
+  const autoRes = new AutoResolution();
+  autoRes.enabled = prefs.autoRes !== false && !navigator.webdriver;
+  let autoResToasted = false;
+  const applyRatio = () => {
+    const r = window.devicePixelRatio * autoRes.scale;
+    if (renderer.getPixelRatio() !== r) renderer.setPixelRatio(r);
+  };
+  applyRatio();
   renderer.outputColorSpace = SRGBColorSpace;
 
   const scene = new Scene();
@@ -95,9 +105,17 @@ async function boot() {
   passthrough.setStyle(prefs.seeThroughStyle);
   scene.add(passthrough.mesh);
   /** See-through replaces the sky, scenery and grid while its image is up (their own settings stay). */
+  let lastScene = '';
   function applyBackground() {
     const see = prefs.seeThrough && seeState === 'on';
     const dozer = prefs.skybox === 'dozer';
+    // Another scene, another load: full resolution again, and measure afresh.
+    const sceneNow = see ? 'see' : prefs.skybox;
+    if (sceneNow !== lastScene) {
+      lastScene = sceneNow;
+      autoRes.reset();
+      applyRatio();
+    }
     panorama.mesh.visible = !see && prefs.skybox === 'panorama';
     // The mine is a whole world of its own: no floating scenery or floor grid in it.
     ambient.enabled = !see && !dozer && prefs.ambient;
@@ -118,6 +136,8 @@ async function boot() {
         mine.setBrightness(dim);
         mine.onToast = (msg) => overlay.toast(msg);
         wireMine(mine);
+        // Its shaders compiled now, in the background, not on first sight of each machine or drill.
+        void mine.precompile().catch(() => {});
         if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · T: training menu · M: the truck · B: panorama');
       })
       .catch((err) => {
@@ -243,6 +263,8 @@ async function boot() {
       dof,
       ambient: prefs.ambient,
       debug: overlay.debugVisible,
+      autoRes: autoRes.enabled,
+      resScale: autoRes.scale,
       hands: prefs.hands,
       handsLine: !prefs.hands ? 'Off' : handState === 'tracking' ? (handCamera === 'glasses' ? 'Glasses cam' : 'Mac cam') : HANDS_LINE[handState],
       handsCamera: prefs.handsCamera,
@@ -308,6 +330,13 @@ async function boot() {
         break;
       case 'debug':
         overlay.toggleDebug();
+        break;
+      case 'autoRes':
+        prefs.autoRes = !autoRes.enabled;
+        autoRes.enabled = prefs.autoRes;
+        applyRatio();
+        overlay.toast(prefs.autoRes ? 'Resolution: auto (lowered while the frame rate drops)' : 'Resolution: always full');
+        savePrefs();
         break;
       case 'hands':
         setHands(!prefs.hands);
@@ -563,6 +592,7 @@ async function boot() {
   function resize() {
     const w = canvas.clientWidth;
     const h = canvas.clientHeight;
+    applyRatio(); // the window may be on a display of another pixel ratio now
     renderer.setSize(w, h, false);
     camera.aspect = (stereo ? w / 2 : w) / h;
     camera.updateProjectionMatrix();
@@ -625,7 +655,16 @@ async function boot() {
   let last = performance.now();
   renderer.setAnimationLoop((now: number) => {
     const dt = Math.min(0.1, (now - last) / 1000);
+    const res = autoRes.frame(now - last);
     last = now;
+    applyRatio(); // a no-op unless the share or the display changed
+    if (res !== null) {
+      if (res < 1 && !autoResToasted) {
+        autoResToasted = true;
+        overlay.toast(`Resolution lowered to ${Math.round(res * 100)} % to keep the frame rate up · control center: Resolution`);
+      }
+      if (controlCenter.open) pushControlState();
+    }
     tracker.update(camera, dt);
     updateWorkspace(dt);
     panorama.mesh.position.copy(camera.position); // background stays at infinity in 6DoF
@@ -694,7 +733,7 @@ async function boot() {
 
   (window as unknown as { __vowReady?: boolean }).__vowReady = true;
   // Dev-only handle for scripted UI tests (project screens to pixels, etc.).
-  if (import.meta.env.DEV) Object.assign(window, { __vow: { screens, camera, controlCenter, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; } } });
+  if (import.meta.env.DEV) Object.assign(window, { __vow: { autoRes, renderer, screens, camera, controlCenter, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; } } });
 }
 
 function setAnisotropy(tex: Texture, n: number) {

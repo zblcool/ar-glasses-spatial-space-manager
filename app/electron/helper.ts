@@ -12,6 +12,11 @@ const MIN_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
 /** A run longer than this resets the backoff. */
 const STABLE_RUN_MS = 30_000;
+/**
+ * Tracking but no pose for this long: the link to the glasses is gone without the helper noticing
+ * (unplugged mid-read, the USB stack reset by sleep). The helper is restarted, as after a crash.
+ */
+export const POSE_STALL_MS = 4000;
 
 /**
  * Supervises the native pose helper: spawns it, parses its JSON-lines stdout,
@@ -25,6 +30,9 @@ export class HelperProcess {
   private startedAt = 0;
   private lastStderr = '';
   private status: HelperStatus = { state: 'stopped', mode: 'real', restarts: 0 };
+  /** When the last pose came (ms), and the watch on it. */
+  private lastPoseAt = 0;
+  private watch: NodeJS.Timeout | null = null;
 
   constructor(private readonly opts: HelperOptions) {}
 
@@ -35,7 +43,51 @@ export class HelperProcess {
   start(): void {
     this.stopping = false;
     this.spawnChild();
+    if (!this.watch) {
+      this.watch = setInterval(() => this.checkStall(), 1000);
+      this.watch.unref?.();
+    }
   }
+
+  /**
+   * Start the helper again now, as after a crash (but without waiting): after the computer wakes
+   * from sleep, or when poses stop coming. `why` is shown in the status line.
+   */
+  kick(why: string): void {
+    if (this.stopping) return;
+    if (this.retryTimer) {
+      // Waiting to retry after a crash: don't wait.
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      this.failures = 0;
+      this.spawnChild();
+      return;
+    }
+    const child = this.child;
+    if (!child || child.exitCode !== null) return;
+    console.warn(`[helper] restarting: ${why}`);
+    this.lastStderr = why;
+    this.failures = 0;
+    // The exit handler restarts it (after the shortest wait, as failures was reset).
+    child.kill(process.platform === 'win32' ? undefined : 'SIGKILL');
+  }
+
+  /** Don't count a gap in the poses as a stall for `ms` (the glasses re-syncing to 3D or back). */
+  quiet(ms: number): void {
+    this.quietUntil = Math.max(this.quietUntil, Date.now() + ms);
+  }
+
+  private quietUntil = 0;
+
+  /** Tracking, but no pose for POSE_STALL_MS: restart. */
+  private checkStall(): void {
+    if (this.stopping || !this.child || this.status.state !== 'tracking' || Date.now() < this.quietUntil) return;
+    const since = Date.now() - Math.max(this.lastPoseAt, this.trackingSince, this.quietUntil);
+    if (since > POSE_STALL_MS) this.kick(`no head pose for ${Math.round(since / 1000)} s`);
+  }
+
+  /** When the state last became 'tracking' (ms): the stall is counted from then too. */
+  private trackingSince = 0;
 
   /** Send a command line to the helper's stdin (e.g. "display3d 1"). */
   send(line: string): boolean {
@@ -59,6 +111,8 @@ export class HelperProcess {
    */
   stop(graceMs = 2000): Promise<void> {
     this.stopping = true;
+    if (this.watch) clearInterval(this.watch);
+    this.watch = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;
     const child = this.child;
@@ -82,6 +136,7 @@ export class HelperProcess {
   }
 
   private setStatus(patch: Partial<HelperStatus>): void {
+    if (patch.state === 'tracking' && this.status.state !== 'tracking') this.trackingSince = Date.now();
     this.status = { ...this.status, retryAt: undefined, ...patch };
     this.opts.onStatus(this.status);
   }
@@ -155,6 +210,7 @@ export class HelperProcess {
       return;
     }
     if (Array.isArray(msg.q) && typeof msg.t === 'number') {
+      this.lastPoseAt = Date.now();
       this.opts.onPose(msg as unknown as PoseSample);
       return;
     }

@@ -20,6 +20,8 @@ const SKIRT = 0.8;
 const HOLE_INSET = 0.3;
 /** Largest height step between neighbouring corners that loose material of each kind holds (its angle of repose). */
 const REPOSE = reposeSteps(CELL);
+/** Time a frame may spend making tiles ahead for the places the patch may jump to (ms). */
+const WARM_MS = 2;
 /** Largest soil-step window (corners per side). */
 const WIN = 56;
 
@@ -851,6 +853,16 @@ export class Ground {
     this.prewarm(x, z);
   }
 
+  /**
+   * Places the patch may jump to (the other machines, each drill's start): their tiles are made
+   * ahead, in what is left of WARM_MS a frame, so switching machine or starting a drill doesn't
+   * stall the frame making 20–50 tiles at once.
+   */
+  warmPlaces: ReadonlyArray<{ x: number; z: number }> = [];
+  /** Tiles made ahead for warmPlaces so far, and whether some are still to make (for the tests). */
+  warmed = 0;
+  warming = true;
+
   private built = false;
 
   /** The sun moved (dusk and back): its baked shadows again in every tile, and the patch remade from them. */
@@ -992,8 +1004,26 @@ export class Ground {
   /** A whole refill of the patch is waiting to be uploaded (cleared once it has been). */
   private wholePending = false;
 
-  /** Generate the nearest missing tile round (x, z), so the patch rarely waits for one. */
+  /**
+   * Generate the nearest missing tile round (x, z), so the patch rarely waits for one; then, while
+   * this frame's WARM_MS lasts, the tiles round warmPlaces (nearest first round each).
+   */
   private prewarm(x: number, z: number): void {
+    const t0 = performance.now();
+    this.warming = true;
+    if (this.missing(x, z)) return;
+    for (const p of this.warmPlaces) {
+      while (performance.now() - t0 < WARM_MS) {
+        if (!this.missing(p.x, p.z)) break;
+        this.warmed++;
+      }
+      if (performance.now() - t0 >= WARM_MS) return;
+    }
+    this.warming = false;
+  }
+
+  /** Make the nearest tile round (x, z) that the patch would need there and isn't made yet: false if none is missing. */
+  private missing(x: number, z: number): boolean {
     const ti = Math.floor(x / CELL) >> TSHIFT;
     const tj = Math.floor(z / CELL) >> TSHIFT;
     const R = Math.ceil((PATCH_HALF + RECENTRE + 8) / (TS * CELL));
@@ -1009,6 +1039,8 @@ export class Ground {
         }
       }
     }
-    if (best) this.tile(best[0], best[1]);
+    if (!best) return false;
+    this.tile(best[0], best[1]);
+    return true;
   }
 }

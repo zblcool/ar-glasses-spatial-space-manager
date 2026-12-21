@@ -187,6 +187,8 @@ export interface Prefs {
   modelSet?: string[];
   /** Where each model is and how it is turned, by the id above. */
   modelLayouts?: Record<string, ModelLayout>;
+  /** Lower the resolution while the frame rate can't keep up (missing: on). */
+  autoRes?: boolean;
 }
 
 /** API exposed on window.vow by the preload script. */

@@ -33,6 +33,7 @@ import {
   type Object3D,
   type Texture,
   type WebGLRenderer,
+  WebGLRenderTarget,
 } from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Builder } from './build';
@@ -324,6 +325,9 @@ export interface MineSnapshot {
 
 export class MineScene {
   readonly scene = new Scene();
+  /** When the places to make ground ahead for are next looked at (s), and each drill's start. */
+  private warmT = 0;
+  private drillStarts: { x: number; z: number }[] | null = null;
   private readonly cam = new PerspectiveCamera();
   private readonly sun: DirectionalLight;
   private readonly kit: Kit;
@@ -2708,6 +2712,12 @@ export class MineScene {
       }
     }
     this.marks.flush();
+    // Where the patch may jump next (the other machines, each drill's start): their ground made ahead.
+    if (t >= this.warmT) {
+      this.warmT = t + 1;
+      const drills = (this.drillStarts ??= Array.from({ length: DRILL_COUNT }, (_, i) => this.training.startPose(i)));
+      this.ground.warmPlaces = pit ? [{ x: v.x, z: v.z }, { x: this.truck.x, z: this.truck.z }, { x: this.digger.x, z: this.digger.z }, ...drills] : [];
+    }
     this.ground.update(a.x, a.z);
     this.terrain.updateLod(a.x, a.z);
     if (pit) this.traffic.update(dt, this.machineBoxes());
@@ -4588,6 +4598,45 @@ export class MineScene {
   }
 
   /** Draw the mine for one eye (or the mono camera). */
+  /**
+   * Compile every material's shaders for the scene as it is lit now, in the background where the GPU
+   * allows it (parallel shader compile), so the first look at a machine, its cab or a drill doesn't
+   * stall a frame compiling them. Things made later (a drill's design, AR marks) still compile when
+   * first drawn. Resolves when the GPU has them all.
+   */
+  /** Programs precompile() made, once they are all ready (null: not yet). */
+  compiled: number | null = null;
+
+  precompile(): Promise<number> {
+    const r = this.renderer;
+    const c = this.cam;
+    const tm = r.toneMapping;
+    const prev = r.getRenderTarget();
+    const rt = new WebGLRenderTarget(1, 1);
+    const before = r.info.programs?.length ?? 0;
+    const spotsWere = this.spots.map((l) => l.visible);
+    // The lights as render() sees them (its layers); a program is made for each count of lights.
+    c.layers.set(0);
+    c.layers.enable(LAYER_OVERLAY);
+    c.layers.enable(LAYER_MACHINE);
+    const done: Promise<unknown>[] = [];
+    const pass = (spots: boolean, toTexture: boolean) => {
+      for (const l of this.spots) l.visible = spots;
+      r.setRenderTarget(toTexture ? rt : prev);
+      // As the mine is drawn on screen (ACES); drawn into a texture (the mirrors, the cab cameras): linear, none.
+      r.toneMapping = ACESFilmicToneMapping;
+      done.push(r.compileAsync(this.scene, c));
+    };
+    pass(false, false); // by day: the work lights off
+    pass(false, true);
+    pass(true, false); // the work lights on (L, or at night)
+    this.spots.forEach((l, i) => (l.visible = spotsWere[i]));
+    r.setRenderTarget(prev);
+    r.toneMapping = tm;
+    rt.dispose();
+    return Promise.all(done).then(() => (this.compiled = (r.info.programs?.length ?? 0) - before));
+  }
+
   render(renderer: WebGLRenderer, eye: PerspectiveCamera | Camera): void {
     eye.updateMatrixWorld();
     const c = this.cam;
