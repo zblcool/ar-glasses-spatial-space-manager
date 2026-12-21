@@ -37,6 +37,7 @@ import { excavator as excavatorSection } from './excavator.mjs';
 import { walkaround as walkaroundSection } from './walkaround.mjs';
 import { live as liveSection } from './live.mjs';
 import { workspace } from './workspace.mjs';
+import { android } from './android.mjs';
 
 // Page conditions, as expressions.
 const machineIs = (m) => (m === 'truck' ? inTruck : inDozer);
@@ -64,6 +65,7 @@ export const SECTIONS = {
   scenario: scenarioSection,
   live: liveSection,
   workspace,
+  android,
   async truck(page, r) {
     await pressUntil(page, 'm', machineIs('truck'));
     let s = await state(page);

@@ -1,4 +1,5 @@
 import { AutoResolution } from './perf/AutoResolution';
+import { mineHost, QUALITY } from './scene/mine/host';
 import { Euler, MathUtils, PMREMGenerator, Quaternion, PerspectiveCamera, Scene, SRGBColorSpace, StereoCamera, Texture, Vector2, Vector3, WebGLRenderer } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { DisplaysState, HelperStatus, Prefs } from '../../shared/types';
@@ -70,7 +71,8 @@ async function boot() {
   autoRes.enabled = prefs.autoRes !== false && !navigator.webdriver;
   let autoResToasted = false;
   const applyRatio = () => {
-    const r = window.devicePixelRatio * autoRes.scale;
+    // A phone-class GPU (the mine's lite quality, scene/mine/host.ts) isn't asked for more than 1.5 device pixels a pixel.
+    const r = Math.min(window.devicePixelRatio, QUALITY[mineHost.quality].maxPixelRatio) * autoRes.scale;
     if (renderer.getPixelRatio() !== r) renderer.setPixelRatio(r);
   };
   applyRatio();

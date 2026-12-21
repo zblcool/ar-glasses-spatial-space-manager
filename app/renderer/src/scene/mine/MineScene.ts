@@ -63,6 +63,7 @@ import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette'
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
 import type { SiteSurface } from './site/surface';
 import { DRILL_COUNT, DRILL_INFO, Training } from './training';
+import { mineHost, quality } from './host';
 import { TrainingMenu, type MenuItem } from './menu';
 import { Tour, type TourCtx } from './tour';
 import type { TrainingPanelState } from '../../ui/TrainingPanel';
@@ -141,8 +142,6 @@ const SKY_DUSK = { turbidity: 9, rayleigh: 2.6, mieCoefficient: 0.009, mieDirect
  */
 const SKY_DUSK_LIGHT = { turbidity: 2, rayleigh: 1.2, mieCoefficient: 0.0015, mieDirectionalG: 0.7 };
 const EXPOSURE = 0.62;
-/** Shadow map size (the box round the dozer, or the sand table, is the view's). */
-const SHADOW_MAP = 4096;
 /** How far from the pit centre the dozer may go: 40 m past the rim. */
 const BEYOND_RIM = 40;
 /** Side slope a dozer goes over at (held for 1.5 s): well past any it should work on (about 15-20 degrees). */
@@ -179,11 +178,7 @@ const RULES_KEY = 'vow.mine.rulesOff';
 /** The trainees and their logs (trainees.ts), kept in the browser's local storage. */
 const TRAINEES_KEY = 'vow.mine.trainees';
 function loadTrainees(): string | null {
-  try {
-    return localStorage.getItem(TRAINEES_KEY);
-  } catch {
-    return null;
-  }
+  return mineHost.store.get(TRAINEES_KEY);
 }
 /** The speed zones that say so when driven into (not the road or the ramp limit). */
 const ZONE_NAMES = new Set(ZONES.map((z) => z.name));
@@ -616,7 +611,7 @@ export class MineScene {
 
     // Sunlight with a tight shadow box that follows the dozer: crisp pillar shadows in the cab.
     this.sun = new DirectionalLight('#ffe4c2', 4.3);
-    this.sun.shadow.mapSize.set(SHADOW_MAP, SHADOW_MAP);
+    this.sun.shadow.mapSize.set(quality().shadowMap, quality().shadowMap);
     this.view = new ViewRig(sunDir);
     this.view.onToast = (msg) => this.onToast(msg);
     this.sun.shadow.bias = -0.0003;
@@ -698,7 +693,7 @@ export class MineScene {
     this.haul.onDone = (score, secs) => this.logDrill('truck', HAUL_DRILL, score * 100, secs);
     this.haul.onCharge = (rule, sev, text, cool) => this.assessment.penalty(rule, sev, text, this.obs, cool);
     try {
-      const off = JSON.parse(localStorage.getItem(RULES_KEY) ?? '[]') as unknown;
+      const off = JSON.parse(mineHost.store.get(RULES_KEY) ?? '[]') as unknown;
       if (Array.isArray(off)) for (const id of off) if (RULES.some((g) => g.id === id)) this.assessment.off.add(id);
     } catch {
       // A bad entry: all rules on.
@@ -2329,7 +2324,7 @@ export class MineScene {
 
   private saveTrainees(): void {
     try {
-      localStorage.setItem(TRAINEES_KEY, this.trainees.toJSON());
+      mineHost.store.set(TRAINEES_KEY, this.trainees.toJSON());
     } catch {
       /* storage unavailable */
     }
@@ -2774,7 +2769,8 @@ export class MineScene {
       sv.update(ss, t);
       // The cameras run flat out while their pictures are looked at (the display in view, or
       // see-through), else at a quarter of the rate, just keeping the memory of the ground fresh.
-      sv.everyN = sv.seeThrough || this.surroundWatched || this.displayInView(head) ? 1 : 4;
+      // On a phone-class GPU (lite) at half the rate, watched or not.
+      sv.everyN = (sv.seeThrough || this.surroundWatched || this.displayInView(head) ? 1 : 4) * quality().surroundEvery;
       sv.active = true;
       this.surroundDue = true;
     } else {
@@ -4078,7 +4074,7 @@ export class MineScene {
     if (on) off.delete(id);
     else off.add(id);
     try {
-      localStorage.setItem(RULES_KEY, JSON.stringify([...off]));
+      mineHost.store.set(RULES_KEY, JSON.stringify([...off]));
     } catch {
       // Storage full or blocked: it holds until the app closes.
     }
@@ -4586,7 +4582,7 @@ export class MineScene {
     }
     const right = this.tmp.set(d.z, 0, -d.x).normalize();
     const up = this.tmp2.crossVectors(d, right);
-    const texel = (2 * half) / SHADOW_MAP;
+    const texel = (2 * half) / quality().shadowMap;
     const { x: px, y: py, z: pz } = this.view.shadowCentre;
     const a = Math.round((px * right.x + py * right.y + pz * right.z) / texel) * texel;
     const b = Math.round((px * up.x + py * up.y + pz * up.z) / texel) * texel;

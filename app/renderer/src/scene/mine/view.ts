@@ -18,6 +18,7 @@ import {
 import { EYE } from './dozer';
 import type { LookControls } from './input';
 import { Simplex } from './noise';
+import { mineHost } from './host';
 
 /**
  * Where the mine is seen from:
@@ -604,7 +605,7 @@ function clampPrefs(p: ViewPrefs, free = false): void {
 function load(): ViewPrefs {
   const p = { ...DEFAULTS };
   try {
-    const s = localStorage.getItem(STORE);
+    const s = mineHost.store.get(STORE);
     if (s) Object.assign(p, JSON.parse(s));
   } catch {
     // Keep the defaults.
@@ -614,11 +615,7 @@ function load(): ViewPrefs {
 }
 
 function save(p: ViewPrefs): void {
-  try {
-    localStorage.setItem(STORE, JSON.stringify(p));
-  } catch {
-    // Not saved: fine.
-  }
+  mineHost.store.set(STORE, JSON.stringify(p));
 }
 
 /** Earth strata seen in the sand table's sides: bands of ochre, brown and grey rock. */

@@ -1,3 +1,5 @@
+import { mineHost } from './host';
+
 /** What the guided tour watches, each frame. */
 export interface TourCtx {
   t: number;
@@ -104,7 +106,7 @@ export class Tour {
 
   /** Not yet done or skipped on this computer. */
   static get firstTime(): boolean {
-    return localStorage.getItem(STORE) !== 'done';
+    return mineHost.store.get(STORE) !== 'done';
   }
 
   start(c: TourCtx): void {
@@ -116,7 +118,7 @@ export class Tour {
   /** End it (done or skipped); remembered. */
   stop(): void {
     this.active = false;
-    localStorage.setItem(STORE, 'done');
+    mineHost.store.set(STORE, 'done');
   }
 
   /** Per frame; true when it moved on (or ended). */
