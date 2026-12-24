@@ -213,14 +213,15 @@ A page throwing every frame is cut off at 30 entries a minute, and the file is r
 ```bash
 cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
-npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 85 min, 370 checks)
-npm run test:e2e -- keys          # one part: keys · journey · haul
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 85 min, 390 checks)
+npm run test:e2e -- spatial       # one part: spatial · keys · journey · haul
 npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · excavator · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
 ```
 
 The tests drive the renderer in headless Chromium against the Vite dev server (the dev-only `window.__vow` hooks), not the glasses; only the **product** section also starts the real app (Electron). WebGL runs in software (SwiftShader) so they behave the same on any machine; `VOW_TEST_GPU=1` uses the GPU. They wait on rendered frames and on the mine's state, not on clock time, because software WebGL runs the sim several times slower than real time. `--url=http://localhost:5173/` uses a dev server that is already running.
 
+- **spatial:** the curved display: its shape in numbers (every part equally far from the eyes, 32:9 along the curve), each control with a real mouse (the dot that opens into ✕, the shape menu, a corner, the bar), pushing it away, the wheel's immersion measured in the frame's pixels, day and dusk, a restart, and both screens back where they were on leaving. Then the same against a fake computer that remakes its virtual display at each shape, or can't.
 - **keys:** every machine key parked and driving, in the dozer and the truck. VOW keeps Tab and Esc (parked), and no key means two things.
 - **journey:** first **rules**: each rule of the assessed run fed made-up observations (`assessment.ts` and `zones.ts` straight from the dev server: horn signals, both pedals, coasting in N, the selector, the retarder, the speed zones, a group switched off), then the same through the keys in the truck's cab and the console's switches. Then **trainees**, training management: the book on its own (stages, gates, a drill under its mark, releases, time in the simulator, the trend, the training record's fields, the JSON kept), the cab (G and the drills held back until the theory is signed off, drills and runs logged, the haul drill to the truck course, a minute in the seat, free practice with no trainee), and the console in a tab beside a cab (add a trainee, sign off, the details, the chart, the export downloaded). Then **quiz**, the theory quiz: the banks on their own (five questions a course, three options, each with why; four right passes, three is not yet; theory done by a pass, that course only), then in the cab (T opens on the quiz, ↑ ↓ and Enter, a wrong answer shown, the other keys held, 4 / 5 passed and kept, the drills open; the truck's quiz failed; Esc mid-way logs nothing; not while moving; the gamepad's D-pad, A and Back), and the console's Quiz button following it to a pass. Then **scenario**: the file on its own (the samples read back as they are, a bad file checked field by field, the clock firing each event once), then in the cab (the conditions at the start, rain wetting the ground and cutting the dozer's push, events on the clock, brake fade, dust, night, the ground drying, a light vehicle head-on stopping short on the machine's level and labelled, Clear, Stop, a bad file refused, the run's record), and the console (a ready-made scenario edited and run in the truck, Save to the list and a file, Open a hand-written file, the new injects, Stop). Then **aar**, the after-action review: a made-up 60 s run with three deductions, its marks, jumps, speeds, notes and CSV, then in the cab Space, ← →, ↑ ↓ and R on the replay, the console's notes and controls, the free camera flying (W, E) while the machine stays put, saving with the notes, and ⇧G leaving it. Then the ways a trainee could get stuck. Switching machines while moving, from a drill, rolled over or on an imported site. Starting the drills from the keyboard and the gamepad (every pad button parked and driving). An assessed run and its replay (keys that would move a machine are held back). ⌫ in a drill and mid-haul. ⇧P back from a site.
 - **drills** (a journey section): the dozer drills 5–7 chosen from the menu (seven drills, more rows than it shows, scrolling down to the last), each laid out well off grade with its own check on the display (the berm's lowest point against half the truck's wheel, the slot's walls, the ramp's grade), a berm on grade with one low spot not done and built up all along done, the slot's walls cut into not done, a ramp at 1:7 not done and at 1:10 done, and the dozer pushing a load onto the berm and down the slot (the cut left falling, the walls still standing).
@@ -308,6 +309,8 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 |---|---|
 | **C** / **Space** | control center (anchor mode, recenter, 3D, 6DoF, scenery, scene, grid, cinema, see-through, 3D model, explode, open model, hands, hand camera, hand aim, debug, resolution) · in the Dozer Cab: **Tab** |
 | **T** | Cinema on/off (selected screen, or the one you look at) |
+| **W** / **⇧W** | [Curved display](#curved-display-after-visionos): one screen wrapped round you by a mountain lake · Standard → Wide → Ultrawide |
+| **L** | Curved display: day / dusk · wheel on the scenery: more or less of it (immersion) |
 | **V** | See-through: camera → outlines only → off |
 | **B** | Dozer Cab: sit in a dozer at an open-pit mine · **B** again: back to the panorama |
 | **Enter** (in the Dozer Cab) | drive the dozer: **W/S** go · **A/D** steer · **↑↓** blade · **←→** tilt · **Q/E** gear · **⌫** back to the start · **N** sound · **Esc** park (or a gamepad) |
@@ -356,6 +359,20 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 - **Cinema** (**T** or the control-center tile) flies the selected screen, or the one you look at, to 30 m in front of you. It sizes it to fill about 85 % of the view's width (or 75 % of its height) and stands it just above the floor, so you look up at it a little. The scenery dims to about 40 %. **T** again flies it back to where it was.
 - **What sells the distance:** in 3D (SBS) mode, the stereo disparity at 30 m is almost zero, and your eyes read that directly. In 2D, the cues are the grid floor and each screen's footprint on it, birds and motes passing in front of it, and parallax in 6DoF.
 - **Scene** (control-center tile) cycles the background: **Panorama → Dozer Cab → Off**. Off is a black background with just the grid and the screens, the clearest way to judge the depth effect. It's saved as `skybox: 'panorama' | 'dozer' | 'off'` in `prefs.json`.
+
+### Curved display (after visionOS)
+
+![The ultrawide at dusk](docs/spatial/ultrawide-dusk.jpg)
+
+**W** (or the control center's **Curved** tile) puts one screen round you, as Apple Vision Pro's Mac Virtual Display does, in a lake environment of its own. The other screens are put away; **W**, or the ✕, brings everything back where it was.
+
+- **Three shapes:** **Standard** 16:9, **Wide** 21:9 and **Ultrawide** 32:9. On a Mac the virtual display itself is remade at that size (2560, 3360 or 5120 × 1440 points), so the ultrawide is a real 32:9 desktop. If the Mac can't make one that large, the helper falls back in the same proportions, and the display is shown in the shape it got, never stretched. Windows and Linux have no virtual displays, so there one of your screens is curved as it is.
+- **The curve** is a cylinder with its axis through you: every part of the display is equally far from your eyes, so the ends are as sharp and as large as the middle.
+- **Controls** where visionOS has them: the **bar** under the display moves it round you, the **dot** beside it opens into ✕, a **lower corner** shows a curved handle that resizes it, and its **name** above opens the shape menu. Pushed away (**⌥ wheel**, **, .**), it keeps its size to the eye.
+- **The environment** goes all round, by day or at dusk (**L**), with moving water and a stone beach that the display lights up. The wheel over the scenery turns it up and down like the Digital Crown; what it doesn't cover is black, which on the glasses is your room.
+- In a browser, with no computer to show, a drawn desktop stands in.
+
+What is Apple's published figure, what is an estimate and how each was arrived at: [docs/spatial/README.md](docs/spatial/README.md).
 
 ### Dozer Cab (open-pit mine)
 
@@ -1040,6 +1057,7 @@ The neckband (VITURE Pro) is an Android device. The plan, what is already portab
 
 ## Known limitations
 
+- The curved display was tested in a headless browser with a fake virtual display, not on a Mac or in the glasses. The helper's `mode` command (remaking the virtual display as 21:9 or 32:9) was written without a Mac to compile it on.
 - Tested on one machine with one pair of glasses, in 3DoF only. 6DoF (`VITURE_DOF=6`), unplug/replug and sleep recovery (the stall watchdog and the restart on waking are tested with a fake helper only), and very long sessions have not been exercised on hardware.
 - Only the Luma Ultra (Carina) is supported. Gen1/Gen2/Beast devices are detected but rejected.
 - 3DoF is the default. 6DoF works through `VITURE_DOF=6`, but screens are anchored at the tracking origin, and the helper doesn't use the SDK's `reset_origin`.

@@ -6,6 +6,7 @@ the git log and in the README.
 
 ## 0.2.0 — 2026-12-21
 
+- W: a curved display, one screen wrapped round you by a mountain lake, after Vision Pro's Mac Virtual Display; Standard, Wide and Ultrawide.
 - An installer for Windows (Setup.exe: Start menu, uninstall from Settings) and a disk image for macOS, made by `npm run package`.
 - A first-run card: the version, where your trainees and settings are kept, the crash log; after an update, what's new.
 - Trainees are kept in a file in the app's data folder (no longer in the window's browser storage), with a daily backup; the console backs them up to a file and imports them, combining logs, so they move between computers.
