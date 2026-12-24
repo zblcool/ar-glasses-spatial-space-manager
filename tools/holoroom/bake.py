@@ -1,13 +1,14 @@
 """Bakes the holo room: its light, by group, into light maps, and its geometry into a GLB.
 
-  python tools/holoroom/bake.py [--samples=96] [--shell=2048] [--detail=2048] [--groups=dusk,day,lamps,holo] [--geometry | --reuse]
+  python tools/holoroom/bake.py [--samples=96] [--shell=2048] [--detail=2048] [--groups=dusk,day,lamps,holo] [--geometry | --reuse [--export]]
 
 Writes tools/holoroom/build/light-<atlas>-<group>.npy (linear, as a white wall would look) and
 app/assets/public/room/room.glb. pack.py makes the app's pictures of them.
 
 --geometry: only the GLB, and build/room.blend with it. --reuse: bake that very room.blend, leaving the
 GLB alone. The light map is laid out a little differently each time the model is built, so the GLB and
-its light must come from the same build: after --geometry, bake with --reuse.
+its light must come from the same build: after --geometry, bake with --reuse. --reuse --export: write the
+GLB again from room.blend, for a change that touches nothing light-mapped.
 """
 import sys
 import time
@@ -134,18 +135,45 @@ def prepare():
     bpy.ops.object.select_all(action='DESELECT')
     OUT.mkdir(parents=True, exist_ok=True)
     # The lights that are only there for the bake stay behind.
-    keep = [o for o in rest if not o.name.startswith(('fire-light', 'roof', 'pool-wall', 'wall-right-back'))]
+    keep = [o for o in rest if not o.name.startswith(('fire-light', 'roof', 'pool-wall', 'wall-right-back'))]  # (behind() stands in for the last two)
     # What isn't light mapped goes in one mesh: a draw for each material.
     rest = join(keep, 'rest')
+    bpy.ops.wm.save_as_mainfile(filepath=str(HERE / 'build/room.blend'), compress=True)
+
+
+def behind():
+    """What one sees in the open joints of the stone and between the ceiling's boards: black, not the sky behind the
+    hall. (The walls and the roof themselves are there for the bake only.)"""
+    out = []
+    for o in [o for o in bpy.data.objects if o.name.startswith('wall-right-back')]:
+        c = o.copy()
+        c.data = o.data.copy()
+        bpy.context.scene.collection.objects.link(c)
+        c.data.flip_normals()
+        out.append(c)
+    r = bpy.data.objects['roof'].bound_box
+    (x0, y0, z), (x1, y1, _) = r[0], r[6]
+    me = bpy.data.meshes.new('roof-under')
+    me.from_pydata([(x0, y0, z), (x0, y1, z), (x1, y1, z), (x1, y0, z)], [], [(0, 1, 2, 3)])
+    me.uv_layers.new(name='UVMap')
+    me.materials.append(bpy.data.materials['soot'])
+    c = bpy.data.objects.new('roof-under', me)
+    bpy.context.scene.collection.objects.link(c)
+    return [*out, c]
+
+
+def export():
+    """The GLB of what is open: room.blend, or what prepare() has just made."""
+    extra = join(behind(), 'behind')
     bpy.ops.object.select_all(action='DESELECT')
-    for o in [*atlases.values(), rest]:
+    for o in [*(bpy.data.objects[k] for k in ('shell', 'detail', 'rest')), extra]:
         o.select_set(True)
         for l in o.data.uv_layers:
             if l.name == 'UVMap':
                 l.active_render = True
     bpy.ops.export_scene.gltf(filepath=str(OUT / 'room.glb'), export_format='GLB', use_selection=True, export_materials='VIEWPORT', export_yup=True, export_apply=False, export_tangents=False, export_animations=False, export_attributes=False)
     print('room.glb', (OUT / 'room.glb').stat().st_size // 1024, 'kB')
-    bpy.ops.wm.save_as_mainfile(filepath=str(HERE / 'build/room.blend'), compress=True)
+    bpy.data.objects.remove(extra)
 
 
 def main():
@@ -153,7 +181,9 @@ def main():
         bpy.ops.wm.open_mainfile(filepath=str(HERE / 'build/room.blend'))
     else:
         prepare()
-    if '--geometry' in sys.argv:
+    if '--reuse' not in sys.argv or '--export' in sys.argv:
+        export()
+    if '--geometry' in sys.argv or '--export' in sys.argv:
         return
     atlases = {k: bpy.data.objects[k] for k in ('shell', 'detail')}
     for g in arg('groups', 'dusk,day,lamps,holo').split(','):

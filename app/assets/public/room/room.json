@@ -1,13 +1,13 @@
 {
  "light": {
-  "detail-day": 0.9235,
-  "detail-dusk": 0.0512,
-  "detail-holo": 0.4429,
+  "detail-day": 0.9242,
+  "detail-dusk": 0.0501,
+  "detail-holo": 0.4339,
   "detail-lamps": 12.0,
-  "shell-day": 0.5489,
-  "shell-dusk": 0.0498,
-  "shell-holo": 0.5072,
-  "shell-lamps": 9.6842
+  "shell-day": 0.5495,
+  "shell-dusk": 0.0496,
+  "shell-holo": 0.5348,
+  "shell-lamps": 11.7127
  },
  "materials": {
   "terrazzo": {

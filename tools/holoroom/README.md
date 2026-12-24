@@ -22,7 +22,8 @@ Then, from the repository's root, with that Python:
 | `pack.py` | `room/light-*.webp`, the textures as webp, and `room/room.json` |
 
 The light map's layout differs a little between builds, so after any change to `model.py` run `--geometry`,
-then bake with `--reuse`, then `pack.py light`. For a quick look use `--samples=12 --shell=1536 --detail=1024`
+then bake with `--reuse`, then `pack.py light`. For a change that touches nothing light-mapped, `bake.py --reuse --export`
+writes the GLB again from `build/room.blend` in a second. For a quick look use `--samples=12 --shell=1536 --detail=1024`
 (about 4 minutes). `render.py` makes a Cycles picture of the hall, to compare the app with.
 
 Frame: metres, floor at 0, the viewer's start at the origin looking along Blender's +Y (the app's -Z).
