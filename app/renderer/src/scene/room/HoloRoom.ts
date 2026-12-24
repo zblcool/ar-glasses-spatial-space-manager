@@ -62,7 +62,7 @@ interface RoomFile {
 /** How bright each light is, by time of day: the sky's light in the hall, the picture outside, the lamps. */
 const LOOK: Record<DayTime, { sky: number; view: number; lamps: number }> = {
   dusk: { sky: 3.0, view: 1.1, lamps: 1.7 },
-  day: { sky: 1.0, view: 1.0, lamps: 0.45 },
+  day: { sky: 2.4, view: 0.9, lamps: 0.5 },
 };
 /** The projection's light, against the strength it was baked with. */
 const HOLO_GAIN = 5;

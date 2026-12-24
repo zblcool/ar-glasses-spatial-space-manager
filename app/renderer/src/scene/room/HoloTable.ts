@@ -313,8 +313,10 @@ export class HoloTable {
   draw(r: WebGLRenderer, eye: PerspectiveCamera): void {
     const rig = this.mine?.view;
     if (!rig) return;
-    rig.near = eye.near;
-    rig.far = eye.far;
+    // (From the projection: the eyes of a stereo pair don't keep these numbers themselves.)
+    const e = eye.projectionMatrix.elements;
+    rig.near = e[14] / (e[10] - 1);
+    rig.far = e[14] / (e[10] + 1);
     LASER.uGroundMark.value = 0.5;
     const auto = r.autoClear;
     r.autoClear = false;

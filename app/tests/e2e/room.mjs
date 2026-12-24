@@ -135,6 +135,15 @@ export async function room(page, r) {
   const day = await look(page, [0.1, 0.4, 0.9, 0.9]);
   r.check(day.r + day.g + day.b > (view.r + view.g + view.b) * 1.2 && !day.err, 'N: a clear day outside', J([view, day]));
 
+  // In 3D each eye's picture of the mine has the depths the room's has (or the hologram is cut away in part).
+  const stereo = () => page.evaluate(() => window.__vow.interaction.hooks.controlAction({ kind: 'stereo' }));
+  await stereo();
+  await frames(page, 3);
+  s = await page.evaluate(() => ({ near: window.__vow.mine.view.near, far: window.__vow.mine.view.far, want: [window.__vow.camera.near, window.__vow.camera.far] }));
+  r.check(Math.abs(s.near / s.want[0] - 1) < 0.01 && Math.abs(s.far / s.want[1] - 1) < 0.05, 'in 3D: the hologram’s depths match the room’s', J(s));
+  await stereo();
+  await frames(page, 2);
+
   // Out again: the Dozer Cab is as it was.
   await pressUntil(page, 'y', () => !window.__vow.mine.view.external, 20000);
   s = await page.evaluate(() => ({ put: window.__vow.screens.isSuspended, stage: window.__vow.interaction.stage }));

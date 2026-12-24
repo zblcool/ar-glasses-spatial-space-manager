@@ -173,8 +173,6 @@ void main() {
     cam.matrixWorldInverse.copy(cam.matrixWorld).invert();
     cam.projectionMatrix.copy(eye.projectionMatrix);
     cam.projectionMatrixInverse.copy(eye.projectionMatrixInverse);
-    cam.near = eye.near;
-    cam.far = eye.far;
 
     const auto = r.autoClear;
     r.autoClear = true;
