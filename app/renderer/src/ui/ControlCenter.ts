@@ -23,6 +23,7 @@ export type ControlAction =
   | { kind: 'skybox' }
   | { kind: 'dozer' }
   | { kind: 'cinema' }
+  | { kind: 'spatial' }
   | { kind: 'seeThrough' }
   | { kind: 'model' }
   | { kind: 'explode' }
@@ -49,6 +50,9 @@ export interface ControlState {
   skybox: Prefs['skybox'];
   /** A screen is in cinema mode. */
   cinema: boolean;
+  /** The curved display scene, and its shape (or "Off"). */
+  spatial: boolean;
+  spatialLine: string;
   /** See-through on, and what it shows (e.g. "Glasses cam", "Starting…"). */
   seeThrough: boolean;
   seeThroughLine: string;
@@ -201,6 +205,7 @@ export class ControlCenter {
       ['Scene', { panorama: 'Panorama', dozer: 'Dozer Cab', off: 'Off' }[s.skybox], s.skybox === 'dozer' ? 'dozer' : 'sky', { kind: 'skybox' }, s.skybox !== 'off'],
       ['Grid', s.grid ? 'On' : 'Off', 'grid', { kind: 'grid' }, s.grid],
       ['Cinema', s.cinema ? 'On' : 'Off', 'cinema', { kind: 'cinema' }, s.cinema],
+      ['Curved', s.spatialLine, 'curved', { kind: 'spatial' }, s.spatial],
       ['See-through', s.seeThroughLine, 'eye', { kind: 'seeThrough' }, s.seeThrough],
       ['3D Model', s.modelLine, 'cube', { kind: 'model' }, s.model],
       ['Explode', s.explode ? 'Apart' : 'Assembled', 'explode', { kind: 'explode' }, s.explode],

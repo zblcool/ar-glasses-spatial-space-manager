@@ -13,6 +13,7 @@ import { Ambient } from './scene/Ambient';
 import { FLOOR_Y, Grid } from './scene/Grid';
 import { Panorama, PANORAMA_RADIUS } from './scene/Panorama';
 import { Passthrough, type PassthroughState } from './scene/Passthrough';
+import { DEFAULT_SPATIAL, MODE_NAMES, SpatialScene } from './scene/spatial/SpatialScene';
 import { ScreenManager } from './screens/ScreenManager';
 import { anglesFromDirection, LIMITS, type ScreenLayout, type VirtualScreen } from './screens/VirtualScreen';
 import { SurroundPanel } from './ui/SurroundPanel';
@@ -114,20 +115,23 @@ async function boot() {
   scene.add(passthrough.mesh);
   /** See-through replaces the sky, scenery and grid while its image is up (their own settings stay). */
   let lastScene = '';
+  /** The curved display and its lake, made once the screens are there. */
+  let spatial: SpatialScene | null = null;
   function applyBackground() {
     const see = prefs.seeThrough && seeState === 'on';
+    const lake = !!prefs.spatial?.on;
     const dozer = prefs.skybox === 'dozer';
     // Another scene, another load: full resolution again, and measure afresh.
-    const sceneNow = see ? 'see' : prefs.skybox;
+    const sceneNow = lake ? 'lake' : see ? 'see' : prefs.skybox;
     if (sceneNow !== lastScene) {
       lastScene = sceneNow;
       autoRes.reset();
       applyRatio();
     }
-    panorama.mesh.visible = !see && prefs.skybox === 'panorama';
+    panorama.mesh.visible = !see && !lake && prefs.skybox === 'panorama';
     // The mine is a whole world of its own: no floating scenery or floor grid in it.
-    ambient.enabled = !see && !dozer && prefs.ambient;
-    grid.enabled = !see && !dozer && prefs.grid;
+    ambient.enabled = !see && !dozer && !lake && prefs.ambient;
+    grid.enabled = !see && !dozer && !lake && prefs.grid;
     if (dozer) ensureMine();
   }
   /** Is the mine drawn behind the workspace this frame? */
@@ -187,6 +191,32 @@ async function boot() {
   const screens = new ScreenManager();
   await screens.init();
   scene.add(screens.workspace);
+  prefs.spatial = { ...DEFAULT_SPATIAL, ...prefs.spatial };
+  if (prefs.skybox === 'dozer') prefs.spatial.on = false; // one world at a time
+  spatial = new SpatialScene(scene, screens, prefs.spatial, {
+    toast: (m) => overlay.toast(m),
+    save: savePrefs,
+    changed: () => {
+      applyBackground();
+      pushControlState();
+    },
+    setVirtualMode: (m) => vow.setVirtualMode(m),
+  });
+  const toggleSpatial = () => {
+    if (!spatial) return;
+    if (!spatial.on) {
+      if (prefs.skybox === 'dozer') {
+        prefs.skybox = 'panorama';
+        mine?.setShown(false);
+        screens.setSuspended(false);
+      }
+      if (cinema) {
+        cinema.screen.layout = cinema.saved;
+        cinema = tween = null;
+      }
+    }
+    spatial.toggle(screens.selected);
+  };
   // Dozer Cab key guide, left of the windscreen (H folds it).
   const keyGuide = new KeyGuide(screens.workspace);
   // ... the training menu (T) and the guided tour's card, straight ahead.
@@ -280,6 +310,8 @@ async function boot() {
       skybox: prefs.skybox,
       grid: prefs.grid,
       cinema: !!cinema,
+      spatial: !!prefs.spatial?.on,
+      spatialLine: prefs.spatial?.on ? MODE_NAMES[prefs.spatial.mode] : 'Off',
       seeThrough: prefs.seeThrough,
       model: prefs.model,
       modelLine: gallery.line,
@@ -365,12 +397,17 @@ async function boot() {
           startHands();
         }
         break;
+      case 'spatial':
+        toggleSpatial();
+        break;
       case 'skybox':
+        if (spatial?.on) toggleSpatial();
         prefs.skybox = ({ panorama: 'dozer', dozer: 'off', off: 'panorama' } as const)[prefs.skybox];
         applyBackground();
         savePrefs();
         break;
       case 'dozer':
+        if (spatial?.on) toggleSpatial();
         prefs.skybox = prefs.skybox === 'dozer' ? 'panorama' : 'dozer';
         applyBackground();
         savePrefs();
@@ -443,6 +480,17 @@ async function boot() {
     controlAction,
     toggleStereo,
     toggleCinema: () => toggleCinema(),
+    toggleSpatial,
+    cycleSpatial: () => (spatial?.on ? spatial.cycle() : toggleSpatial()),
+    toggleSpatialLight: () => spatial?.on && spatial.toggleLight(),
+    pressSpatial: (part, uv) => spatial?.press(part, uv),
+    closeSpatialMenu: () => spatial?.closeMenu() ?? false,
+    turnCrown: (d) => {
+      if (!spatial?.on) return false;
+      spatial.turn(d);
+      return true;
+    },
+    resetLayout: () => (spatial?.on ? spatial.reset() : screens.reset()),
     modelAction: (m, item) => gallery.action(m, item),
     openModel: (demo) => (demo ? gallery.addDemo() : void gallery.openFile()),
   });
@@ -466,6 +514,7 @@ async function boot() {
       overlay.toast('Cinema off');
     } else {
       if (screens.isSuspended) return overlay.toast('The screens are put away in the Dozer Cab · B: back to them');
+      if (spatial?.on) return overlay.toast('The curved display has its own place · W: back to the screens');
       const s = screens.selected ?? interaction.pickCenter() ?? screens.screens[0];
       if (!s) return;
       cinema = { screen: s, saved: { ...s.layout } };
@@ -687,6 +736,7 @@ async function boot() {
     grid.update(now / 1000, screens.screens);
     updateCinema(dt);
     screens.update(Date.now());
+    spatial?.update(now / 1000, dt);
     gallery.update(dt);
     controlCenter.update();
     if (prefs.hands) {
@@ -747,7 +797,7 @@ async function boot() {
 
   (window as unknown as { __vowReady?: boolean }).__vowReady = true;
   // Dev-only handle for scripted UI tests (project screens to pixels, etc.).
-  if (import.meta.env.DEV) Object.assign(window, { __vow: { autoRes, renderer, screens, camera, controlCenter, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; } } });
+  if (import.meta.env.DEV) Object.assign(window, { __vow: { autoRes, renderer, screens, camera, controlCenter, spatial, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; } } });
 }
 
 function setAnisotropy(tex: Texture, n: number) {

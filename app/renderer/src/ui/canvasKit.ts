@@ -57,6 +57,7 @@ export type IconName =
   | 'sky'
   | 'dozer'
   | 'cinema'
+  | 'curved'
   | 'eye'
   | 'cube'
   | 'explode'
@@ -156,6 +157,10 @@ export function drawIcon(g: CanvasRenderingContext2D, name: IconName, x: number,
     case 'cinema':
       // A big screen far above a row of seats.
       path('M3 3h18v10H3z M5 20c0-2 2-3 3.5-3S12 18 12 20 M12 20c0-2 2-3 3.5-3S19 18 19 20');
+      break;
+    case 'curved':
+      // A wide display bent round you, seen from above its middle.
+      path('M2 6.5c6 3 14 3 20 0v10c-6 3-14 3-20 0z M9.5 21.5h5');
       break;
     case 'eye':
       path('M2 12c3-5 6.5-7 10-7s7 2 10 7c-3 5-6.5 7-10 7s-7-2-10-7z');

@@ -1,5 +1,7 @@
-import { CanvasTexture, Color, Group, MathUtils, Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3 } from 'three';
+import { CanvasTexture, Color, Group, MathUtils, Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3, type BufferGeometry, type Object3D, type Vector2 } from 'three';
 import { canvasTexture, drawIcon, glassCard, makeCanvas, roundedAlphaMap, UI_FONT, type IconName } from '../ui/canvasKit';
+import { CHROME, POINTS_PER_METRE, SpatialChrome, type ChromePart } from '../ui/SpatialChrome';
+import { cornerMaterial, curvedGeometry } from './curve';
 import type { ScreenSource } from './ScreenSource';
 import { KEY_RETURN } from '../platform';
 
@@ -58,10 +60,13 @@ let ARC: CanvasTexture | null = null;
 /**
  * A flat screen floating on a sphere around the user, always facing the
  * workspace origin. Content comes from a ScreenSource texture.
+ *
+ * It can also be bent round the user, with visionOS-style controls instead of
+ * the pill and arcs: the curved display (setCurved; scene/spatial/SpatialScene.ts).
  */
 export class VirtualScreen {
   readonly group = new Group();
-  readonly content: Mesh<PlaneGeometry, MeshBasicMaterial>;
+  readonly content: Mesh<BufferGeometry, MeshBasicMaterial>;
   /** Icon + name pill above the screen; drag it to move the screen. */
   readonly pill: Mesh<PlaneGeometry, MeshBasicMaterial>;
   /** Resize arcs (bottom corners). */
@@ -76,7 +81,16 @@ export class VirtualScreen {
   private selected = false;
   private active = false;
   private hover = false;
+  private updatedAt = 0;
+  /** The flat panel's material, kept while the screen is curved. */
+  private readonly flat: MeshBasicMaterial;
   icon: IconName = 'display';
+  /** The curved display: its controls, its picture's material, and its radius as a share of the distance. */
+  curved: { chrome: SpatialChrome; material: ReturnType<typeof cornerMaterial>; radius: number; built: string } | null = null;
+  /** Where the screen belongs while the curved display scene has it (saved instead of `layout`). */
+  parked: ScreenLayout | null = null;
+  /** Shown instead of the source while the curved display has no computer to show (the browser preview). */
+  standIn: ScreenSource | null = null;
 
   constructor(
     public layout: ScreenLayout,
@@ -90,6 +104,7 @@ export class VirtualScreen {
 
     this.content = new Mesh(PLANE, new MeshBasicMaterial({ map: source.texture, transparent: true, toneMapped: false }));
     this.content.userData.screen = this;
+    this.flat = this.content.material;
 
     this.pill = new Mesh(
       PLANE,
@@ -162,12 +177,63 @@ export class VirtualScreen {
     this.sizeLabel.visible = true;
   }
 
+  /** What a pointer can take hold of or press, besides the picture. */
+  get controls(): Object3D[] {
+    if (this.curved) return this.curved.chrome.targets;
+    return [...this.handles.filter((h) => h.visible), this.pill];
+  }
+
+  /**
+   * Bend the screen round the viewer (radius = `radius` × its distance; 1: every part of it equally
+   * far from the eyes) and give it visionOS's controls, or make it a flat panel again (null).
+   */
+  setCurved(radius: number | null): void {
+    if (radius === null) {
+      if (!this.curved) return;
+      this.curved.chrome.dispose();
+      this.curved.material.dispose();
+      this.content.geometry.dispose();
+      this.curved = null;
+      this.content.geometry = PLANE;
+      this.content.material = this.flat;
+    } else if (this.curved) this.curved.radius = radius;
+    else {
+      const chrome = new SpatialChrome(this);
+      this.curved = { chrome, material: cornerMaterial(this.content.material.map), radius, built: '' };
+      this.content.material = this.curved.material;
+      this.content.renderOrder = 5;
+      this.group.add(chrome.group);
+    }
+    const flat = !this.curved;
+    if (flat) this.content.renderOrder = 0;
+    this.border.visible = this.pill.visible = flat;
+    if (!flat) {
+      this.sizeLabel.visible = false;
+      for (const h of this.handles) h.visible = false;
+    }
+    this.refreshChrome();
+  }
+
+  /** The radius the picture is bent to (m); Infinity: flat. */
+  get radius(): number {
+    return this.curved ? this.curved.radius * this.layout.distance : Infinity;
+  }
+
+  /** What of the curved display's controls is looked at. */
+  look(part: ChromePart | null, corner = 0, uv: Vector2 | null = null): void {
+    this.curved?.chrome.look(part, corner, uv);
+  }
+
   /** Per-frame: follow source texture swaps (status card → live video), refresh the pill, fade the size label. */
   update(): void {
-    if (this.content.material.map !== this.source.texture) {
-      this.content.material.map = this.source.texture;
+    const texture = (this.curved && this.standIn ? this.standIn : this.source).texture;
+    if (this.content.material.map !== texture) {
+      this.content.material.map = texture;
       this.content.material.needsUpdate = true;
     }
+    const now = performance.now();
+    if (this.curved) this.curved.chrome.update(Math.min(0.1, (now - this.updatedAt) / 1000));
+    this.updatedAt = now;
     const pillKey = `${this.source.label}|${this.icon}|${this.active}`;
     if (pillKey !== this.pillKey) this.drawPill(pillKey);
     if (this.sizeLabel.visible && performance.now() - this.sizeShownAt > SIZE_LABEL_MS) this.sizeLabel.visible = false;
@@ -177,7 +243,7 @@ export class VirtualScreen {
     const m = this.border.material;
     m.color.copy(this.active ? BORDER_ACTIVE : this.selected ? BORDER_SELECTED : BORDER_IDLE);
     m.opacity = this.active ? 0.85 : this.selected ? 0.7 : this.hover ? 0.35 : 0.1;
-    for (const h of this.handles) h.visible = this.selected || this.hover;
+    for (const h of this.handles) h.visible = !this.curved && (this.selected || this.hover);
     this.apply();
   }
 
@@ -216,6 +282,7 @@ export class VirtualScreen {
     this.group.position.copy(directionFromAngles(l.yaw, l.pitch)).multiplyScalar(l.distance);
     this.group.quaternion.setFromRotationMatrix(this.lookMatrix.lookAt(ORIGIN, this.group.position, UP));
 
+    if (this.curved) return this.applyCurved(this.curved);
     this.content.scale.set(l.width, l.height, 1);
     // Chrome keeps a constant angular size (readable at any distance), but never
     // grows past a fraction of the screen itself: a screen pushed far away
@@ -253,6 +320,24 @@ export class VirtualScreen {
     this.sizeLabel.position.set(0, l.height / 2 - sl * 0.9, 0.006);
   }
 
+  private applyCurved(c: NonNullable<VirtualScreen['curved']>): void {
+    const { width, height, distance } = this.layout;
+    const pt = distance / POINTS_PER_METRE;
+    const key = `${width.toFixed(4)}|${height.toFixed(4)}|${this.radius.toFixed(4)}`;
+    if (key !== c.built) {
+      c.built = key;
+      if (this.content.geometry !== PLANE) this.content.geometry.dispose();
+      this.content.geometry = curvedGeometry(width, height, this.radius);
+    }
+    this.content.scale.set(1, 1, 1);
+    c.material.userData.size.value.set(width, height);
+    c.material.userData.corner.value = CHROME.corner * pt;
+    c.chrome.place(width, height, this.radius, distance);
+    const sl = 90 * pt;
+    this.sizeLabel.scale.set(sl * (256 / 112), sl, 1);
+    this.sizeLabel.position.set(0, height / 2 - sl * 0.9, 0.02 * distance);
+  }
+
   /** Resize keeping the centre fixed. Preserves the aspect ratio when aspectLocked. */
   resize(width: number, height: number): void {
     if (this.layout.aspectLocked) {
@@ -283,12 +368,14 @@ export class VirtualScreen {
 
   /** Match a new content aspect (e.g. the display changed resolution). */
   fitAspect(aspect: number): void {
+    if (this.curved) return; // the scene sizes it (SpatialScene.fit)
     if (!this.layout.aspectLocked || Math.abs(this.aspect / aspect - 1) < 0.01) return;
     this.layout.height = this.layout.width / aspect;
     this.apply();
   }
 
   dispose(): void {
+    this.setCurved(null);
     this.content.material.dispose();
     this.border.material.dispose();
     this.pill.material.map?.dispose();

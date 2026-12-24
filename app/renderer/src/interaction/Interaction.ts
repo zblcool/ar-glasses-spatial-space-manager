@@ -1,9 +1,10 @@
-import { Camera, Plane, Quaternion, Raycaster, Vector2, Vector3 } from 'three';
+import { Camera, Plane, Quaternion, Raycaster, Vector2, Vector3, type Intersection } from 'three';
 import type { ModelGallery } from '../models/ModelGallery';
 import type { ModelHit, ModelObject, ToolbarItem } from '../models/ModelObject';
 import type { MockHead } from '../pose/MockHead';
 import type { ScreenManager } from '../screens/ScreenManager';
 import { DisplayCaptureSource } from '../screens/ScreenSource';
+import { onSurface } from '../screens/curve';
 import { anglesFromDirection, VirtualScreen } from '../screens/VirtualScreen';
 import type { ControlAction, ControlCenter } from '../ui/ControlCenter';
 import type { Cursor3D } from '../ui/Cursor3D';
@@ -24,6 +25,8 @@ type Drag =
       h0: number;
     }
   | { kind: 'panel'; x: number; y: number }
+  /** The curved display's close button or its name (the shape menu). */
+  | { kind: 'chrome'; screen: VirtualScreen; part: 'close' | 'menu' }
   /** The 3D model: move it (like a screen), turn it on its ring, drag the explode slider, press a toolbar button. */
   | { kind: 'model-move'; model: ModelObject; dYaw: number; dPitch: number }
   | { kind: 'model-rotate'; model: ModelObject; x: number; y: number }
@@ -46,6 +49,16 @@ export interface InteractionHooks {
   controlAction(action: ControlAction): void;
   toggleStereo(): void;
   toggleCinema(): void;
+  /** The curved display scene: on / off, the next shape, day / dusk, a click on one of its controls, its menu put away. */
+  toggleSpatial(): void;
+  cycleSpatial(): void;
+  toggleSpatialLight(): void;
+  pressSpatial(part: 'close' | 'menu', uv: Vector2 | null): void;
+  closeSpatialMenu(): boolean;
+  /** The wheel over the scenery: more or less of the environment (false: no such scene now). */
+  turnCrown(delta: number): boolean;
+  /** ⇧⌫: everything back where it belongs. */
+  resetLayout(): void;
   /** A toolbar button under the 3D model was clicked. */
   modelAction(model: ModelObject, item: Exclude<ToolbarItem, 'slider'>): void;
   /** O: open a model file · ⇧O: the demo model. */
@@ -54,7 +67,7 @@ export interface InteractionHooks {
 
 type Hit =
   | { kind: 'panel'; uv: Vector2; point: Vector3 }
-  | { kind: 'screen'; screen: VirtualScreen; part: 'content' | 'pill' | 'handle'; uv: Vector2 | null; point: Vector3 }
+  | { kind: 'screen'; screen: VirtualScreen; part: 'content' | 'pill' | 'handle' | 'close' | 'menu'; corner: number; uv: Vector2 | null; point: Vector3 }
   | ({ kind: 'model'; model: ModelObject } & ModelHit);
 
 /** One pointer reading, from the mouse or a tracked hand. */
@@ -246,12 +259,9 @@ export class Interaction {
       const h = this.raycaster.intersectObject(this.panel.mesh, false)[0];
       if (h?.uv && this.panel.isButton(h.uv)) return { kind: 'panel', uv: h.uv, point: h.point };
     }
-    const targets = this.screens.shown.flatMap((s) => [...s.handles.filter((h) => h.visible), s.pill]);
+    const targets = this.screens.shown.flatMap((s) => s.controls);
     const hit = this.raycaster.intersectObjects(targets, false)[0];
-    if (hit) {
-      const ud = hit.object.userData;
-      return { kind: 'screen', screen: ud.screen as VirtualScreen, part: ud.corner ? 'handle' : 'pill', uv: hit.uv ?? null, point: hit.point };
-    }
+    if (hit) return this.screenHit(hit);
     const m = this.models.pickUi(this.raycaster);
     if (m && (m.hit.part === 'pill' || (m.hit.uv && m.model.toolbarAt(m.hit.uv)))) return { kind: 'model', model: m.model, ...m.hit };
     return null;
@@ -266,17 +276,21 @@ export class Interaction {
       const h = this.raycaster.intersectObject(this.panel.mesh, false)[0];
       if (h?.uv) return { kind: 'panel', uv: h.uv, point: h.point };
     }
-    const targets = this.screens.shown.flatMap((s) => [...s.handles.filter((h) => h.visible), s.pill, s.content]);
+    const targets = this.screens.shown.flatMap((s) => [...s.controls, s.content]);
     const hit = this.raycaster.intersectObjects(targets, false)[0];
     const m = this.models.pick(this.raycaster);
     // A model's pill and toolbar draw on top of everything; its body competes by distance.
     if (m && (!hit || m.hit.part === 'pill' || m.hit.part === 'toolbar' || m.hit.distance < hit.distance)) return { kind: 'model', model: m.model, ...m.hit };
-    if (!hit) return null;
+    return hit ? this.screenHit(hit) : null;
+  }
+
+  private screenHit(hit: Intersection): Hit {
     const ud = hit.object.userData;
     return {
       kind: 'screen',
       screen: ud.screen as VirtualScreen,
-      part: ud.corner ? 'handle' : ud.pill ? 'pill' : 'content',
+      part: ud.corner ? 'handle' : ud.pill ? 'pill' : ((ud.chrome as 'close' | 'menu' | undefined) ?? 'content'),
+      corner: ud.corner?.[0] > 0 ? 1 : 0,
       uv: hit.uv ?? null,
       point: hit.point,
     };
@@ -304,6 +318,7 @@ export class Interaction {
   private setHovered(s: VirtualScreen | null): void {
     if (s === this.hovered) return;
     this.hovered?.setHover(false);
+    this.hovered?.look(null);
     this.hovered = s;
     s?.setHover(true);
   }
@@ -465,17 +480,23 @@ export class Interaction {
       const { x, y, alt } = s;
       const screen = hit.screen;
       this.screens.select(screen);
-      if (hit.part === 'handle') {
+      const chrome = screen.curved?.chrome;
+      if (hit.part !== 'menu') this.hooks.closeSpatialMenu();
+      if (hit.part === 'close' || hit.part === 'menu') {
+        this.drag = { kind: 'chrome', screen, part: hit.part };
+      } else if (hit.part === 'handle') {
+        chrome?.hold('handle');
         const normal = new Vector3(0, 0, 1).applyQuaternion(screen.group.getWorldQuaternion(new Quaternion()));
         const plane = new Plane().setFromNormalAndCoplanarPoint(normal, screen.group.getWorldPosition(new Vector3()));
         const p = this.raycaster.ray.intersectPlane(plane, new Vector3());
-        const local = p ? screen.group.worldToLocal(p) : new Vector3(screen.layout.width / 2, screen.layout.height / 2, 0);
+        const local = (screen.curved && onSurface(this.raycaster.ray, screen.group, screen.radius)) || (p ? screen.group.worldToLocal(p) : new Vector3(screen.layout.width / 2, screen.layout.height / 2, 0));
         this.drag = { kind: 'resize', screen, plane, grab: new Vector2(Math.abs(local.x), Math.abs(local.y)), w0: screen.layout.width, h0: screen.layout.height };
         screen.showSize();
       } else {
         const ray = this.localAngles();
         const dYaw = screen.layout.yaw - ray.yaw;
         const dPitch = screen.layout.pitch - ray.pitch;
+        if (hit.part === 'pill') chrome?.hold('bar');
         const pressToEnter = hit.part === 'content' && !alt && this.liveDisplay(screen) !== null;
         this.drag = pressToEnter
           ? { kind: 'press', screen, x, y, dYaw, dPitch }
@@ -484,7 +505,7 @@ export class Interaction {
     } else if (this.mock.enabled) {
       this.drag = { kind: 'look', x: s.x, y: s.y };
     }
-    this.canvas.classList.toggle('dragging', !!this.drag && this.drag.kind !== 'panel' && this.drag.kind !== 'model-button');
+    this.canvas.classList.toggle('dragging', !!this.drag && this.drag.kind !== 'panel' && this.drag.kind !== 'model-button' && this.drag.kind !== 'chrome');
   }
 
   private move(src: PointerSource, s: PointerSample): void {
@@ -494,11 +515,12 @@ export class Interaction {
     this.assist = src === 'hand' && this.handAim === 'gaze';
     this.setRay(s);
     const d = this.drag;
-    if (!d || d.kind === 'panel' || d.kind === 'model-button') {
+    if (!d || d.kind === 'panel' || d.kind === 'model-button' || d.kind === 'chrome') {
       const hit = this.pick();
       this.cursor.place(this.camera, hit?.point ?? null, this.raycaster.ray.direction);
       this.panel.hover(hit?.kind === 'panel' ? hit.uv : null);
       this.setHovered(hit?.kind === 'screen' ? hit.screen : null);
+      if (hit?.kind === 'screen') hit.screen.look(hit.part === 'content' ? null : hit.part === 'pill' ? 'bar' : hit.part, hit.corner, hit.uv);
       this.models.hover(hit?.kind === 'model' ? { model: hit.model, hit } : null);
       return;
     }
@@ -557,11 +579,13 @@ export class Interaction {
       this.screens.changed();
       this.cursor.hide();
     } else {
-      const hitPoint = this.raycaster.ray.intersectPlane(d.plane, new Vector3());
-      if (!hitPoint) return;
-      this.cursor.place(this.camera, hitPoint.clone(), this.raycaster.ray.direction);
-      const local = d.screen.group.worldToLocal(hitPoint);
       const screen = d.screen;
+      const hitPoint = this.raycaster.ray.intersectPlane(d.plane, new Vector3());
+      const surface = screen.curved ? onSurface(this.raycaster.ray, screen.group, screen.radius) : null;
+      if (surface) this.cursor.hide();
+      else if (hitPoint) this.cursor.place(this.camera, hitPoint.clone(), this.raycaster.ray.direction);
+      const local = surface ?? (hitPoint ? screen.group.worldToLocal(hitPoint) : null);
+      if (!local) return;
       // Size follows the cursor's movement relative to where the arc was grabbed
       // (centre stays fixed, so each edge moves by the cursor delta).
       const w = d.w0 + 2 * (Math.abs(local.x) - d.grab.x);
@@ -595,6 +619,9 @@ export class Interaction {
       const hit = this.pick();
       const action = hit?.kind === 'panel' ? this.panel.click(hit.uv) : null;
       if (action) this.hooks.controlAction(action);
+    } else if (d?.kind === 'chrome' && wasClick) {
+      const hit = this.pick();
+      if (hit?.kind === 'screen' && hit.screen === d.screen && hit.part === d.part) this.hooks.pressSpatial(d.part, hit.uv);
     } else if (d?.kind === 'model-button' && wasClick) {
       const hit = this.pick();
       const item = hit?.kind === 'model' && hit.model === d.model && hit.part === 'toolbar' && hit.uv ? d.model.toolbarAt(hit.uv) : null;
@@ -611,6 +638,7 @@ export class Interaction {
     } else if (wasClick && (!d || d.kind === 'look')) {
       // Click on empty space: deselect and close the control center.
       if (!this.pick()) {
+        this.hooks.closeSpatialMenu();
         this.screens.select(null);
         if (this.panel.open) this.hooks.toggleControlCenter();
       }
@@ -619,6 +647,7 @@ export class Interaction {
   }
 
   private endPress(): void {
+    if (this.drag && 'screen' in this.drag) this.drag.screen.curved?.chrome.hold(null);
     this.drag = null;
     this.downAt = null;
     this.active = null;
@@ -642,6 +671,7 @@ export class Interaction {
       } else m.scaleBy(factor);
       return;
     }
+    if (!hit && this.hooks.turnCrown(-e.deltaY * 0.0006)) return e.preventDefault();
     if (hit?.kind !== 'screen') return;
     e.preventDefault();
     const target = hit.screen;
@@ -748,6 +778,15 @@ export class Interaction {
       case 'T':
         this.hooks.toggleCinema();
         break;
+      case 'w':
+      case 'W':
+        if (e.shiftKey) this.hooks.cycleSpatial();
+        else this.hooks.toggleSpatial();
+        break;
+      case 'l':
+      case 'L':
+        this.hooks.toggleSpatialLight();
+        break;
       case 'v':
       case 'V':
         this.hooks.controlAction({ kind: 'seeThrough' });
@@ -774,7 +813,8 @@ export class Interaction {
         break;
       case 'a':
       case 'A':
-        if (sel) {
+        if (sel?.curved) this.hooks.toast('The curved display keeps its shape · ⇧W: Standard / Wide / Ultrawide');
+        else if (sel) {
           sel.layout.aspectLocked = !sel.layout.aspectLocked;
           this.screens.changed();
           this.hooks.toast(sel.layout.aspectLocked ? 'Aspect ratio locked' : 'Free resize');
@@ -784,7 +824,7 @@ export class Interaction {
         break;
       case 'Backspace':
         if (e.shiftKey) {
-          this.screens.reset();
+          this.hooks.resetLayout();
           this.hooks.toast('Layout reset to defaults');
         } else handled = false;
         break;
@@ -839,6 +879,8 @@ export const HELP: Array<[string, string]> = [
   ['tap', 'Hands on: the dot is your index fingertip · tap (dip the finger, like a key) = click · keep it down = drag · a quick jab forward or a pinch also clicks'],
   ['tap+push', 'hold a screen (tap and hold, or pinch), push hand away / pull back: move it far / near'],
   ['T', 'cinema: send screen far away, huge'],
+  ['W  ⇧W', 'curved display: one screen wrapped round you by a lake (as Vision Pro\'s Mac Virtual Display) · Standard / Wide / Ultrawide'],
+  ['L', 'curved display: day / dusk · wheel on the scenery: more or less of it (immersion)'],
   ['V', 'see-through: camera → outlines only → off'],
   ['B', 'Dozer Cab: sit in a dozer at an open-pit mine (the screens are put away) · B again: panorama'],
   ['H  ⇧H', 'Dozer Cab: show / fold the key guide · the floating 360° view'],

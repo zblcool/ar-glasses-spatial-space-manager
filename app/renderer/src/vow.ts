@@ -46,6 +46,7 @@ const browserFallback: VowApi = {
   openScreenRecordingSettings: () => {},
   openAccessibilitySettings: () => {},
   setGlasses3d: () => {},
+  setVirtualMode: () => {},
   setDof: () => {},
   getSetup: async () => ({ platform: 'browser', screen: 'unknown', accessibility: false, glassesConnected: false, immersive: false }),
   requestScreenRecording: () => {},

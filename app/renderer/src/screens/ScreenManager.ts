@@ -46,6 +46,8 @@ export class ScreenManager {
   private lastState: DisplaysState | null = null;
   /** Screens put away (the Dozer Cab is on): hidden, and their captures stopped to save the GPU and CPU. */
   private suspended = false;
+  /** The curved display scene's screen: the only one shown, the others' captures stopped (null: all of them). */
+  private soloId: string | null = null;
 
   async init(): Promise<void> {
     const raw = (await vow.loadLayout()) as Partial<SavedLayout> | null;
@@ -70,15 +72,37 @@ export class ScreenManager {
   }
 
   cycle(dir: 1 | -1): void {
-    if (!this.shown.length) return;
-    const i = this.screens.findIndex((s) => s.id === this.selectedId);
-    const next = i < 0 ? (dir > 0 ? 0 : this.screens.length - 1) : (i + dir + this.screens.length) % this.screens.length;
-    this.select(this.screens[next]);
+    const all = this.shown;
+    if (!all.length) return;
+    const i = all.findIndex((s) => s.id === this.selectedId);
+    const next = i < 0 ? (dir > 0 ? 0 : all.length - 1) : (i + dir + all.length) % all.length;
+    this.select(all[next]);
   }
 
   /** Screens that can be seen and picked (none while suspended). */
   get shown(): VirtualScreen[] {
-    return this.suspended ? [] : this.screens;
+    return this.suspended ? [] : this.screens.filter((s) => this.isOut(s));
+  }
+
+  private isOut(s: VirtualScreen): boolean {
+    return !this.suspended && (this.soloId === null || s.id === this.soloId);
+  }
+
+  /** Show only this screen (null: all again). By id, so it holds when the display comes back as a new one. */
+  setSolo(id: string | null): void {
+    if (id === this.soloId) return;
+    this.soloId = id;
+    this.refreshShown();
+  }
+
+  /** After what is shown changed: hide the rest and stop their captures, bring back the shown ones'. */
+  private refreshShown(): void {
+    for (const s of this.screens) {
+      s.group.visible = this.isOut(s);
+      if (!this.isOut(s) && s.source instanceof DisplayCaptureSource) s.source.stop();
+    }
+    if (this.selected && !this.isOut(this.selected)) this.select(null);
+    if (!this.suspended && this.lastState) this.sync(this.lastState);
   }
 
   get isSuspended(): boolean {
@@ -92,12 +116,7 @@ export class ScreenManager {
   setSuspended(on: boolean): void {
     if (on === this.suspended) return;
     this.suspended = on;
-    for (const s of this.screens) {
-      s.group.visible = !on;
-      if (on && s.source instanceof DisplayCaptureSource) s.source.stop();
-    }
-    if (on) this.select(null);
-    else if (this.lastState) this.sync(this.lastState);
+    this.refreshShown();
   }
 
   /** Make the screen set match the mirrored displays. */
@@ -123,13 +142,13 @@ export class ScreenManager {
           : { id: spec.key, yaw: 0, pitch: 0, distance: DEFAULT_DISTANCE, width: DEFAULT_HEIGHT * spec.aspect, height: DEFAULT_HEIGHT, aspectLocked: true };
         screen = new VirtualScreen(layout, spec.source());
         screen.icon = spec.icon;
-        screen.group.visible = !this.suspended;
+        screen.group.visible = this.isOut(screen);
         this.screens.push(screen);
         this.workspace.add(screen.group);
         if (!saved) fresh.push(screen);
       }
       screen.fitAspect(spec.aspect);
-      if (screen.source instanceof DisplayCaptureSource && !this.suspended) {
+      if (screen.source instanceof DisplayCaptureSource && this.isOut(screen)) {
         screen.source.bind(spec.display, this.unavailableMessage(state));
       }
     }
@@ -159,7 +178,7 @@ export class ScreenManager {
   }
 
   async save(): Promise<void> {
-    for (const s of this.screens) this.saved.set(s.id, { ...s.layout });
+    for (const s of this.screens) this.saved.set(s.id, { ...(s.parked ?? s.layout) });
     const data: SavedLayout = { version: 2, screens: [...this.saved.values()] };
     await vow.saveLayout(data);
   }
@@ -178,8 +197,9 @@ export class ScreenManager {
 
   update(nowMs: number): void {
     if (this.suspended) return;
-    for (const s of this.screens) {
+    for (const s of this.shown) {
       s.source.update(nowMs);
+      s.standIn?.update(nowMs);
       s.update();
     }
   }

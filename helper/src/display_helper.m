@@ -21,6 +21,8 @@
  *   restore                    put the original arrangement / main display back
  *   release                    remove the virtual displays (e.g. before the glasses go 3D)
  *   create                     create them again (with the bandwidth fallback below)
+ *   mode <w> <h> <count> [later]  remake them at another size (e.g. 5120 1440 1: an
+ *                              ultrawide), or with `later` use it at the next `create`
  *   protect <displayId> <pid>  every second, move other apps' windows off that
  *                              display (the glasses, covered by our app) onto the
  *                              main display; needs Accessibility permission
@@ -44,6 +46,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#include <math.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -381,6 +384,25 @@ static void *stdin_loop(void *arg)
                 release_displays();
                 emit(@{ @"event" : @"released" });
             });
+        } else if (!strncmp(line, "mode ", 5)) {
+            unsigned w, h, count;
+            if (sscanf(line, "mode %u %u %u", &w, &h, &count) != 3 || w < 640 || h < 480 || w > 7680 || h > 4320 || count < 1 || count > 4) {
+                fprintf(stderr, "[display-helper] mode: bad size: %s", line);
+                continue;
+            }
+            const BOOL later = strstr(line, "later") != NULL;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                g_width = w;
+                g_height = h;
+                g_count = count;
+                if (later) return;
+                const int generation = ++g_generation; /* drops a creation still being checked */
+                release_displays();
+                /* Let the window server finish removing the old ones first. */
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1000 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    if (generation == g_generation) create_with_fallback();
+                });
+            });
         } else if (!strncmp(line, "create", 6)) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!g_displays.count) create_with_fallback();
@@ -429,8 +451,9 @@ static BOOL create_displays(Tier t)
         /* HiDPI modes need twice the pixels per point. */
         desc.maxPixelsWide = t.width * (g_hidpi ? 2 : 1);
         desc.maxPixelsHigh = t.height * (g_hidpi ? 2 : 1);
-        /* ~24" 16:9 panel; only used for the reported physical size / DPI. */
-        desc.sizeInMillimeters = CGSizeMake(527, 527.0 * t.height / t.width);
+        /* As tall as a 24" 16:9 panel, whatever the shape (32:9 is a 49" one); only used
+         * for the reported physical size / DPI. */
+        desc.sizeInMillimeters = CGSizeMake(296.4 * t.width / t.height, 296.4);
         desc.vendorID = 0x3456;
         desc.productID = 0x1000 + i;
         desc.serialNumber = 0x1000 + i;
@@ -456,15 +479,19 @@ static BOOL create_displays(Tier t)
 
 /* Fallback tiers, from the requested configuration downwards. */
 static const int NTIERS = 6;
+/* A share of the size asked for, same shape (1920x1080: 1600x900, 1280x720), in multiples of 4. */
+static unsigned scaled(unsigned v, double k) { return (unsigned)lround(v * k / 4) * 4; }
 static Tier tier_at(int i)
 {
+    const unsigned w1 = scaled(g_width, 5.0 / 6), h1 = scaled(g_height, 5.0 / 6);
+    const unsigned w2 = scaled(g_width, 2.0 / 3), h2 = scaled(g_height, 2.0 / 3);
     switch (i) {
     case 0: return (Tier){ g_count, g_width, g_height, g_hz };
     case 1: return (Tier){ g_count, g_width, g_height, 30 };
-    case 2: return (Tier){ g_count, 1600, 900, 30 };
-    case 3: return (Tier){ g_count, 1280, 720, 30 };
+    case 2: return (Tier){ g_count, w1, h1, 30 };
+    case 3: return (Tier){ g_count, w2, h2, 30 };
     case 4: return (Tier){ 1, g_width, g_height, 30 };
-    default: return (Tier){ 1, 1280, 720, 30 };
+    default: return (Tier){ 1, w2, h2, 30 };
     }
 }
 
@@ -487,7 +514,7 @@ static void create_with_fallback(void)
         }
         NSSet *before = online_physical();
         Tier t = tier_at(tier);
-        if (t.count > g_count || t.width * t.height > g_width * g_height || (tier > 0 && same_tier(t, tier_at(tier - 1)))) {
+        if (t.count > g_count || t.width * t.height > g_width * g_height || (tier > 0 && same_tier(t, tier_at(tier - 1))) || (tier >= 4 && g_count == 1)) {
             tier++; /* skip tiers that are not actually lower */
             attempt();
             return;

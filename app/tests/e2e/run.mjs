@@ -1,7 +1,7 @@
 // `npm run test:e2e [-- what...]`: start the Vite dev server, run the end-to-end tests in headless
 // Chromium, stop the server; exits non-zero if anything failed.
 //
-//   what:  keys · journey · haul (default: all three, in that order; haul: the three loads, then the queue and berm rules)
+//   what:  spatial · keys · journey · haul (default: all four, in that order; spatial: the curved display; haul: the three loads, then the queue and berm rules)
 //          or journey sections: rules · realism · drills · excavator · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 //   --url=http://localhost:5173/   use a dev server that is already running instead of starting one
 //   VOW_HAUL_CYCLES=1              fewer loads in the haul test (default 3)
@@ -13,6 +13,7 @@ import { dumpRules, haul } from './haul.mjs';
 import { SECTIONS, journey } from './journey.mjs';
 import { keys } from './keys.mjs';
 import { Report, launch } from './lib.mjs';
+import { spatial } from './spatial.mjs';
 
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const args = process.argv.slice(2);
@@ -21,8 +22,8 @@ const what = args.filter((a) => !a.startsWith('--'));
 const sections = what.filter((w) => w in SECTIONS);
 const suites = what.filter((w) => !(w in SECTIONS));
 for (const s of suites) {
-  if (!['keys', 'journey', 'haul'].includes(s)) {
-    console.error(`Unknown test "${s}": keys, journey, haul, or a journey section (${Object.keys(SECTIONS).join(', ')})`);
+  if (!['spatial', 'keys', 'journey', 'haul'].includes(s)) {
+    console.error(`Unknown test "${s}": spatial, keys, journey, haul, or a journey section (${Object.keys(SECTIONS).join(', ')})`);
     process.exit(2);
   }
 }
@@ -49,6 +50,11 @@ const reports = [];
 const t0 = Date.now();
 const browser = await launch();
 try {
+  if (want('spatial')) {
+    const r = new Report('spatial');
+    reports.push(r);
+    await spatial(browser, url, r);
+  }
   if (want('keys')) {
     const r = new Report('keys');
     reports.push(r);
