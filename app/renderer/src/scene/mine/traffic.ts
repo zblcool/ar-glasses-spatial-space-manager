@@ -139,9 +139,11 @@ export interface FleetUnit {
   speed: number;
   load: number;
   state: string;
+  /** Where its body is: a box, or two where it bends in the middle. */
+  boxes: Obstacle[];
 }
 
-export const newUnit = (): FleetUnit => ({ id: '', name: '', kind: 'truck', x: 0, y: 0, z: 0, h: 5, speed: 0, load: 0, state: '' });
+export const newUnit = (): FleetUnit => ({ id: '', name: '', kind: 'truck', x: 0, y: 0, z: 0, h: 5, speed: 0, load: 0, state: '', boxes: [] });
 
 /** Where the dozer is, for the trucks to keep clear of it: its footprint box (centre, half sizes, yaw). */
 export interface Dozer {
@@ -343,6 +345,7 @@ export class Traffic {
       u.h = 6.5;
       u.speed = Math.abs(tr.v);
       u.load = Math.min(1, tr.load);
+      u.boxes = [{ x: tr.cx, z: tr.cz, hx: TRUCK_HX, hz: TRUCK_HZ, yaw: tr.yaw, y0: tr.cy - 1, y1: tr.cy + 7 }];
       u.state = tr.state === 'loading' ? 'loading' : tr.v < 0.2 ? 'waiting' : tr.load > 0.99 ? 'hauling' : 'returning';
     });
     const p = this.exc.group.position;
@@ -356,6 +359,8 @@ export class Traffic {
     u.h = 11;
     u.speed = 0;
     u.load = this.excTruck ? Math.min(1, this.passes / EXC_PASSES) : 0;
+    // (Its house swings round: a square as far as its tail reaches.)
+    u.boxes = [{ x: p.x, z: p.z, hx: 5.6, hz: 5.6, yaw: this.exc.group.rotation.y, y0: p.y - 1, y1: p.y + 12 }];
     u.state = this.excWaits ? 'holding' : this.excTruck ? 'loading' : 'idle';
     return n;
   }

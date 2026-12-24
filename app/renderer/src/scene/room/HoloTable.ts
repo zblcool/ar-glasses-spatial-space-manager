@@ -1,4 +1,5 @@
-import { DataTexture, FloatType, type IUniform, MathUtils, Matrix4, NearestFilter, type PerspectiveCamera, Plane, type Ray, RedFormat, RepeatWrapping, Vector2, Vector3, type WebGLRenderer } from 'three';
+import { CanvasTexture, Color, DataTexture, FloatType, type IUniform, LinearMipmapLinearFilter, MathUtils, Matrix4, NearestFilter, type PerspectiveCamera, Plane, type Ray, RedFormat, RepeatWrapping, Vector2, Vector3, Vector4, type WebGLRenderer } from 'three';
+import { makeCanvas, UI_FONT } from '../../ui/canvasKit';
 import type { MineScene } from '../mine/MineScene';
 import { LASER, PZ } from '../mine/terrain';
 import type { FleetUnit } from '../mine/traffic';
@@ -30,6 +31,20 @@ const RELIEF = 1.45;
 /** The ground drawn below the lowest point in view (m of the room). */
 const FOOT = 0.05;
 
+/** Machines the picture is told about, to show each in its kind's colour. */
+const MAX_UNITS = 12;
+/** The boxes of their bodies. */
+const MAX_BOXES = 18;
+/** How far past a body's box still counts as the machine (m). */
+const BODY_MARGIN = 0.7;
+/** Each kind's colour (its tag's too), and how far round its middle it reaches (m): an excavator's boom, and the ring round it on the ground. */
+export const KINDS: Record<FleetUnit['kind'], { colour: string; reach: number }> = {
+  truck: { colour: '#ffae3b', reach: 8 },
+  excavator: { colour: '#ff6638', reach: 13 },
+  loader: { colour: '#f3ee5e', reach: 9 },
+  dozer: { colour: '#7fe0ff', reach: 7 },
+};
+
 export type HoloStyle = 'laser' | 'real';
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
@@ -60,6 +75,7 @@ export class HoloTable {
   private t = 0;
   private idle = 0;
   private low = -75;
+  private high = 45;
   private lowAt = -1;
   private readonly edge = new Float32Array(EDGE_N);
   private readonly edgeTex: DataTexture;
@@ -67,6 +83,10 @@ export class HoloTable {
   private readonly mineFromDisc = new Matrix4();
   private readonly mineFromHead = new Matrix4();
   private readonly headToRoom = new Matrix4();
+  /** Cuts off what the scan hasn't come to yet (always there: another number of planes is another set of shaders). */
+  private readonly lid = new Plane();
+  private scan = 0;
+  private readonly colour = new Color();
   private readonly m = new Matrix4();
   private readonly v = new Vector3();
   private readonly w = new Vector3();
@@ -85,7 +105,22 @@ export class HoloTable {
       uTime: { value: 0 },
       /** The laser look: its strength, its wave's radius (m of the room). */
       uLook: { value: new Vector2(1, 10) },
-      uFocus: { value: new Vector3(0, 0, 0) },
+      /** How high the scan has got (m over the disc): nothing is drawn over it. */
+      uScan: { value: 0 },
+      uScanning: { value: 0 },
+      uRoomFromDisc: { value: this.roomFromDisc },
+      /** The middle of the table's top (room). */
+      uTable: { value: new Vector3(TABLE.x, TABLE.y, TABLE.z) },
+      tBearing: { value: bearingRing() },
+      uYaw: { value: 0 },
+      /** The machines: where on the disc (x, z), how far they reach, how strongly they are marked on the ground; their colours, and how high the boom begins that reaches out of an excavator's box (over the disc; the others have none). */
+      uUnit: { value: Array.from({ length: MAX_UNITS }, () => new Vector4()) },
+      uUnitCol: { value: Array.from({ length: MAX_UNITS }, () => new Vector4()) },
+      uUnits: { value: 0 },
+      /** Their bodies' boxes: middle (x, z) and half sizes; the way they face, the machine's number, the top. */
+      uBoxAt: { value: Array.from({ length: MAX_BOXES }, () => new Vector4()) },
+      uBoxOf: { value: Array.from({ length: MAX_BOXES }, () => new Vector4()) },
+      uBoxes: { value: 0 },
     };
   }
 
@@ -233,7 +268,6 @@ export class HoloTable {
     this.discFromRoom.copy(R).invert();
 
     if (mine) this.ground(dt);
-    // It rises out of the disc.
     const rise = this.rise();
     const M = this.mineFromDisc;
     M.makeTranslation(n.x, n.y, n.z);
@@ -245,6 +279,13 @@ export class HoloTable {
     u.uScale.value = n.scale / rise;
     u.uDatum.value = n.y;
     u.uShow.value = this.show;
+    u.uYaw.value = n.yaw;
+    // It is drawn from the disc up, as a scan goes through it.
+    const top = ((this.high - n.y) / n.scale) * rise + 0.1;
+    this.scan = this.show >= 1 ? 1e3 : top * ease(clamp((this.show - 0.2) / 0.78, 0, 1));
+    u.uScan.value = this.scan;
+    u.uScanning.value = clamp((this.show - 0.2) / 0.04, 0, 1) * clamp((1 - this.show) / 0.05, 0, 1);
+    this.mark(rise);
     u.uTime.value = this.t;
     // The style changes in a wave from the middle.
     this.wave = Math.min(1, this.wave + dt / 1.6);
@@ -257,10 +298,40 @@ export class HoloTable {
     if (!laser) LASER.uLaser.value.y = this.wave < 1 ? -reach * n.scale : 0;
   }
 
-  /** How far heights are stretched (1: as they are): the relief, and the rising at the start. */
+  /** The machines, for the picture: in their colours, ringed on the ground where they are too small to know by their shape. */
+  private mark(rise: number): void {
+    const n = this.now;
+    const u = this.uniforms;
+    const [c, s] = [Math.cos(n.yaw), Math.sin(n.yaw)];
+    const ringed = ease(clamp((n.scale - 60) / 80, 0, 1));
+    let [k, b] = [0, 0];
+    for (let i = 0; i < this.unitCount && k < MAX_UNITS; i++) {
+      const f = this.units[i];
+      if (!this.covers(f.x, f.z)) continue;
+      const [dx, dz] = [(f.x - n.x) / n.scale, (f.z - n.z) / n.scale];
+      const kind = KINDS[f.kind];
+      (u.uUnit.value as Vector4[])[k].set(c * dx - s * dz, s * dx + c * dz, kind.reach / n.scale, f.id === this.followed ? Math.max(ringed, 0.6) : ringed);
+      const col = this.colour.set(kind.colour);
+      (u.uUnitCol.value as Vector4[])[k].set(col.r, col.g, col.b, f.kind === 'excavator' ? ((f.y + 2.4 - n.y) / n.scale) * rise : 1e3);
+      for (const o of f.boxes) {
+        if (b >= MAX_BOXES) break;
+        const [bx, bz] = [(o.x - n.x) / n.scale, (o.z - n.z) / n.scale];
+        const [fx, fz] = [Math.sin(o.yaw ?? 0), Math.cos(o.yaw ?? 0)];
+        // (A little wider than it is for running into: mirrors, handrails, a blade.)
+        (u.uBoxAt.value as Vector4[])[b].set(c * bx - s * bz, s * bx + c * bz, ((o.hx ?? 3) + BODY_MARGIN) / n.scale, ((o.hz ?? 3) + BODY_MARGIN) / n.scale);
+        (u.uBoxOf.value as Vector4[])[b].set(c * fx - s * fz, s * fx + c * fz, k, ((o.y1 + 0.5 - n.y) / n.scale) * rise);
+        b++;
+      }
+      k++;
+    }
+    u.uUnits.value = k;
+    u.uBoxes.value = b;
+  }
+
+  /** How far heights are stretched (1: as they are). */
   private rise(): number {
     const far = ease(clamp(Math.log(this.now.scale / 60) / Math.log(WHOLE / 60), 0, 1));
-    return (1 + (RELIEF - 1) * far) * (0.015 + 0.985 * ease(clamp((this.show - 0.18) / 0.72, 0, 1)));
+    return 1 + (RELIEF - 1) * far;
   }
 
   /** The lowest ground in view, and the height of the ground cut by the disc's edge. */
@@ -272,13 +343,16 @@ export class HoloTable {
     const at = (dx: number, dz: number) => mine.groundAt(n.x + (c * dx + s * dz) * n.scale, n.z + (-s * dx + c * dz) * n.scale);
     if (this.t - this.lowAt > 0.25) {
       this.lowAt = this.t;
-      let low = Infinity;
+      let [low, high] = [Infinity, -Infinity];
       for (let i = 0; i < 90; i++) {
         const r = DISC_R * Math.sqrt((i + 0.5) / 90);
         const a = i * 2.399963;
-        low = Math.min(low, at(r * Math.cos(a), r * Math.sin(a)));
+        const y = at(r * Math.cos(a), r * Math.sin(a));
+        low = Math.min(low, y);
+        high = Math.max(high, y);
       }
       this.low = low;
+      this.high = high;
     }
     const want = this.low - FOOT * n.scale;
     if (this.show < 0.05) n.y = want;
@@ -305,6 +379,8 @@ export class HoloTable {
       pl.setFromNormalAndCoplanarPoint(this.v, this.w).applyMatrix4(mineFromDisc);
       rig.planes.push(pl);
     }
+    this.lid.setFromNormalAndCoplanarPoint(this.v.set(0, -1, 0), this.w.set(0, this.scan, 0)).applyMatrix4(mineFromDisc);
+    rig.planes.push(this.lid);
     rig.shadowHalf = Math.max(14, DISC_R * this.now.scale);
     rig.shadowCentre.set(this.now.x, this.now.y, this.now.z);
   }
@@ -372,41 +448,160 @@ export class HoloTable {
 
 const ease = (k: number) => k * k * (3 - 2 * k);
 
-/** Puts the mine's picture into the room's: its rounded edge, the cut ground's side, the laser look, the disc's rings. */
+/** The ring round the disc: a tick each degree, longer at five and ten, a bearing each thirty (north is the pit's -Z). */
+function bearingRing(): CanvasTexture {
+  const [W, H] = [8192, 128];
+  const [canvas, g] = makeCanvas(W, H);
+  const at = (deg: number) => (deg / 360) * W;
+  // (A picture pixel is wider than it is high on the ring: all that is drawn is squeezed to match.)
+  const squeeze = (W / (Math.PI * 2 * DISC_R * 1.05)) / (H / RING_W);
+  g.fillStyle = '#fff';
+  for (let d = 0; d < 360; d++) {
+    const [long, wide] = d % 10 === 0 ? [44, 3.4] : d % 5 === 0 ? [30, 2.4] : [18, 1.7];
+    g.globalAlpha = d % 10 === 0 ? 1 : d % 5 === 0 ? 0.8 : 0.5;
+    g.fillRect(at(d) - wide / 2, 0, wide, long);
+    if (d === 0) g.fillRect(W - wide / 2, 0, wide, long);
+  }
+  g.globalAlpha = 1;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  for (let d = 0; d <= 360; d += 30) {
+    const name = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' }[d % 360];
+    g.font = `600 ${name ? 72 : 52}px ${UI_FONT}`;
+    g.save();
+    // (Bearings run to the left for who stands at the ring, so what is written is turned over.)
+    g.translate(at(d), 86);
+    g.scale(-squeeze, 1);
+    g.fillText(name ?? String(d).padStart(3, '0'), 0, 2);
+    g.restore();
+  }
+  const t = new CanvasTexture(canvas);
+  t.wrapS = RepeatWrapping;
+  t.minFilter = LinearMipmapLinearFilter;
+  t.anisotropy = 16;
+  return t;
+}
+/** The ring's inner edge (of the disc's radius) and its width (m). */
+const RING_IN = 1.022;
+const RING_W = 0.088;
+
+/** Puts the mine's picture into the room's: its rounded edge, the cut ground's side, the laser look, the disc's ring, its light under it and its reflections. */
 export const HOLO_FRAGMENT = /* glsl */ `
 varying vec2 vUv;
-uniform sampler2D tRoom; uniform sampler2D tRoomDepth; uniform sampler2D tMine; uniform sampler2D tMineDepth; uniform sampler2D tEdge;
-uniform mat4 uDiscFromClip; uniform vec2 uPx;
-uniform float uR; uniform float uScale; uniform float uDatum; uniform float uShow; uniform float uTime; uniform vec2 uLook;
+uniform sampler2D tRoom; uniform sampler2D tRoomDepth; uniform sampler2D tMine; uniform sampler2D tMineDepth; uniform sampler2D tEdge; uniform sampler2D tBearing;
+uniform mat4 uDiscFromClip; uniform mat4 uRoomFromDisc; uniform vec3 uTable; uniform vec2 uPx;
+uniform float uR; uniform float uScale; uniform float uDatum; uniform float uShow; uniform float uTime; uniform float uScan; uniform float uScanning; uniform float uYaw; uniform vec2 uLook;
+uniform vec4 uUnit[${MAX_UNITS}]; uniform vec4 uUnitCol[${MAX_UNITS}]; uniform int uUnits; uniform vec4 uBoxAt[${MAX_BOXES}]; uniform vec4 uBoxOf[${MAX_BOXES}]; uniform int uBoxes;
 const float TAU = 6.2831853;
+const vec3 RING = vec3(0.32, 1.15, 1.35);
+const vec3 CURTAIN = vec3(0.012, 0.085, 0.125);
 vec3 at(vec2 uv, float d) { vec4 p = uDiscFromClip * vec4(vec3(uv, d) * 2.0 - 1.0, 1.0); return p.xyz / p.w; }
 float edgeAt(float a) { float f = fract(a / TAU) * ${EDGE_N.toFixed(1)}; float i = floor(f);
-  return mix(texelFetch(tEdge, ivec2(int(i) % ${EDGE_N}, 0), 0).r, texelFetch(tEdge, ivec2(int(i + 1.0) % ${EDGE_N}, 0), 0).r, f - i); }
+  return min(uScan, mix(texelFetch(tEdge, ivec2(int(i) % ${EDGE_N}, 0), 0).r, texelFetch(tEdge, ivec2(int(i + 1.0) % ${EDGE_N}, 0), 0).r, f - i)); }
 float h1(float n) { return fract(sin(n * 91.3458) * 47453.5453); }
+float n1(float x) { float i = floor(x), f = fract(x); return mix(h1(i), h1(i + 1.0), f * f * (3.0 - 2.0 * f)); }
 /** The laser look at a distance from the middle (m): 0 as it is, 1 all laser. */
 float laserAt(float r) { float k = 1.0 - smoothstep(uLook.y - 0.05, uLook.y + 0.01, r); return uLook.x > 0.0 ? k : 1.0 - k; }
 float ln(float v, float px) { float w = max(fwidth(v), 1e-6); return 1.0 - smoothstep(px - 0.5, px + 0.7, abs(v) / w); }
+
+/** What a mirror sees of the hologram: its ring and underside, its side. soft: how the mirror blurs with distance. */
+vec3 seen(vec3 o, vec3 d, float soft, float laser) {
+  vec3 s = vec3(0.0);
+  if (d.y > 1e-3 && o.y < 0.0) {
+    float t = -o.y / d.y;
+    float r = length((o + d * t).xz);
+    float b = 0.007 + soft * t;
+    float q = (r - uR * 1.012) / b;
+    s += RING * exp(-q * q) * min(1.0, 0.016 / b) * 2.4;
+    s += mix(vec3(0.05, 0.045, 0.04), vec3(0.03, 0.17, 0.21), laser) * (1.0 - smoothstep(uR - b, uR + b, r));
+  }
+  float A = dot(d.xz, d.xz) + 1e-6, B = dot(o.xz, d.xz), C = dot(o.xz, o.xz) - uR * uR;
+  float D = B * B - A * C;
+  if (C > 0.0 && B < 0.0 && D > 0.0) {
+    float t = (-B - sqrt(D)) / A;
+    vec3 p = o + d * t;
+    float top = edgeAt(atan(p.z, p.x));
+    float b = 0.007 + soft * t;
+    float k = clamp(p.y / max(top, 0.02), 0.0, 1.0);
+    float in_ = smoothstep(-b, b, p.y) * (1.0 - smoothstep(top - b, top + b, p.y));
+    vec3 col = mix(vec3(0.27, 0.185, 0.115) * (0.55 + 0.35 * k), CURTAIN * (0.5 + 1.3 * k), laser);
+    s = mix(s, col, in_ * mix(1.0, mix(0.3, 0.86, k), laser));
+    float q = (p.y - top) / b;
+    s += mix(vec3(0.05, 0.15, 0.17), vec3(0.50, 1.60, 1.75), laser) * exp(-q * q) * min(1.0, 0.012 / b);
+  }
+  return s;
+}
+
 void main() {
   vec3 c = texture2D(tRoom, vUv).rgb;
   float dRoom = texture2D(tRoomDepth, vUv).r;
   vec3 o = at(vUv, 0.0);
   vec3 rd = normalize(at(vUv, 1.0) - o);
-  float tRoom_ = distance(at(vUv, dRoom), o);
+  // How wide a pixel is (radians).
+  float pa = max(length(dFdx(rd)), length(dFdy(rd)));
+  vec3 pr = at(vUv, dRoom);
+  float tRoom_ = distance(pr, o);
   float up = smoothstep(0.0, 0.25, uShow);
-  float fadeIn = smoothstep(0.12, 0.55, uShow);
+  float laserSide = laserAt(uR);
 
-  // The disc's plane, its rings and its marks (computed for every pixel: their edges need it).
+  // The same ray over the table's middle, upright.
+  mat3 turn = mat3(uRoomFromDisc);
+  vec3 oT = (uRoomFromDisc * vec4(o, 1.0)).xyz - uTable;
+  vec3 dT = turn * rd;
+  vec3 pT = oT + dT * tRoom_;
+  float rT = length(pT.xz);
+  // Mirrored: sharply in the table's black glass, softly in the polished floor and the steps of the well.
+  bool glass = abs(pT.y) < 0.004 && rT < 1.405;
+  float level = pT.y + 0.5;
+  bool polished = !glass && rT < 7.0 && dRoom < 1.0 && min(min(abs(level), abs(level + 0.3)), min(abs(level + 0.6), abs(level + 0.9))) < 0.004;
+  if ((glass || polished) && dT.y < 0.0) {
+    float f = 0.04 + 0.96 * pow(1.0 + dT.y, 5.0);
+    vec3 dM = transpose(turn) * vec3(dT.x, -dT.y, dT.z);
+    c += seen(pr, dM, glass ? 0.004 : 0.16, laserSide) * (glass ? min(1.0, f * 2.2 + 0.03) : min(0.4, f * 1.2)) * up;
+  }
+
+  // The light on its way up: a sheet from the table's ring, thin air between it and the disc.
+  {
+    float A = dot(dT.xz, dT.xz), B = dot(oT.xz, dT.xz), C = dot(oT.xz, oT.xz) - 1.384 * 1.384;
+    float D = B * B - A * C;
+    if (D > 0.0) {
+      float q = sqrt(D);
+      float t0 = (-B - q) / A, t1 = (-B + q) / A;
+      float sheet = 0.0;
+      for (int i = 0; i < 2; i++) {
+        float t = i == 0 ? t0 : t1;
+        vec3 p = oT + dT * t;
+        if (t > 0.0 && t < tRoom_ + 0.01 && p.y > 0.0) {
+          float a = atan(p.z, p.x) / TAU;
+          float rays = 0.35 + 0.65 * n1(a * 260.0 + uTime * 0.15) * n1(a * 71.0 - uTime * 0.22);
+          float under = 1.0 - smoothstep(-0.05, 0.0, (o + rd * t).y);
+          sheet += exp(-p.y * 5.5) * rays * under / (0.22 + abs(dot(p.xz, dT.xz)) / 1.384);
+        }
+      }
+      // (Through the air inside: as far as it goes between the table and the disc.)
+      float tA = oT.y > 0.0 && dT.y < 0.0 ? -oT.y / dT.y : 1e3;
+      float tB = o.y > 0.0 && rd.y < 0.0 ? -o.y / rd.y : 0.0;
+      float a0 = max(max(t0, tB), 0.0), a1 = min(min(t1, tA), tRoom_);
+      float core = a1 > a0 ? (a1 - a0) * exp(-max((oT + dT * 0.5 * (a0 + a1)).y, 0.0) * 2.0) : 0.0;
+      c += mix(vec3(0.55, 0.62, 0.62), RING, laserSide) * (sheet * 0.075 + core * 0.030) * up;
+    }
+  }
+
+  // The disc's plane, its ring and its bearings (computed for every pixel: their edges need it).
   float tPlane = (0.004 - o.y) / (abs(rd.y) < 1e-4 ? 1e-4 : rd.y);
   vec3 pp = o + rd * tPlane;
   float r = length(pp.xz);
   float ang = atan(pp.z, pp.x);
   float grow = mix(0.2, 1.0, smoothstep(0.0, 0.3, uShow));
   float RR = uR * grow;
-  float ring = ln(r - RR * 1.012, 1.1) + 0.55 * ln(r - RR * 1.085, 0.5);
-  float dg = ang / TAU * 72.0;
-  float tick = (1.0 - smoothstep(0.3, 1.2, abs(fract(dg - 0.5) - 0.5) / max(fwidth(dg), 1e-5))) * step(RR * 1.03, r) * step(r, RR * (abs(fract(dg / 6.0 + 0.5) - 0.5) < 0.05 ? 1.075 : 1.05));
+  float ring = ln(r - RR * 1.012, 1.1) + 0.55 * ln(r - RR * ${(RING_IN + RING_W / DISC_R + 0.006).toFixed(4)}, 0.5);
+  float v = (r - RR * ${RING_IN.toFixed(3)}) / (${RING_W.toFixed(3)} * grow);
+  // (The angle jumps once round: the picture's size on the screen is taken from the plane instead.)
+  vec2 gx = dFdx(pp.xz), gy = dFdy(pp.xz);
+  vec2 er = pp.xz / max(r, 1e-4), ea = vec2(-er.y, er.x) / (TAU * max(r, 1e-4));
+  float bearing = v > 0.0 && v < 1.0 ? textureGrad(tBearing, vec2((ang - uYaw) / TAU + 0.25, 1.0 - v), vec2(dot(gx, ea), -dot(gx, er) / ${RING_W.toFixed(3)}), vec2(dot(gy, ea), -dot(gy, er) / ${RING_W.toFixed(3)})).a : 0.0;
+  bearing *= smoothstep(0.26, 0.42, uShow);
   float halo = exp(-abs(r - RR * 1.012) * 26.0) * 0.16;
-  vec3 ringCol = vec3(0.32, 1.15, 1.35);
   bool planeSeen = tPlane > 0.0 && tPlane < tRoom_ && r < RR * 1.25;
 
   // The mine's picture: where it is, if it is inside the disc.
@@ -415,7 +610,7 @@ void main() {
   vec3 pm = at(vUv, dm);
   float tm = distance(pm, o);
   float rm = length(pm.xz);
-  bool ground = m.a > 0.05 && dm < 1.0 && rm < uR && tm < tRoom_;
+  bool ground = m.a > 0.05 && dm < 1.0 && rm < uR && tm < tRoom_ && uShow > 0.2;
 
   // The near side of the cut: where the ray goes in through the disc's edge, below the ground there.
   float A = dot(rd.xz, rd.xz), B = dot(o.xz, rd.xz), C = dot(o.xz, o.xz) - uR * uR;
@@ -424,44 +619,71 @@ void main() {
   vec3 pw = o + rd * max(tw, 0.0);
   float aw = atan(pw.z, pw.x);
   float top = edgeAt(aw);
-  bool wall = tw > 0.0 && tw < tRoom_ && pw.y < top && pw.y > 0.0;
+  bool wall = tw > 0.0 && tw < tRoom_ && pw.y < top && pw.y > 0.0 && uShow > 0.2;
 
-  if (planeSeen && !(ground && tm < tPlane)) c += ringCol * (ring * 1.5 + tick * 0.8 + halo) * up;
+  if (planeSeen && !(ground && tm < tPlane)) c += RING * (ring * 1.5 + bearing * 0.85 + halo) * up;
 
   if (ground) {
     vec3 real = m.rgb * 0.82;
     float laser = laserAt(rm);
     float thing = smoothstep(0.62, 0.92, m.a);
-    float lum = dot(m.rgb, vec3(0.3, 0.59, 0.11));
-    float top3 = max(m.r, max(m.g, m.b)), low3 = min(m.r, min(m.g, m.b));
-    float sat = top3 > 1e-4 ? (top3 - low3) / top3 : 0.0;
-    // Machines in amber, plainer things in ice blue.
-    vec3 lit = mix(vec3(0.42, 0.85, 1.0), vec3(1.9, 0.86, 0.20), smoothstep(0.35, 0.62, sat)) * (0.16 + 1.5 * sqrt(max(lum, 0.0)));
-    vec3 holo = mix(m.rgb, lit, thing);
-    // Outlines: where the picture's depth steps back, or a machine ends.
-    float e = 0.0, eo = 0.0;
-    for (int i = 0; i < 4; i++) {
-      vec2 q = vUv + uPx * (i == 0 ? vec2(1, 0) : i == 1 ? vec2(-1, 0) : i == 2 ? vec2(0, 1) : vec2(0, -1));
-      float dq = texture2D(tMineDepth, q).r;
-      e = max(e, distance(at(q, min(dq, 0.99999)), o) - tm);
-      eo = max(eo, m.a - texture2D(tMine, q).a);
+    float lum = min(dot(m.rgb, vec3(0.3, 0.59, 0.11)), 1.3);
+    // Which machine is it, or which is it near?
+    vec3 kind = vec3(0.0);
+    float machine = 0.0, nearest = 1.0;
+    if (thing > 0.0) for (int i = 0; i < ${MAX_BOXES}; i++) {
+      if (i >= uBoxes) break;
+      vec4 b = uBoxAt[i], f = uBoxOf[i];
+      vec2 q = pm.xz - b.xy;
+      float in_ = max(abs(q.x * f.y - q.y * f.x) / b.z, abs(dot(q, f.xy)) / b.w);
+      if (in_ < nearest && pm.y < f.w) { nearest = in_; kind = uUnitCol[int(f.z + 0.5)].rgb; machine = 1.0; }
     }
-    float line = smoothstep(0.03, 0.10, e / tm) ;
+    vec3 blip = vec3(0.0);
+    for (int i = 0; i < ${MAX_UNITS}; i++) {
+      if (i >= uUnits) break;
+      vec4 u = uUnit[i];
+      float d = distance(pm.xz, u.xy);
+      if (nearest >= 1.0 && d < u.z && pm.y > uUnitCol[i].w) { kind = uUnitCol[i].rgb; machine = 1.0; }
+      // Its mark on the ground: a ring, wider now and then.
+      if (u.w > 0.0) {
+        float w = max(pa * tm * 1.1, 0.0012);
+        float r0 = max(u.z * 1.15, 0.030);
+        float beat = fract(uTime * 0.45 + float(i) * 0.37);
+        blip += uUnitCol[i].rgb * u.w * ((1.0 - smoothstep(w, w * 2.0, abs(d - r0))) * 1.1 + (1.0 - smoothstep(0.0, r0, d)) * 0.22 + (1.0 - smoothstep(w, w * 2.2, abs(d - r0 * (1.0 + beat * 1.3)))) * 0.5 * (1.0 - beat));
+      }
+    }
+    // Outlines and creases: where the picture's depth steps back, a thing ends, or a surface turns.
+    vec2 e4[4] = vec2[4](vec2(1, 0), vec2(-1, 0), vec2(0, 1), vec2(0, -1));
+    float back = 0.0, ends = 0.0;
+    float t4[4];
+    for (int i = 0; i < 4; i++) {
+      vec2 q = vUv + uPx * e4[i];
+      t4[i] = distance(at(q, min(texture2D(tMineDepth, q).r, 0.99999)), o);
+      back = max(back, t4[i] - tm);
+      ends = max(ends, m.a - texture2D(tMine, q).a);
+    }
+    float px = pa * tm;
+    float crease = smoothstep(0.35, 1.6, (abs(t4[0] + t4[1] - 2.0 * tm) + abs(t4[2] + t4[3] - 2.0 * tm)) / px);
+    float line = smoothstep(0.03, 0.10, back / tm);
+    vec3 plain = vec3(0.17, 0.46, 0.56);
+    vec3 paint = mix(plain, kind * 1.25, machine);
+    vec3 lit = paint * (0.07 + 0.72 * pow(max(lum, 0.0), 0.75)) + paint * (max(crease * 0.65, smoothstep(0.12, 0.35, ends)) * mix(0.55, 1.15, machine));
+    vec3 holo = mix(m.rgb + blip, lit, thing);
     holo += vec3(0.35, 1.2, 1.35) * line * (1.0 - thing) * 0.9;
-    holo += vec3(1.6, 0.9, 0.35) * smoothstep(0.12, 0.35, eo) * thing * 0.5;
     // A beam sweeping round, and its trail.
     float sweep = fract((atan(pm.z, pm.x) + uTime * 0.42) / TAU);
     holo += vec3(0.10, 0.42, 0.48) * (pow(sweep, 18.0) * 0.34 + smoothstep(0.996, 1.0, sweep) * 0.35) * smoothstep(0.02, 0.2, rm);
     vec3 col = mix(real, holo, laser);
     // The wave between the two looks.
     col += vec3(0.5, 1.6, 1.7) * exp(-abs(rm - uLook.y) * 46.0) * step(rm, uR);
+    // Where the scan has just been.
+    col += vec3(0.45, 1.5, 1.65) * (exp(-max(uScan - pm.y, 0.0) * 120.0) * 0.55 + exp(-max(uScan - pm.y, 0.0) * 14.0) * 0.18) * uScanning;
     float rim = 1.0 - smoothstep(uR - 0.004, uR, rm);
     float body = mix(1.0, mix(0.90, 1.0, thing), laser);
-    c = mix(c, col, rim * body * fadeIn);
+    c = mix(c, col, rim * body);
   }
 
   if (wall) {
-    float laser = laserAt(uR);
     float y = pw.y * uScale + uDatum;
     float below = (top - pw.y);
     float k = clamp(pw.y / max(top, 0.02), 0.0, 1.0);
@@ -471,14 +693,26 @@ void main() {
     vec3 rock = mix(vec3(0.20, 0.125, 0.075), vec3(0.36, 0.26, 0.17), mix(b0, b1, smoothstep(0.8, 1.0, fract(bed)))) * (0.55 + 0.35 * k);
     // The laser's: a curtain of light under a bright edge, benches ruled across it.
     float rule = 1.0 - smoothstep(0.2, 1.3, abs(fract(y / 15.0 - 0.48) - 0.5) / max(fwidth(y / 15.0), 1e-5));
-    vec3 curtain = vec3(0.012, 0.085, 0.125) * (0.35 + 0.9 * k) + vec3(0.10, 0.55, 0.70) * rule * 0.22 * k;
-    vec3 col = mix(rock, curtain, laser);
+    vec3 curtain = CURTAIN * (0.35 + 0.9 * k) + vec3(0.10, 0.55, 0.70) * rule * 0.22 * k;
+    vec3 col = mix(rock, curtain, laserSide);
     float edge = 1.0 - smoothstep(0.6, 1.9, below / clamp(fwidth(pw.y), 1e-5, 0.006));
-    col += mix(vec3(0.10, 0.30, 0.34), vec3(0.50, 1.60, 1.75), laser) * edge;
-    c = mix(c, col, mix(0.985, mix(0.22, 0.84, k * k), laser) * fadeIn);
+    col += mix(vec3(0.10, 0.30, 0.34), vec3(0.50, 1.60, 1.75), max(laserSide, uScanning)) * edge;
+    c = mix(c, col, mix(0.985, mix(0.22, 0.84, k * k), laserSide));
   }
-  // The rings pass in front of the near side.
-  if (planeSeen && (wall || ground) && r > uR && tPlane < (wall ? tw : tm)) c += ringCol * (ring * 0.6 + tick * 0.4) * up;
+  // The scan itself: a sheet of light at its height.
+  if (uScanning > 0.0) {
+    float tS = (uScan - o.y) / (abs(rd.y) < 1e-4 ? 1e-4 : rd.y);
+    vec3 ps = o + rd * tS;
+    float rs = length(ps.xz);
+    if (tS > 0.0 && tS < tRoom_ && rs < uR * 1.02) {
+      vec2 g = abs(fract(ps.xz * 10.0) - 0.5);
+      float grid = 1.0 - smoothstep(0.0, pa * tS * 14.0, 0.5 - max(g.x, g.y));
+      float rimS = 1.0 - smoothstep(0.0, max(pa * tS * 1.6, 0.003), abs(rs - uR));
+      c += RING * (0.035 + grid * 0.10 * step(rs, uR) + rimS * 1.3) * uScanning;
+    }
+  }
+  // The ring passes in front of the near side.
+  if (planeSeen && (wall || ground) && r > uR && tPlane < (wall ? tw : tm)) c += RING * (ring * 0.6 + bearing * 0.5) * up;
   gl_FragColor = vec4(c, 1.0);
 }
 `;

@@ -1,7 +1,7 @@
 import { BufferAttribute, BufferGeometry, CanvasTexture, Color, Group, LinearFilter, LineBasicMaterial, LineSegments, type PerspectiveCamera, type Ray, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Vector3 } from 'three';
 import { makeCanvas, roundRect, UI_FONT } from '../../ui/canvasKit';
 import type { FleetUnit } from '../mine/traffic';
-import type { HoloTable } from './HoloTable';
+import { type HoloTable, KINDS } from './HoloTable';
 
 /** The machines' name tags over the hologram, each on a thin line down to its machine; the same size to the eye at any distance. */
 
@@ -11,7 +11,6 @@ const H = 96;
 const TALL = 0.029;
 const FLOAT = 0.10;
 const MAX = 14;
-const COLOUR: Record<FleetUnit['kind'], string> = { truck: '#ffb84d', excavator: '#ff8f5a', loader: '#ffd76b', dozer: '#8fe3ff' };
 
 interface Tag {
   sprite: Sprite;
@@ -127,7 +126,7 @@ export class Labels {
     g.lineWidth = held ? 4 : 2;
     g.strokeStyle = held ? '#8ff0ff' : 'rgba(127,230,255,0.45)';
     g.stroke();
-    g.fillStyle = COLOUR[u.kind];
+    g.fillStyle = KINDS[u.kind].colour;
     roundRect(g, 16, 18, 8, H - 36, 4);
     g.fill();
     g.textBaseline = 'alphabetic';

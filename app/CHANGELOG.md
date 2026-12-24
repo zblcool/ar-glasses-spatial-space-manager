@@ -6,7 +6,7 @@ the git log and in the README.
 
 ## 0.2.0 — 2026-12-21
 
-- The Holo Room (Y): a hall above a valley with a hologram table; the live mine over it in laser lines or as it is, or your 3D models.
+- The Holo Room (Y): a hall above a valley with a hologram table; the live mine over it in laser lines or as it is, or your 3D models. The hologram is scanned up out of its table, mirrored in the glass and the floor, and each kind of machine has its colour.
 - An installer for Windows (Setup.exe: Start menu, uninstall from Settings) and a disk image for macOS, made by `npm run package`.
 - A first-run card: the version, where your trainees and settings are kept, the crash log; after an update, what's new.
 - Trainees are kept in a file in the app's data folder (no longer in the window's browser storage), with a daily backup; the console backs them up to a file and imports them, combining logs, so they move between computers.

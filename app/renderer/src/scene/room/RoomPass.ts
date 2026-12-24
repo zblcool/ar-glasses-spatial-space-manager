@@ -18,6 +18,7 @@ import {
   WebGLRenderTarget,
   type WebGLRenderer,
 } from 'three';
+import { Dust } from './Dust';
 import { HOLO_FRAGMENT, type HoloTable } from './HoloTable';
 import type { HoloRoom } from './HoloRoom';
 
@@ -59,6 +60,7 @@ export class RoomPass {
   private ups: WebGLRenderTarget[] = [];
   private w = 0;
   private h = 0;
+  private readonly dust = new Dust();
   private readonly holo: ShaderMaterial;
   private readonly down: ShaderMaterial;
   private readonly up: ShaderMaterial;
@@ -197,6 +199,17 @@ void main() {
       this.m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).multiply(table.roomFromDisc).invert();
       u.uDiscFromClip.value.copy(this.m);
       this.blit(this.holo, this.rtHdr);
+      const d = this.dust.uniforms;
+      d.tRoomDepth.value = u.tRoomDepth.value;
+      d.tMine.value = u.tMine.value;
+      d.tMineDepth.value = u.tMineDepth.value;
+      d.uPx.value.copy(u.uPx.value);
+      d.uTime.value = u.uTime.value;
+      d.uLight.value = table.show;
+      d.uTint.value.copy(room.holoTint);
+      r.autoClear = false;
+      r.render(this.dust.scene, cam);
+      r.autoClear = true;
       hdr = this.rtHdr.texture;
     }
     // The glow: down through the halvings, and back up over them.

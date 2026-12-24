@@ -94,6 +94,37 @@ export async function room(page, r) {
   s = await page.evaluate(() => ({ f: window.__vow.holo.table.followed, scale: window.__vow.holo.table.pose.scale }));
   r.check(!s.f && s.scale > 200, 'G: the whole pit again', J(s));
 
+  // Each kind of machine in its own colour, all of it: seen close up, at the middle of its body.
+  const colours = {};
+  for (const id of ['truck-1', 'excavator', 'loader', 'dozer']) {
+    const box = await page.evaluate(async (id) => {
+      const { holo, camera } = window.__vow;
+      const t = holo.table;
+      const u = t.unit(id);
+      const pose = { x: u.x, z: u.z, scale: 17, yaw: 0, tilt: 20 };
+      Object.assign(t.want, pose);
+      Object.assign(t.now, pose);
+      // (The disc's height follows the ground in a second or so: at once here, or the machine is out of the picture.)
+      t.lowAt = -1;
+      t.ground(100);
+      await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(ok))));
+      const p = t.toRoom(t.unit(id).x, t.unit(id).y + 2.6, t.unit(id).z, camera.position.clone()).sub(holo.stand).project(camera);
+      const [x, y] = [(p.x + 1) / 2, (p.y + 1) / 2];
+      return [x - 0.012, y - 0.016, x + 0.012, y + 0.016];
+    }, id);
+    colours[id] = await look(page, box);
+  }
+  // (Their hues: amber near 35 degrees, orange-red under it, yellow over it, ice blue across the wheel.)
+  const hue = ({ r, g, b }) => {
+    const [hi, lo] = [Math.max(r, g, b), Math.min(r, g, b)];
+    const h = hi === lo ? 0 : hi === r ? (g - b) / (hi - lo) : hi === g ? 2 + (b - r) / (hi - lo) : 4 + (r - g) / (hi - lo);
+    return Math.round((h * 60 + 360) % 360);
+  };
+  const [ht, he, hl, hd] = ['truck-1', 'excavator', 'loader', 'dozer'].map((id) => hue(colours[id]));
+  r.check(ht > 25 && ht < 45 && he < ht - 10 && hl > ht + 10 && hl < 75 && hd > 170 && hd < 220, 'trucks in amber, the excavator in orange, the loader in yellow, the dozer in ice blue', J({ ht, he, hl, hd, colours }));
+  await press(page, 'g');
+  await frames(page, 4);
+
   // As it is, and back in laser lines.
   await press(page, 'u');
   await frames(page, 12);

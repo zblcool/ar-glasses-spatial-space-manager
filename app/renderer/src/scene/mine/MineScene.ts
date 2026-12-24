@@ -4172,20 +4172,24 @@ export class MineScene {
   fleet(out: FleetUnit[]): number {
     if (this.terrain.site) return 0;
     let n = this.traffic.fleet(out, 0);
-    const add = (id: string, name: string, kind: FleetUnit['kind'], x: number, y: number, z: number, h: number, speed: number, load: number, state: string) => {
+    const add = (id: string, name: string, kind: FleetUnit['kind'], x: number, y: number, z: number, h: number, speed: number, load: number, state: string, boxes: Obstacle[]) => {
       const u = (out[n++] ??= newUnit());
-      Object.assign(u, { id, name, kind, x, y, z, h, speed, load, state });
+      Object.assign(u, { id, name, kind, x, y, z, h, speed, load, state, boxes });
     };
     const v = this.vehicle;
     const k = this.truck;
     const d = this.digger;
     const does = (on: boolean, speed: number) => (Math.abs(speed) > 0.1 ? 'moving' : on ? 'idling' : 'parked');
-    add('dozer', 'DOZER', 'dozer', v.x, v.y, v.z, 4.5, Math.abs(v.speed), Math.min(1, v.load / CAPACITY), does(v.engine === 'running', v.speed));
-    add('adt', 'ARTIC TRUCK', 'truck', k.x, k.y, k.z, 5, Math.abs(k.v), Math.min(1, k.payload / ADT.rated), does(k.engine === 'running', k.v));
-    add('excavator30', 'EXCAVATOR 30', 'excavator', d.x, d.y, d.z, 5, Math.abs(d.v), 0, does(d.engine === 'running', d.v));
+    add('dozer', 'DOZER', 'dozer', v.x, v.y, v.z, 4.5, Math.abs(v.speed), Math.min(1, v.load / CAPACITY), does(v.engine === 'running', v.speed), [v.footprint(0)]);
+    const adt: Obstacle[] = [];
+    k.boxes(adt);
+    add('adt', 'ARTIC TRUCK', 'truck', k.x, k.y, k.z, 5, Math.abs(k.v), Math.min(1, k.payload / ADT.rated), does(k.engine === 'running', k.v), adt);
+    add('excavator30', 'EXCAVATOR 30', 'excavator', d.x, d.y, d.z, 5, Math.abs(d.v), 0, does(d.engine === 'running', d.v), [d.footprint(0.8)]);
     const l = this.loaderSnd;
     this.haul.sound(l);
-    add('loader', 'LOADER', 'loader', l.x, l.y - 2, l.z, 5, l.speed, 0, this.haul.active ? 'loading' : 'standing by');
+    const lb: Obstacle[] = [];
+    this.haul.loaderBoxes(lb);
+    add('loader', 'LOADER', 'loader', l.x, l.y - 2, l.z, 5, l.speed, 0, this.haul.active ? 'loading' : 'standing by', lb);
     return n;
   }
 
