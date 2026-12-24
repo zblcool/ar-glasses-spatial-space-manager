@@ -11,6 +11,7 @@ import {
   Mesh,
   MeshStandardMaterial,
   ShaderChunk,
+  Vector2,
   Vector3,
   Vector4,
   type Texture,
@@ -582,6 +583,17 @@ export class Terrain {
     for (const ch of [...(this.coarse?.chunks ?? []), ...this.outerChunks]) if (ch.mesh) ch.mesh.geometry = ch.lods[ch.lods.length - 1];
   }
 
+  /** The whole pit in full detail and nothing beyond it, for the holo table (updateLod puts it back; `beyond`: the far ground too). */
+  finest(beyond: boolean): void {
+    for (const ch of this.coarse?.chunks ?? []) if (ch.mesh) ch.mesh.geometry = ch.lods[0];
+    this.showBeyond(beyond);
+  }
+
+  /** The ground beyond the pit's rim, drawn or not. */
+  showBeyond(on: boolean): void {
+    for (const ch of this.outerChunks) if (ch.mesh) ch.mesh.visible = on;
+  }
+
   /** Builds the visible ground: pit mesh (chunked for culling), outer ground, sump pond. */
   build(sunDir: Vector3, gravel: Texture, rock: Texture): Group {
     const group = new Group();
@@ -1054,6 +1066,54 @@ export class SunBaker {
 export const VIEW_SCALE = { value: 1 };
 
 /**
+ * The ground as the holo table's laser draws it (scene/room/HoloTable.ts), all in mine metres:
+ *  - uLaser: the strength of the laser look, and the radius of its wave (inside it: laser; outside: as it is; negative: the other way round);
+ *  - uLaserAt: the wave's centre (x, z), a contour's step in height, the grid's step;
+ *  - uGroundMark: what the ground writes as its alpha (1 on screen; less in the table's picture, to tell it from machines).
+ */
+export const LASER = {
+  uLaser: { value: new Vector2(0, 0) },
+  uLaserAt: { value: new Vector4(0, 0, 5, 50) },
+  uGroundMark: { value: 1 },
+};
+
+const LASER_PARS = `
+uniform vec2 uLaser;
+uniform vec4 uLaserAt;
+uniform float uGroundMark;
+float laserLine(float v, float px) { float w = max(fwidth(v), 1e-5); return (1.0 - smoothstep(px - 0.5, px + 0.7, abs(fract(v - 0.5) - 0.5) / w)) * (1.0 - smoothstep(0.22, 0.55, w)); }
+`;
+const LASER_FRAGMENT = `
+#include <opaque_fragment>
+if (uLaser.x > 0.0) {
+  float away = distance(vTPos.xz, uLaserAt.xy);
+  float edge = abs(uLaser.y);
+  float outside = smoothstep(edge * 0.97 - 1.0, edge + 1.0, away);
+  float on = uLaser.x * (uLaser.y < 0.0 ? outside : 1.0 - outside);
+  if (on > 0.001) {
+    vec3 gn = normalize(vTNorm);
+    float steep = 1.0 - abs(gn.y);
+    float high = clamp((vTPos.y + 80.0) / 130.0, 0.0, 1.0);
+    // Contours: a heavy one at each bench (15 m), light ones between where there is room for them.
+    float major = laserLine(vTPos.y / 15.0 + 0.02, 0.8);
+    float minor = laserLine(vTPos.y / uLaserAt.z + 0.02, 0.35);
+    float keep = smoothstep(0.0, 0.10, steep);
+    float grid = max(laserLine(vTPos.x / uLaserAt.w, 0.2), laserLine(vTPos.z / uLaserAt.w, 0.2));
+    float shade = clamp(dot(gn, normalize(vec3(-0.5, 0.75, 0.45))), 0.0, 1.0);
+    // The body stays dark, so that the lines are the light: only slopes turned to the light and the rim come up.
+    vec3 low = vec3(0.004, 0.022, 0.060);
+    vec3 top = vec3(0.010, 0.070, 0.105);
+    vec3 body = mix(low, top, high) * (0.25 + 1.9 * pow(shade, 3.0));
+    body += dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1)) * vec3(0.012, 0.05, 0.06);
+    vec3 line = mix(vec3(0.06, 0.42, 0.95), vec3(0.42, 1.30, 1.25), high);
+    vec3 laser = body + line * (major * keep * 1.05 + minor * keep * 0.30 + grid * 0.07) + line * smoothstep(0.12, 0.7, steep) * (0.10 + 0.22 * shade);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, laser, on);
+  }
+}
+gl_FragColor.a *= uGroundMark;
+`;
+
+/**
  * Terrain shading: vertex colour (strata, roads, AO) x triplanar detail (gravel
  * from above, bedded rock on the faces), bump from the detail height, and the
  * baked sun visibility applied to sunlight only.
@@ -1064,6 +1124,7 @@ function terrainMaterial(gravel: Texture, rock: Texture, hole: { value: Vector4 
     sh.uniforms.tGravel = { value: gravel };
     sh.uniforms.tRock = { value: rock };
     sh.uniforms.uViewScale = VIEW_SCALE;
+    Object.assign(sh.uniforms, LASER);
     if (hole) sh.uniforms.uHole = hole;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute float sunVis;\nvarying float vSunVis;\nvarying vec3 vTPos;\nvarying vec3 vTNorm;')
@@ -1071,7 +1132,7 @@ function terrainMaterial(gravel: Texture, rock: Texture, hole: { value: Vector4 
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
-        `#include <common>\nuniform sampler2D tGravel;\nuniform sampler2D tRock;\nuniform float uViewScale;\nvarying float vSunVis;\nvarying vec3 vTPos;\nvarying vec3 vTNorm;\nfloat detH = 0.5;${hole ? '\nuniform vec4 uHole;' : ''}`,
+        `#include <common>\nuniform sampler2D tGravel;\nuniform sampler2D tRock;\nuniform float uViewScale;\nvarying float vSunVis;\nvarying vec3 vTPos;\nvarying vec3 vTNorm;\nfloat detH = 0.5;${LASER_PARS}${hole ? '\nuniform vec4 uHole;' : ''}`,
       )
       .replace(
         '#include <clipping_planes_fragment>',
@@ -1110,6 +1171,7 @@ function terrainMaterial(gravel: Texture, rock: Texture, hole: { value: Vector4 
           normal = normalize(abs(fDet) * normal - vGrad);
         }`,
       )
+      .replace('#include <opaque_fragment>', LASER_FRAGMENT)
       // Expand the lights chunk here so the baked visibility dims sunlight only (not sky light).
       .replace(
         '#include <lights_fragment_begin>',

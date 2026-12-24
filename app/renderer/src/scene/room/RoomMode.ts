@@ -1,0 +1,267 @@
+import { type PerspectiveCamera, Ray, Vector3, type WebGLRenderer } from 'three';
+import type { MineScene } from '../mine/MineScene';
+import { mineHost } from '../mine/host';
+import { type DayTime, EYE_H, HoloRoom, TABLE, WELL_R } from './HoloRoom';
+import { HoloTable, type HoloStyle } from './HoloTable';
+import { Labels } from './Labels';
+import { RoomPass } from './RoomPass';
+
+/** What stands on the table: the live mine, or the 3D models. */
+export type RoomContent = 'mine' | 'models';
+
+export interface RoomHooks {
+  toast(msg: string): void;
+  /** The table's content changed: the models are to be put out over it, or away. */
+  content(c: RoomContent): void;
+}
+
+interface Kept {
+  day?: DayTime;
+  style?: HoloStyle;
+}
+
+const STORE = 'vow.room';
+/** Walking pace (m/s), and how near the walls and the well one may go (m). */
+const PACE = 1.7;
+const WALLS = { x: 6.3, z0: -8.0, z1: 3.9 };
+const HELD = new Set(['w', 'a', 's', 'd', 'i', 'k', 'j', 'l', 'z']);
+
+/**
+ * The holo room as a place to be in: walk round it, turn and scale what the table shows, pick a
+ * machine to stay with. Main draws it in place of the scenery; the pointer's presses that land on
+ * nothing else come here (Interaction's stage).
+ */
+export class RoomMode {
+  readonly table = new HoloTable();
+  readonly labels = new Labels();
+  readonly pass: RoomPass;
+  content: RoomContent = 'mine';
+  /** Where the viewer's start point stands in the room (m; the head moves from there). */
+  readonly stand = new Vector3(0, EYE_H, 0);
+  private readonly want = new Vector3(0, EYE_H, 0);
+  private shown = false;
+  private readonly held = new Set<string>();
+  private shift = false;
+  private readonly ray = new Ray();
+  private readonly eye = new Vector3();
+  private readonly kept: Kept;
+  private greeted = false;
+  private attached: MineScene | null = null;
+
+  private constructor(
+    private readonly renderer: WebGLRenderer,
+    readonly room: HoloRoom,
+    private readonly hooks: RoomHooks,
+    kept: Kept,
+  ) {
+    this.pass = new RoomPass(renderer);
+    if (mineHost.quality === 'lite') this.pass.samples = 2;
+    this.kept = kept;
+    if (kept.style === 'real') this.table.setStyle('real');
+    window.addEventListener('keydown', this.onKeyDown, { capture: true });
+    window.addEventListener('keyup', this.onKeyUp, { capture: true });
+    window.addEventListener('blur', () => this.held.clear());
+  }
+
+  static async load(renderer: WebGLRenderer, hooks: RoomHooks): Promise<RoomMode> {
+    let kept: Kept = {};
+    try {
+      kept = JSON.parse(mineHost.store.get(STORE) ?? '{}') as Kept;
+    } catch {
+      // As new.
+    }
+    const day: DayTime = kept.day === 'day' ? 'day' : 'dusk';
+    return new RoomMode(renderer, await HoloRoom.load(renderer, day), hooks, kept);
+  }
+
+  private keep(): void {
+    this.kept.day = this.room.dayTime;
+    this.kept.style = this.table.style;
+    mineHost.store.set(STORE, JSON.stringify(this.kept));
+  }
+
+  /** Is the live mine wanted this frame (it runs, and is drawn)? */
+  get wantsMine(): boolean {
+    return this.shown && (this.content === 'mine' || this.table.on);
+  }
+
+  /** Come in, or leave: the mine is let go when one leaves. */
+  setShown(on: boolean, mine: MineScene | null): void {
+    if (on) {
+      if (mine && !this.attached) {
+        this.attached = mine;
+        this.table.attach(mine);
+        if (this.content === 'mine') this.table.raise(true);
+      }
+      if (!this.shown && !this.greeted) {
+        this.greeted = true;
+        this.hooks.toast('Holo Room · drag the hologram: turn and tilt · wheel: closer · click a machine: stay with it · U: laser / real · Q: 3D models · H: all keys');
+      }
+    } else if (this.shown) {
+      this.held.clear();
+      this.table.attach(null);
+      this.attached = null;
+      this.pass.dispose();
+    }
+    this.shown = on;
+  }
+
+  setContent(c: RoomContent): void {
+    if (c === this.content) return;
+    this.content = c;
+    this.table.raise(c === 'mine' && !!this.attached);
+    this.hooks.content(c);
+    this.hooks.toast(c === 'mine' ? 'On the table: the mine, live' : 'On the table: 3D models · ring: turn · X: explode · O: open a file · Q: back to the mine');
+  }
+
+  async setDay(day: DayTime): Promise<void> {
+    await this.room.setDayTime(day);
+    this.keep();
+    this.hooks.toast(day === 'day' ? 'Outside: a clear day' : 'Outside: dusk');
+  }
+
+  setStyle(s: HoloStyle): void {
+    this.table.setStyle(s);
+    this.keep();
+    this.hooks.toast(s === 'laser' ? 'Hologram: laser lines, contours every 5 m' : 'Hologram: as it is');
+  }
+
+  /** Once a frame, before the mine's update. */
+  update(dt: number, head: PerspectiveCamera): void {
+    if (!this.shown) return;
+    this.move(dt, head);
+    const m = this.pass.roomFromHead.makeTranslation(this.stand.x, this.stand.y, this.stand.z);
+    this.table.update(dt, head.position, m);
+    const up = this.content === 'models' ? 1 : this.table.show;
+    const real = this.table.style === 'real' && this.content === 'mine';
+    // The light it throws: the laser's cyan, or the pale gold of the ground itself.
+    const tint = this.room.holoTint;
+    const k = 1 - Math.exp(-dt * 3);
+    tint.x += ((real ? 1.0 : 0.42) - tint.x) * k;
+    tint.y += ((real ? 0.88 : 1.1) - tint.y) * k;
+    tint.z += ((real ? 0.7 : 1.3) - tint.z) * k;
+    this.room.holo += (up - this.room.holo) * (1 - Math.exp(-dt * 2.4));
+    this.room.update(dt);
+    this.labels.update(this.table, this.eye.copy(head.position).applyMatrix4(m));
+  }
+
+  /** Held keys: walking (towards where one looks), and the table's. */
+  private move(dt: number, head: PerspectiveCamera): void {
+    const on = (k: string) => (this.held.has(k) ? 1 : 0);
+    const fwd = on('w') - on('s');
+    const side = on('d') - on('a');
+    if (fwd || side) {
+      const e = head.matrixWorld.elements;
+      const l = Math.hypot(e[8], e[10]) || 1;
+      const [fx, fz] = [-e[8] / l, -e[10] / l];
+      const n = (PACE * (this.shift ? 1.8 : 1) * dt) / Math.hypot(fwd, side);
+      this.want.x += (fx * fwd - fz * side) * n;
+      this.want.z += (fz * fwd + fx * side) * n;
+    }
+    // Kept in the hall, and out of the well.
+    const w = this.want;
+    w.x = Math.max(-WALLS.x, Math.min(WALLS.x, w.x));
+    w.z = Math.max(WALLS.z0, Math.min(WALLS.z1, w.z));
+    const d = Math.hypot(w.x - TABLE.x, w.z - TABLE.z);
+    const r = WELL_R + 0.3;
+    if (d < r) {
+      const k = d > 1e-3 ? r / d : 1;
+      w.x = TABLE.x + (w.x - TABLE.x) * k;
+      w.z = d > 1e-3 ? TABLE.z + (w.z - TABLE.z) * k : TABLE.z + r;
+    }
+    this.stand.lerp(w, 1 - Math.exp(-dt * 9));
+    const t = this.table;
+    if (on('j') || on('l')) t.turn((on('j') - on('l')) * 1.1 * dt, 0);
+    if (on('i') || on('k')) {
+      if (this.shift) t.turn(0, (on('i') - on('k')) * 32 * dt);
+      else t.raiseBy((on('i') - on('k')) * 0.45 * dt);
+    }
+    if (on('z')) t.zoom(Math.exp((this.shift ? 1 : -1) * 1.1 * dt));
+  }
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (!this.shown || e.metaKey || e.ctrlKey || e.altKey || document.body.classList.contains('setup-open')) return;
+    const k = e.key.toLowerCase();
+    this.shift = e.shiftKey;
+    if (HELD.has(k)) this.held.add(k);
+    else if (e.repeat) return;
+    else if (k === 'u') this.setStyle(this.table.style === 'laser' ? 'real' : 'laser');
+    else if (k === 'q') this.setContent(this.content === 'mine' ? 'models' : 'mine');
+    else if (k === 'n') void this.setDay(this.room.dayTime === 'dusk' ? 'day' : 'dusk');
+    else if (k === 'g') this.whole();
+    else if (k === 'e') {
+      if (this.content !== 'mine') this.setContent('mine');
+      else this.table.raise(!this.table.raised);
+    } else if (k === 'tab') this.next(e.shiftKey ? -1 : 1);
+    else return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.shift = e.shiftKey;
+    this.held.delete(e.key.toLowerCase());
+  };
+
+  /** The whole pit again, and the viewer back where they came in. */
+  whole(): void {
+    this.table.whole();
+    this.want.set(0, EYE_H, 0);
+  }
+
+  /** Go through the machines at work. */
+  private next(step: number): void {
+    const t = this.table;
+    if (!t.on || !t.unitCount) return;
+    const ids = t.units.slice(0, t.unitCount).map((u) => u.id);
+    const at = t.followed ? ids.indexOf(t.followed) : step > 0 ? -1 : ids.length;
+    this.stay(ids[(at + step + ids.length) % ids.length]);
+  }
+
+  private stay(id: string): void {
+    const u = this.table.follow(id);
+    if (u) this.hooks.toast(`${u.name}: staying with it · G: the whole pit`);
+  }
+
+  // ---- the pointer (rays in the viewer's frame) -------------------------------
+
+  private toRoom(ray: Ray): Ray {
+    return this.ray.copy(ray).applyMatrix4(this.pass.roomFromHead);
+  }
+
+  /** Is the pointer on what the table shows? The point (viewer's frame), for the cursor. */
+  over(ray: Ray): Vector3 | null {
+    if (!this.shown || this.content !== 'mine') return null;
+    const r = this.toRoom(ray);
+    const id = this.labels.pick(r);
+    this.labels.hover(id);
+    const at = this.table.hit(r);
+    if (at) return at.applyMatrix4(this.table.roomFromDisc).sub(this.stand);
+    return id ? r.at(3, new Vector3()).sub(this.stand) : null;
+  }
+
+  /** Dragged by (dx, dy) pixels: it turns and tilts, or (`slide`) the ground moves under the disc. */
+  drag(dx: number, dy: number, slide: boolean): void {
+    if (slide) {
+      // Along what the viewer sees as right and near.
+      const a = Math.atan2(this.eye.x - TABLE.x, this.eye.z - TABLE.z);
+      const [x, z] = [dx * 0.0032, dy * 0.0032];
+      this.table.pan(Math.cos(a) * x + Math.sin(a) * z, -Math.sin(a) * x + Math.cos(a) * z);
+    } else this.table.turn(dx * 0.0052, dy * 0.12);
+  }
+
+  zoom(k: number, ray: Ray | null): void {
+    const at = ray ? this.table.hit(this.toRoom(ray)) : null;
+    this.table.zoom(k, at);
+  }
+
+  click(ray: Ray): void {
+    const id = this.labels.pick(this.toRoom(ray));
+    if (id) this.stay(id);
+  }
+
+  render(eye: PerspectiveCamera): void {
+    this.pass.render(this.room, eye, this.attached ? this.table : null);
+    this.labels.render(this.renderer, this.pass.camera);
+  }
+}

@@ -48,6 +48,38 @@ export class ModelGallery {
     return this.prefs.model;
   }
 
+  /**
+   * Stood on a stage (the holo room's table; its middle in the workspace, m): the models are put out
+   * over it, and back where they were when it is taken away (null). What is moved meanwhile isn't kept.
+   */
+  setStage(at: Vector3 | null): void {
+    if (!at === !this.stage && !at) return;
+    if (at && !this.stage) for (const m of this.items) this.home.set(m, { ...m.layout });
+    this.stage = at;
+    if (at) return this.arrange();
+    for (const [m, l] of this.home) {
+      m.layout = { ...l };
+      m.apply();
+    }
+    this.home.clear();
+  }
+  private stage: Vector3 | null = null;
+  private readonly home = new Map<ModelObject, ModelObject['layout']>();
+
+  /** Side by side over the stage, each as large as there is room for. */
+  private arrange(): void {
+    const at = this.stage;
+    if (!at) return;
+    const n = this.items.length;
+    this.items.forEach((m, i) => {
+      if (!this.home.has(m)) this.home.set(m, { ...m.layout });
+      const x = at.x + (i - (n - 1) / 2) * 1.25;
+      const d = Math.hypot(x, at.y, at.z);
+      Object.assign(m.layout, { yaw: MathUtils.radToDeg(Math.atan2(-x, -at.z)), pitch: MathUtils.radToDeg(Math.asin(at.y / d)), distance: d, size: n > 1 ? 0.95 : 1.25 });
+      m.apply();
+    });
+  }
+
   /** For the control center tile: the model's name, or how many there are. */
   get line(): string {
     if (!this.prefs.model) return 'Off';
@@ -176,6 +208,7 @@ export class ModelGallery {
       this.workspace.add(m.group);
       this.items.push(m);
       if (!saved) this.placeBeside(m);
+      this.arrange();
     }
     return m;
   }
@@ -220,6 +253,8 @@ export class ModelGallery {
   /** ✕ on a model's toolbar: put it away (the others stay). */
   remove(m: ModelObject): void {
     this.items.splice(this.items.indexOf(m), 1);
+    this.home.delete(m);
+    this.arrange();
     m.dispose();
     this.forget(m.id);
     if (!this.items.length) {
@@ -260,7 +295,7 @@ export class ModelGallery {
   }
 
   private saveLayout(m: ModelObject): void {
-    if (m.id === 'drop') return;
+    if (m.id === 'drop' || this.stage) return;
     this.prefs.modelLayouts = { ...this.prefs.modelLayouts, [m.id]: { ...m.layout } };
     this.hooks.savePrefs();
   }

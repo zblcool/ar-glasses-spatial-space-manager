@@ -56,6 +56,7 @@ export type IconName =
   | 'grid'
   | 'sky'
   | 'dozer'
+  | 'holo'
   | 'cinema'
   | 'eye'
   | 'cube'
@@ -152,6 +153,10 @@ export function drawIcon(g: CanvasRenderingContext2D, name: IconName, x: number,
     case 'dozer':
       // Crawler dozer: track, body, cab with window, blade on the front.
       path('M3 17.5h13a2 2 0 0 1 0 4H3a2 2 0 0 1 0-4z M3 17.5V12h4V6h6.5l1 6H17v5.5 M9 8h3.5l.6 4H9z M17 15h3 M20 9.5c1.5 2 1.5 9 0 12');
+      break;
+    case 'holo':
+      // A round table, its beam, and a little pit in contours over it.
+      path('M4 20a8 2 0 1 0 16 0a8 2 0 1 0-16 0 M6 17.5L3.5 9 M18 17.5L20.5 9 M3 6.5a9 3.6 0 1 0 18 0a9 3.6 0 1 0-18 0 M7 6.7a5 1.9 0 1 0 10 0a5 1.9 0 1 0-10 0');
       break;
     case 'cinema':
       // A big screen far above a row of seats.

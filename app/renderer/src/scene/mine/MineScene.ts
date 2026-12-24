@@ -71,7 +71,7 @@ import { MineSound } from './sound';
 import { silentParams, type Send } from './synth';
 import { Terrain, VIEW_SCALE } from './terrain';
 import { gravelTexture, rockTexture, setAnisotropy } from './textures';
-import { Traffic, type Dozer as RoadBox, type MachineSound } from './traffic';
+import { type FleetUnit, newUnit, Traffic, type Dozer as RoadBox, type MachineSound } from './traffic';
 import { GHOST_GAIN, GlassGhosts } from './cabghost';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
@@ -1649,8 +1649,9 @@ export class MineScene {
   }
 
   /** Whether the mine is on screen (main calls this every frame): keys and sound only then. */
-  setShown(on: boolean): void {
-    this.input.enabled = on;
+  setShown(on: boolean, keys = on): void {
+    this.input.enabled = keys;
+    if (!keys && this.input.driving) this.input.stop();
     if (!on) {
       this.menu.close();
       if (this.input.driving) this.input.stop();
@@ -2728,7 +2729,11 @@ export class MineScene {
       this.ground.warmPlaces = pit ? [{ x: v.x, z: v.z }, { x: this.truck.x, z: this.truck.z }, { x: this.digger.x, z: this.digger.z }, ...drills] : [];
     }
     this.ground.update(a.x, a.z);
-    this.terrain.updateLod(a.x, a.z);
+    if (this.view.external) this.terrain.finest(false);
+    else {
+      this.terrain.updateLod(a.x, a.z);
+      this.terrain.showBeyond(true);
+    }
     if (pit) this.traffic.update(dt, this.machineBoxes());
 
     // The dozer: pose, blade, sticks, belts, monitor (settled, then left alone while it stands shut down).
@@ -2785,8 +2790,8 @@ export class MineScene {
       // see-through), else at a quarter of the rate, just keeping the memory of the ground fresh.
       // On a phone-class GPU (lite) at half the rate, watched or not.
       sv.everyN = (sv.seeThrough || this.surroundWatched || this.displayInView(head) ? 1 : 4) * quality().surroundEvery;
-      sv.active = true;
-      this.surroundDue = true;
+      // (Not for the holo table: nobody sits in the cab.)
+      sv.active = this.surroundDue = !this.view.external;
     } else {
       sv.active = false;
       this.surroundDue = false;
@@ -4163,6 +4168,32 @@ export class MineScene {
     };
   }
 
+  /** Every machine at work, for the holo table's labels: written into `out`, their number returned. */
+  fleet(out: FleetUnit[]): number {
+    if (this.terrain.site) return 0;
+    let n = this.traffic.fleet(out, 0);
+    const add = (id: string, name: string, kind: FleetUnit['kind'], x: number, y: number, z: number, h: number, speed: number, load: number, state: string) => {
+      const u = (out[n++] ??= newUnit());
+      Object.assign(u, { id, name, kind, x, y, z, h, speed, load, state });
+    };
+    const v = this.vehicle;
+    const k = this.truck;
+    const d = this.digger;
+    const does = (on: boolean, speed: number) => (Math.abs(speed) > 0.1 ? 'moving' : on ? 'idling' : 'parked');
+    add('dozer', 'DOZER', 'dozer', v.x, v.y, v.z, 4.5, Math.abs(v.speed), Math.min(1, v.load / CAPACITY), does(v.engine === 'running', v.speed));
+    add('adt', 'ARTIC TRUCK', 'truck', k.x, k.y, k.z, 5, Math.abs(k.v), Math.min(1, k.payload / ADT.rated), does(k.engine === 'running', k.v));
+    add('excavator30', 'EXCAVATOR 30', 'excavator', d.x, d.y, d.z, 5, Math.abs(d.v), 0, does(d.engine === 'running', d.v));
+    const l = this.loaderSnd;
+    this.haul.sound(l);
+    add('loader', 'LOADER', 'loader', l.x, l.y - 2, l.z, 5, l.speed, 0, this.haul.active ? 'loading' : 'standing by');
+    return n;
+  }
+
+  /** The ground's height as drawn (mine frame), for the holo table's rim. */
+  groundAt(x: number, z: number): number {
+    return Math.abs(x - this.act.x) < 60 && Math.abs(z - this.act.z) < 60 ? this.ground.drawnHeight(x, z) : this.terrain.coarseHeight(x, z);
+  }
+
   /** Machines for the console's map: the trucks, the excavator, the loader, the other machine (one dot each). */
   private machineList(): Array<{ x: number; z: number; name: string }> {
     const out: Array<{ x: number; z: number; name: string }> = [];
@@ -4714,9 +4745,9 @@ export class MineScene {
       this.terrain.updateLod(this.act.x, this.act.z);
       VIEW_SCALE.value = vs;
     }
-    if (table) {
+    if (table) renderer.clippingPlanes = planes;
+    if (table && !view.external) {
       // The table's earth sides and board, not cut by its own sides.
-      renderer.clippingPlanes = planes;
       const ac = renderer.autoClear;
       renderer.autoClear = false;
       renderer.render(view.tableScene, c);

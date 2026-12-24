@@ -22,6 +22,7 @@ export type ControlAction =
   | { kind: 'grid' }
   | { kind: 'skybox' }
   | { kind: 'dozer' }
+  | { kind: 'room' }
   | { kind: 'cinema' }
   | { kind: 'seeThrough' }
   | { kind: 'model' }
@@ -198,7 +199,7 @@ export class ControlCenter {
       ['3D', s.stereo ? (s.stereoOnGlasses ? 'On (glasses)' : 'Preview') : 'Off', 'stereo', { kind: 'stereo' }, s.stereo],
       ['6DoF', s.dof === 6 ? 'On' : 'Off (3DoF)', 'dof', { kind: 'dof' }, s.dof === 6],
       ['Scenery', s.ambient ? 'Animated' : 'Still', 'ambient', { kind: 'ambient' }, s.ambient],
-      ['Scene', { panorama: 'Panorama', dozer: 'Dozer Cab', off: 'Off' }[s.skybox], s.skybox === 'dozer' ? 'dozer' : 'sky', { kind: 'skybox' }, s.skybox !== 'off'],
+      ['Scene', { panorama: 'Panorama', dozer: 'Dozer Cab', room: 'Holo Room', off: 'Off' }[s.skybox], s.skybox === 'dozer' ? 'dozer' : 'sky', { kind: 'skybox' }, s.skybox !== 'off'],
       ['Grid', s.grid ? 'On' : 'Off', 'grid', { kind: 'grid' }, s.grid],
       ['Cinema', s.cinema ? 'On' : 'Off', 'cinema', { kind: 'cinema' }, s.cinema],
       ['See-through', s.seeThroughLine, 'eye', { kind: 'seeThrough' }, s.seeThrough],
@@ -210,6 +211,7 @@ export class ControlCenter {
       ['Hand Aim', s.handAim === 'gaze' ? 'Look + pinch' : 'Fingertip', s.handAim === 'gaze' ? 'eye' : 'hand', { kind: 'handAim' }, false],
       ['Debug', s.debug ? 'Shown' : 'Hidden', 'debug', { kind: 'debug' }, s.debug],
       ['Resolution', s.autoRes ? `Auto · ${Math.round(s.resScale * 100)} %` : 'Full', 'display', { kind: 'autoRes' }, s.autoRes],
+      ['Holo Room', s.skybox === 'room' ? 'On' : 'Off', 'holo', { kind: 'room' }, s.skybox === 'room'],
       ['Close', undefined, 'close', { kind: 'close' }, false],
     ];
     tiles.forEach(([label, sub, icon, action, on], i) => {

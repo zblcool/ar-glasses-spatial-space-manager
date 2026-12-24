@@ -125,6 +125,24 @@ export interface MachineSound {
   speed: number;
 }
 
+/** A machine at work, as the holo table labels it. */
+export interface FleetUnit {
+  id: string;
+  name: string;
+  kind: 'truck' | 'excavator' | 'loader' | 'dozer';
+  /** Its foot (mine frame), and its height (m). */
+  x: number;
+  y: number;
+  z: number;
+  h: number;
+  /** Road speed (m/s), load (0..1), what it is doing. */
+  speed: number;
+  load: number;
+  state: string;
+}
+
+export const newUnit = (): FleetUnit => ({ id: '', name: '', kind: 'truck', x: 0, y: 0, z: 0, h: 5, speed: 0, load: 0, state: '' });
+
 /** Where the dozer is, for the trucks to keep clear of it: its footprint box (centre, half sizes, yaw). */
 export interface Dozer {
   x: number;
@@ -309,6 +327,37 @@ export class Traffic {
     exc.load = this.excWaits ? 0.05 : ph < 5 ? 0.8 : ph < 13 ? 0.55 : ph < 16.5 ? 0.3 : 0.4;
     exc.rpm = this.excWaits ? 800 : 1450 + 250 * exc.load;
     exc.on = true;
+  }
+
+  /** Every truck on the road and the excavator, for the holo table's labels: written into `out` from `n` on; the new count. */
+  fleet(out: FleetUnit[], n: number): number {
+    this.trucks.forEach((tr, i) => {
+      if (tr.state === 'away') return;
+      const u = (out[n++] ??= newUnit());
+      u.id = `truck-${i + 1}`;
+      u.name = `TRUCK ${String(i + 1).padStart(2, '0')}`;
+      u.kind = 'truck';
+      u.x = tr.cx;
+      u.y = tr.cy;
+      u.z = tr.cz;
+      u.h = 6.5;
+      u.speed = Math.abs(tr.v);
+      u.load = Math.min(1, tr.load);
+      u.state = tr.state === 'loading' ? 'loading' : tr.v < 0.2 ? 'waiting' : tr.load > 0.99 ? 'hauling' : 'returning';
+    });
+    const p = this.exc.group.position;
+    const u = (out[n++] ??= newUnit());
+    u.id = 'excavator';
+    u.name = 'EXCAVATOR';
+    u.kind = 'excavator';
+    u.x = p.x;
+    u.y = p.y;
+    u.z = p.z;
+    u.h = 11;
+    u.speed = 0;
+    u.load = this.excTruck ? Math.min(1, this.passes / EXC_PASSES) : 0;
+    u.state = this.excWaits ? 'holding' : this.excTruck ? 'loading' : 'idle';
+    return n;
   }
 
   /** Dev: one haul truck's extent in its own frame (ground y = 0, facing -Z): its body and its wheels, no load. */

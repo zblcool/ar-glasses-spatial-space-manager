@@ -1,4 +1,4 @@
-import { Camera, Plane, Quaternion, Raycaster, Vector2, Vector3 } from 'three';
+import { Camera, Plane, Quaternion, type Ray, Raycaster, Vector2, Vector3 } from 'three';
 import type { ModelGallery } from '../models/ModelGallery';
 import type { ModelHit, ModelObject, ToolbarItem } from '../models/ModelObject';
 import type { MockHead } from '../pose/MockHead';
@@ -24,11 +24,24 @@ type Drag =
       h0: number;
     }
   | { kind: 'panel'; x: number; y: number }
+  /** What stands behind the workspace (the holo room's table): turn it, or slide it (Option). */
+  | { kind: 'stage'; x: number; y: number; reach: number }
   /** The 3D model: move it (like a screen), turn it on its ring, drag the explode slider, press a toolbar button. */
   | { kind: 'model-move'; model: ModelObject; dYaw: number; dPitch: number }
   | { kind: 'model-rotate'; model: ModelObject; x: number; y: number }
   | { kind: 'model-slider'; model: ModelObject }
   | { kind: 'model-button'; model: ModelObject; item: ToolbarItem };
+
+/** Something behind the workspace that takes the pointer where nothing of the workspace is (the holo room's table). */
+export interface Stage {
+  /** The point the ray is on (for the cursor), or null: not on it. */
+  over(ray: Ray): Vector3 | null;
+  /** Dragged by so many pixels; `slide`: moved along rather than turned. */
+  drag(dx: number, dy: number, slide: boolean): void;
+  /** Made larger or smaller (k < 1: closer), about the point under the ray if there is one. */
+  zoom(k: number, ray: Ray | null): void;
+  click(ray: Ray): void;
+}
 
 export interface InteractionHooks {
   recenter(): void;
@@ -121,6 +134,8 @@ export class Interaction {
   private handAt = 0;
   private downAt: { x: number; y: number } | null = null;
   private hovered: VirtualScreen | null = null;
+  /** What takes the pointer where the workspace has nothing. */
+  stage: Stage | null = null;
   /** Which input owns the current press (the other one is ignored until release). */
   private active: PointerSource | null = null;
   /** Which input last placed the cursor dot. */
@@ -352,7 +367,7 @@ export class Interaction {
       this.reach0 = reach;
       this.press('hand', s);
       const d = this.drag;
-      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? d.model.layout.distance : 0;
+      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? d.model.layout.distance : d?.kind === 'stage' ? 1 : 0;
     }
     this.handDown = pinched;
     this.move('hand', s);
@@ -390,7 +405,7 @@ export class Interaction {
       this.reach0 = reach;
       this.press('hand', s);
       const d = this.drag;
-      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? d.model.layout.distance : 0;
+      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? d.model.layout.distance : d?.kind === 'stage' ? 1 : 0;
     }
     this.handDown = pinched;
     if (!pinched && this.active === 'hand') this.release(s);
@@ -481,6 +496,8 @@ export class Interaction {
           ? { kind: 'press', screen, x, y, dYaw, dPitch }
           : { kind: 'move', screen, dYaw, dPitch };
       }
+    } else if (this.stage?.over(this.raycaster.ray)) {
+      this.drag = { kind: 'stage', x: s.x, y: s.y, reach: 0 };
     } else if (this.mock.enabled) {
       this.drag = { kind: 'look', x: s.x, y: s.y };
     }
@@ -496,7 +513,8 @@ export class Interaction {
     const d = this.drag;
     if (!d || d.kind === 'panel' || d.kind === 'model-button') {
       const hit = this.pick();
-      this.cursor.place(this.camera, hit?.point ?? null, this.raycaster.ray.direction);
+      const under = hit?.point ?? this.stage?.over(this.raycaster.ray) ?? null;
+      this.cursor.place(this.camera, under, this.raycaster.ray.direction);
       this.panel.hover(hit?.kind === 'panel' ? hit.uv : null);
       this.setHovered(hit?.kind === 'screen' ? hit.screen : null);
       this.models.hover(hit?.kind === 'model' ? { model: hit.model, hit } : null);
@@ -528,6 +546,21 @@ export class Interaction {
       const uv = d.model.toolbarUv(this.raycaster);
       if (uv) d.model.setExplode(d.model.sliderValue(uv), true);
       this.cursor.place(this.camera, d.model.pick(this.raycaster)?.point ?? null, this.raycaster.ray.direction);
+      return;
+    }
+
+    if (d.kind === 'stage') {
+      // Still a click until it has moved past the slop.
+      if (this.downAt && Math.hypot(s.x - this.downAt.x, s.y - this.downAt.y) >= this.slop()) this.downAt = null;
+      if (!this.downAt) this.stage?.drag(s.x - d.x, s.y - d.y, s.alt);
+      d.x = s.x;
+      d.y = s.y;
+      if (this.pushing(src)) {
+        // Pull the hand in: closer; push it away: further.
+        const dr = this.reachNow - this.reach0 - Math.sign(this.reachNow - this.reach0) * PUSH_DEADZONE;
+        this.stage?.zoom(Math.exp(PUSH_GAIN * (dr - d.reach)), null);
+        d.reach = dr;
+      }
       return;
     }
 
@@ -608,6 +641,8 @@ export class Interaction {
         this.cursor.hide();
         this.hooks.toast(`Mouse is on ${d.screen.source.label} — click again to use it · ${KEY_RETURN} returns`);
       }
+    } else if (d?.kind === 'stage') {
+      if (wasClick) this.stage?.click(this.raycaster.ray);
     } else if (wasClick && (!d || d.kind === 'look')) {
       // Click on empty space: deselect and close the control center.
       if (!this.pick()) {
@@ -640,6 +675,11 @@ export class Interaction {
         m.apply();
         m.changed();
       } else m.scaleBy(factor);
+      return;
+    }
+    if (!hit && this.stage) {
+      e.preventDefault();
+      this.stage.zoom(Math.exp(e.deltaY * 0.0012), this.raycaster.ray);
       return;
     }
     if (hit?.kind !== 'screen') return;
@@ -756,6 +796,10 @@ export class Interaction {
       case 'B':
         this.hooks.controlAction({ kind: 'dozer' });
         break;
+      case 'y':
+      case 'Y':
+        this.hooks.controlAction({ kind: 'room' });
+        break;
       case 'x':
       case 'X':
         this.hooks.controlAction({ kind: 'explode' });
@@ -841,6 +885,11 @@ export const HELP: Array<[string, string]> = [
   ['T', 'cinema: send screen far away, huge'],
   ['V', 'see-through: camera → outlines only → off'],
   ['B', 'Dozer Cab: sit in a dozer at an open-pit mine (the screens are put away) · B again: panorama'],
+  ['Y', 'Holo Room: a hall with a hologram table, the live mine on it (the screens are put away) · Y again: panorama'],
+  ['drag  wheel', 'Holo Room: turn / tilt the hologram (⌥ drag: slide it) · closer / further · click a machine or its tag: stay with it'],
+  ['W A S D', 'Holo Room: walk (⇧ faster) · J/L turn · I/K raise / lower (⇧ tilt) · Z/⇧Z closer / further'],
+  ['U  G  Tab', 'Holo Room: laser / as it is · the whole pit again · next machine'],
+  ['Q  N  E', 'Holo Room: the mine / 3D models on the table · day / dusk outside · projection on / off'],
   ['H  ⇧H', 'Dozer Cab: show / fold the key guide · the floating 360° view'],
   ['Enter', 'Dozer Cab: drive · W/S go · A/D steer · ↑↓ blade · ←→ tilt · Q/E gear · ⌫ back to start · N sound · Esc park (or a gamepad)'],
   ['Tab  ⇧R', 'Dozer Cab: control center · recenter (the cab keeps Space, C, F, T, R, X for the machine, parked or driving)'],

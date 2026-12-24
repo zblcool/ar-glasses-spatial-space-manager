@@ -1,0 +1,442 @@
+{
+ "light": {
+  "detail-day": 0.9235,
+  "detail-dusk": 0.0512,
+  "detail-holo": 0.4429,
+  "detail-lamps": 12.0,
+  "shell-day": 0.5489,
+  "shell-dusk": 0.0498,
+  "shell-holo": 0.5072,
+  "shell-lamps": 9.6842
+ },
+ "materials": {
+  "terrazzo": {
+   "tex": "terrazzo",
+   "tile": [
+    1.5,
+    1.5
+   ],
+   "tint": [
+    0.92,
+    0.9,
+    0.87
+   ],
+   "rough": 0.95,
+   "normal": 0.5
+  },
+  "basalt": {
+   "tex": "terrazzo",
+   "tile": [
+    1.1,
+    1.1
+   ],
+   "tint": [
+    0.34,
+    0.335,
+    0.34
+   ],
+   "rough": 1.15,
+   "normal": 0.5
+  },
+  "travertine": {
+   "tex": "travertine",
+   "tile": [
+    2.4,
+    2.4
+   ],
+   "tint": [
+    0.9,
+    0.86,
+    0.8
+   ],
+   "normal": 1.0
+  },
+  "plaster": {
+   "tex": "plaster",
+   "tile": [
+    1.6,
+    1.6
+   ],
+   "tint": [
+    0.92,
+    0.89,
+    0.84
+   ],
+   "normal": 1.0
+  },
+  "plaster_dark": {
+   "tex": "plaster",
+   "tile": [
+    1.6,
+    1.6
+   ],
+   "tint": [
+    0.1,
+    0.095,
+    0.09
+   ],
+   "normal": 0.6
+  },
+  "oak": {
+   "tex": "oak",
+   "tile": [
+    1.2,
+    2.4
+   ],
+   "tint": [
+    0.86,
+    0.78,
+    0.7
+   ],
+   "normal": 1.0
+  },
+  "oak_dark": {
+   "tex": "oak",
+   "tile": [
+    1.2,
+    2.4
+   ],
+   "tint": [
+    0.62,
+    0.52,
+    0.44
+   ],
+   "normal": 1.0
+  },
+  "walnut": {
+   "tex": "walnut",
+   "tile": [
+    1.2,
+    2.4
+   ],
+   "tint": [
+    1.0,
+    0.96,
+    0.92
+   ],
+   "normal": 0.8
+  },
+  "walnut_dark": {
+   "tex": "walnut",
+   "tile": [
+    1.2,
+    2.4
+   ],
+   "tint": [
+    0.45,
+    0.42,
+    0.4
+   ],
+   "normal": 0.8
+  },
+  "boucle": {
+   "tex": "boucle",
+   "tile": [
+    0.36,
+    0.36
+   ],
+   "tint": [
+    1.0,
+    0.98,
+    0.95
+   ],
+   "normal": 1.0
+  },
+  "linen_dark": {
+   "tex": "linen",
+   "tile": [
+    0.16,
+    0.16
+   ],
+   "tint": [
+    0.22,
+    0.23,
+    0.25
+   ],
+   "normal": 1.0
+  },
+  "carpet": {
+   "tex": "carpet",
+   "tile": [
+    0.4,
+    0.4
+   ],
+   "tint": [
+    0.86,
+    0.8,
+    0.72
+   ],
+   "normal": 1.0
+  },
+  "carpet_dark": {
+   "tex": "carpet",
+   "tile": [
+    0.4,
+    0.4
+   ],
+   "tint": [
+    0.115,
+    0.12,
+    0.13
+   ],
+   "normal": 1.0
+  },
+  "leather": {
+   "tex": "leather",
+   "tile": [
+    0.3,
+    0.3
+   ],
+   "tint": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "normal": 1.0
+  },
+  "bronze_dark": {
+   "tex": "bronze",
+   "tile": [
+    0.5,
+    0.5
+   ],
+   "tint": [
+    0.115,
+    0.098,
+    0.085
+   ],
+   "rough": 1.1,
+   "metal": 1.0,
+   "normal": 0.5
+  },
+  "brass": {
+   "tex": "bronze",
+   "tile": [
+    0.5,
+    0.5
+   ],
+   "tint": [
+    0.95,
+    0.7,
+    0.4
+   ],
+   "rough": 0.75,
+   "metal": 1.0,
+   "normal": 0.4
+  },
+  "soot": {
+   "tint": [
+    0.018,
+    0.017,
+    0.016
+   ],
+   "rough": 0.85
+  },
+  "ceramic": {
+   "tint": [
+    0.74,
+    0.7,
+    0.64
+   ],
+   "rough": 0.55
+  },
+  "ceramic_dark": {
+   "tint": [
+    0.045,
+    0.046,
+    0.05
+   ],
+   "rough": 0.38
+  },
+  "ceramic_blue": {
+   "tint": [
+    0.1,
+    0.17,
+    0.21
+   ],
+   "rough": 0.25
+  },
+  "soil": {
+   "tint": [
+    0.05,
+    0.036,
+    0.026
+   ],
+   "rough": 1.0
+  },
+  "bark": {
+   "tint": [
+    0.2,
+    0.155,
+    0.12
+   ],
+   "rough": 0.95
+  },
+  "leaf": {
+   "tint": [
+    0.135,
+    0.17,
+    0.095
+   ],
+   "rough": 0.55
+  },
+  "paper": {
+   "tint": [
+    0.8,
+    0.76,
+    0.68
+   ],
+   "rough": 0.9
+  },
+  "books": {
+   "tex": "books",
+   "tint": [
+    0.92,
+    0.92,
+    0.92
+   ]
+  },
+  "print": {
+   "tex": "print",
+   "tint": [
+    1,
+    1,
+    1
+   ]
+  },
+  "cover_a": {
+   "tint": [
+    0.1,
+    0.13,
+    0.17
+   ],
+   "rough": 0.6
+  },
+  "cover_b": {
+   "tint": [
+    0.62,
+    0.55,
+    0.44
+   ],
+   "rough": 0.7
+  },
+  "cover_c": {
+   "tint": [
+    0.33,
+    0.12,
+    0.08
+   ],
+   "rough": 0.6
+  },
+  "glass": {
+   "kind": "glass"
+  },
+  "glass_black": {
+   "tint": [
+    0.012,
+    0.013,
+    0.015
+   ],
+   "rough": 0.06
+  },
+  "water": {
+   "kind": "water",
+   "tint": [
+    0.01,
+    0.014,
+    0.018
+   ],
+   "rough": 0.03
+  },
+  "led": {
+   "light": [
+    1.0,
+    0.74,
+    0.47
+   ],
+   "power": 15,
+   "group": "lamps"
+  },
+  "led_wash": {
+   "light": [
+    1.0,
+    0.74,
+    0.47
+   ],
+   "power": 95,
+   "group": "lamps"
+  },
+  "led_shelf": {
+   "light": [
+    1.0,
+    0.74,
+    0.47
+   ],
+   "power": 22,
+   "group": "lamps"
+  },
+  "led_out": {
+   "light": [
+    1.0,
+    0.74,
+    0.47
+   ],
+   "power": 6,
+   "group": "lamps"
+  },
+  "ring_light": {
+   "light": [
+    1.0,
+    0.8,
+    0.58
+   ],
+   "power": 140,
+   "group": "lamps"
+  },
+  "ring_up": {
+   "light": [
+    1.0,
+    0.78,
+    0.54
+   ],
+   "power": 190,
+   "group": "lamps"
+  },
+  "shade": {
+   "light": [
+    1.0,
+    0.74,
+    0.47
+   ],
+   "power": 18,
+   "group": "lamps"
+  },
+  "shade_linen": {
+   "light": [
+    1.0,
+    0.72,
+    0.45
+   ],
+   "power": 16,
+   "group": "lamps"
+  },
+  "fire": {
+   "light": [
+    1.0,
+    0.36,
+    0.09
+   ],
+   "power": 26,
+   "group": "lamps"
+  },
+  "holo_line": {
+   "light": [
+    0.3,
+    0.85,
+    1.0
+   ],
+   "power": 6,
+   "group": "holo"
+  }
+ }
+}

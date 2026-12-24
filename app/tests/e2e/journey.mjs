@@ -36,6 +36,7 @@ import { drills as drillsSection } from './drills.mjs';
 import { excavator as excavatorSection } from './excavator.mjs';
 import { walkaround as walkaroundSection } from './walkaround.mjs';
 import { live as liveSection } from './live.mjs';
+import { room } from './room.mjs';
 import { workspace } from './workspace.mjs';
 import { android } from './android.mjs';
 import { product } from './product.mjs';
@@ -68,6 +69,7 @@ export const SECTIONS = {
   workspace,
   android,
   product,
+  room,
   async truck(page, r) {
     await pressUntil(page, 'm', machineIs('truck'));
     let s = await state(page);

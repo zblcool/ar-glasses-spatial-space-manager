@@ -23,6 +23,7 @@ Click any screen to put the real mouse on that display and use its apps directly
 │       └── camera_helper.m         viture-camera-helper (all three cameras → binary stream)
 ├── tools/camera-viewer/    web page showing what the glasses' cameras see (not part of the app)
 ├── tools/recon/            live 3D reconstruction from the tracking cameras, RGB recorder (Python, not part of the app)
+├── tools/holoroom/         models the Holo Room in Blender (Python) and bakes its light; writes app/assets/public/room/
 ├── tools/capture/          object-capture: photos → textured model with Apple's Object Capture (Swift)
 ├── app/                    Electron + Vite + TypeScript
 │   ├── electron/           main process (helper supervisor, IPC) + preload
@@ -33,6 +34,7 @@ Click any screen to put the real mouse on that display and use its apps directly
 │   │       │   └── mine/   Dozer Cab: open-pit mine, drivable dozer and articulated truck, a wheel loader, deformable ground, trucks, excavator (all procedural),
 │   │       │       │       ground materials, AR guidance, workers, assessed runs and replay
 │   │       │       └── site/   survey import: GeoTIFF, point clouds (XYZ / PLY), LandXML
+│   │       │   └── room/   Holo Room: a hall with baked light, the live mine or 3D models as a hologram over its table
 │   │       ├── instructor/ the instructor's console (a second window: map, injections, runs)
 │   │       ├── screens/    ScreenSource (test pattern / display capture), VirtualScreen, ScreenManager
 │   │       ├── models/     3D model viewer: ModelGallery, ModelObject, Exploder (exploded view), loadModel, demoModel
@@ -310,6 +312,7 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 | **T** | Cinema on/off (selected screen, or the one you look at) |
 | **V** | See-through: camera → outlines only → off |
 | **B** | Dozer Cab: sit in a dozer at an open-pit mine · **B** again: back to the panorama |
+| **Y** (outside the Dozer Cab) | Holo Room: the live mine, or 3D models, over a hologram table · **Y** again: back to the panorama. Its keys: **U** laser / as it is · **Q** mine / 3D models · **Tab** next machine · **G** whole pit · **W A S D** walk · **N** day / dusk · **E** projection |
 | **Enter** (in the Dozer Cab) | drive the dozer: **W/S** go · **A/D** steer · **↑↓** blade · **←→** tilt · **Q/E** gear · **⌫** back to the start · **N** sound · **Esc** park (or a gamepad) |
 | **Tab** · **⇧R** (in the Dozer Cab) | control center · recenter (C, Space and R are the machine's there, parked or driving) |
 | **U** (in the Dozer Cab) | next view: cab → chase → sand table · **Z / ⇧Z** zoom out / in · **I / K** seat or height · **J / L** round |
@@ -355,7 +358,19 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 - To get **far and huge**, a screen has to be both farther and bigger (size limit 40 m). **Cinema** does that in one step:
 - **Cinema** (**T** or the control-center tile) flies the selected screen, or the one you look at, to 30 m in front of you. It sizes it to fill about 85 % of the view's width (or 75 % of its height) and stands it just above the floor, so you look up at it a little. The scenery dims to about 40 %. **T** again flies it back to where it was.
 - **What sells the distance:** in 3D (SBS) mode, the stereo disparity at 30 m is almost zero, and your eyes read that directly. In 2D, the cues are the grid floor and each screen's footprint on it, birds and motes passing in front of it, and parallax in 6DoF.
-- **Scene** (control-center tile) cycles the background: **Panorama → Dozer Cab → Off**. Off is a black background with just the grid and the screens, the clearest way to judge the depth effect. It's saved as `skybox: 'panorama' | 'dozer' | 'off'` in `prefs.json`.
+- **Scene** (control-center tile) cycles the background: **Panorama → Dozer Cab → Holo Room → Off**. Off is a black background with just the grid and the screens, the clearest way to judge the depth effect. It's saved as `skybox: 'panorama' | 'dozer' | 'room' | 'off'` in `prefs.json`.
+
+### Holo Room (the mine or 3D models on a hologram table)
+
+**Y** (outside the Dozer Cab), or the **Holo Room** tile, puts you in a hall above an alpine valley: a stone wall with a fire, timber fins, a library behind you, and in the middle a sunken well with a projector table. Over the table floats the mine from the Dozer Cab, live: the same trucks, excavator, loader and dozer at the same work, drawn small as a hologram. The desktop screens are put away meanwhile.
+
+- **Drag** the hologram to turn and tilt it (**⌥ drag** slides the ground under the disc), **wheel** to come closer or go back. Each machine has a tag with what it is doing and its speed; the trucks' tags show how full they are. **Click** a machine or its tag, or press **Tab**, to stay with it; **G** goes back to the whole pit.
+- **U** changes between laser lines (contours: a heavy one every 15 m, light ones every 5 m, closer together as you come closer; machines in amber) and the mine as it is.
+- **Q** puts the 3D models on the table instead of the mine (the explode view, turning ring and toolbar work as elsewhere, and what you move there isn't kept). **Q** again brings the mine back, and the models go back to where they were.
+- **N**: dusk or a clear day outside. **E**: the projection off or on (the lamps come up when it is off). **W A S D**: walk (**⇧** faster). **J / L** turn, **I / K** raise or lower the hologram (**⇧** tilts), **Z / ⇧Z** closer or further.
+- Heights are drawn up to 1.45 times too large while the whole pit is shown, as relief models do; from about 1:60 they are true to life.
+
+The hall isn't lit live: `tools/holoroom` models it in Blender and bakes the light of the sky (dusk and day), the lamps and the projection into separate light maps, which the app mixes as the projection comes up and the lamps go down. Its reflections are taken from the room as it is lit at that moment. The picture is computed in high dynamic range with bloom and a film response (`scene/room/RoomPass.ts`). What is still planned for it: [docs/HOLOROOM.md](docs/HOLOROOM.md).
 
 ### Dozer Cab (open-pit mine)
 
