@@ -42,6 +42,7 @@ import {
   viewMaterial,
   waterMaterial,
 } from './roomMaterials';
+import { screenLight } from './screenLight';
 
 /**
  * The holo room: a hall on an alpine terrace with a projector table sunk in its floor. Its geometry is
@@ -106,6 +107,10 @@ export class HoloRoom {
   /** Lamps while the projection is on, against without it. */
   lampsWithHolo = 0.55;
   dayTime: DayTime = 'dusk';
+  /** What isn't in the reflections' picture of the room (it moves about, and is mirrored by itself). */
+  readonly apart = new Group();
+  /** What a panel hung in the hall is made of (Screens). */
+  panel!: MeshStandardMaterial;
   private readonly pmrem: PMREMGenerator;
   private probe: WebGLRenderTarget | null = null;
   private readonly envUsers: MeshStandardMaterial[] = [];
@@ -140,6 +145,7 @@ export class HoloRoom {
       tView: { value: null },
       uViewGain: { value: 1 },
       uNight: { value: 1 },
+      ...screenLight(),
     };
   }
 
@@ -248,6 +254,8 @@ export class HoloRoom {
       else m.material = reflecting(plainMaterial(name, def, tex, u, env));
     }
 
+    this.panel = reflecting(plainMaterial('panel', { tint: [0.050, 0.052, 0.056], rough: 0.36, metal: 0.4 }, tex, u, env));
+    this.scene.add(this.apart);
     this.halo = new Mesh(new RingGeometry(1.87, 2.275, 96, 2).rotateX(Math.PI / 2).translate(0, 3.54, TABLE.z), haloMaterial(file.materials.ring_light, u, 2.0725, 0.07, 1.5));
     this.halo.visible = false;
     this.scene.add(this.halo);
@@ -330,10 +338,14 @@ export class HoloRoom {
       for (const g of this.glass) g.visible = !on;
       if (this.ring) this.ring.visible = !on;
       if (this.halo) this.halo.visible = on;
+      this.apart.visible = !on;
     };
+    const screens = this.uniforms.uScreens.value;
+    this.uniforms.uScreens.value = 0;
     swap(true);
     const next = this.pmrem.fromScene(this.scene, 0, 0.05, 200, { size: 256, position: PROBE });
     swap(false);
+    this.uniforms.uScreens.value = screens;
     const old = this.probe;
     this.probe = next;
     for (const m of this.envUsers) m.envMap = next.texture;

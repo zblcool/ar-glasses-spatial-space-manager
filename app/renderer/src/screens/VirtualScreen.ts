@@ -76,7 +76,10 @@ export class VirtualScreen {
   private selected = false;
   private active = false;
   private hover = false;
+  private hung = false;
   icon: IconName = 'display';
+  /** Keeps the layout within the place the screen is in (the holo room's walls); must leave one that fits as it is. */
+  fit: ((l: ScreenLayout) => void) | null = null;
 
   constructor(
     public layout: ScreenLayout,
@@ -132,6 +135,18 @@ export class VirtualScreen {
     this.refreshChrome();
   }
 
+  /** Hung in the holo room: the hall draws the screen itself (scene/room/Screens.ts); its name shows only when it is pointed at or selected. */
+  setHung(on: boolean): void {
+    this.hung = on;
+    this.content.visible = this.border.visible = !on;
+    this.refreshChrome();
+  }
+
+  /** How it is marked just now: the cursor is on its display, it is selected, or pointed at. */
+  get mark(): 'active' | 'selected' | 'hover' | null {
+    return this.active ? 'active' : this.selected ? 'selected' : this.hover ? 'hover' : null;
+  }
+
   /** The real cursor is on this screen's display. */
   setActive(on: boolean): void {
     if (on === this.active) return;
@@ -178,6 +193,7 @@ export class VirtualScreen {
     m.color.copy(this.active ? BORDER_ACTIVE : this.selected ? BORDER_SELECTED : BORDER_IDLE);
     m.opacity = this.active ? 0.85 : this.selected ? 0.7 : this.hover ? 0.35 : 0.1;
     for (const h of this.handles) h.visible = this.selected || this.hover;
+    this.pill.visible = !this.hung || this.mark !== null;
     this.apply();
   }
 
@@ -211,6 +227,7 @@ export class VirtualScreen {
     l.distance = MathUtils.clamp(l.distance, LIMITS.minDistance, LIMITS.maxDistance);
     l.pitch = MathUtils.clamp(l.pitch, -LIMITS.maxPitch, LIMITS.maxPitch);
     l.yaw = ((((l.yaw + 180) % 360) + 360) % 360) - 180;
+    this.fit?.(l);
 
     // Face the workspace origin, in workspace-local space (independent of how the workspace is rotated).
     this.group.position.copy(directionFromAngles(l.yaw, l.pitch)).multiplyScalar(l.distance);

@@ -29,6 +29,7 @@ export class GroundLayer {
   readonly uniforms: Record<string, IUniform> = {
     tMine: { value: null },
     tMineDepth: { value: null },
+    tRoomDepth: { value: null },
     uPx: { value: new Vector2() },
     uDiscFromMine: { value: new Matrix4() },
     uRoomFromDisc: { value: new Matrix4() },
@@ -67,13 +68,15 @@ void main() {
 }`;
 
 const FRAGMENT = /* glsl */ `
-uniform sampler2D tMine; uniform sampler2D tMineDepth; uniform vec2 uPx; uniform mat4 projectionMatrix; uniform float uTime; uniform float uShow; uniform float uNow; uniform float uRim;
+uniform sampler2D tMine; uniform sampler2D tMineDepth; uniform sampler2D tRoomDepth; uniform vec2 uPx; uniform mat4 projectionMatrix; uniform float uTime; uniform float uShow; uniform float uNow; uniform float uRim;
 varying float vSide; varying float vLeft; varying float vAt; varying vec2 vDisc; varying float vHalf; varying vec4 vLook; varying float vStrength;
 float away(float z) { float a = projectionMatrix[2][2], b = projectionMatrix[3][2]; return b / (z * 2.0 - 1.0 + a); }
 void main() {
   float r = length(vDisc);
   if (r > ${DISC_R.toFixed(3)}) discard;
   vec2 uv = gl_FragCoord.xy * uPx;
+  // (Something of the room stands before it: a screen's panel, seen from behind.)
+  if (texture2D(tRoomDepth, uv).r < gl_FragCoord.z) discard;
   // Behind the ground (a bench's edge, a wall) it shows through, faintly.
   float hidden = texture2D(tMine, uv).a > 0.05 ? smoothstep(0.012, 0.05, away(gl_FragCoord.z) - away(texture2D(tMineDepth, uv).r)) : 0.0;
   // Arrows, running on.

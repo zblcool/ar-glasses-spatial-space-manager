@@ -604,7 +604,10 @@ vec3 seen(vec3 o, vec3 d, float soft, float laser) {
 }
 
 void main() {
-  vec3 c = texture2D(tRoom, vUv).rgb;
+  vec4 room = texture2D(tRoom, vUv);
+  vec3 c = room.rgb;
+  // How much of the room is still seen (RoomPass: its alpha says what is shown as it is).
+  float through = 1.0;
   float dRoom = texture2D(tRoomDepth, vUv).r;
   vec3 o = at(vUv, 0.0);
   vec3 rd = normalize(at(vUv, 1.0) - o);
@@ -752,6 +755,7 @@ void main() {
     float rim = 1.0 - smoothstep(uR - 0.004, uR, rm);
     float body = mix(1.0, mix(0.90, 1.0, thing), laser);
     c = mix(c, col, rim * body);
+    through *= 1.0 - rim * body;
   }
 
   if (wall) {
@@ -768,7 +772,9 @@ void main() {
     vec3 col = mix(rock, curtain, laserSide);
     float edge = 1.0 - smoothstep(0.6, 1.9, below / clamp(fwidth(pw.y), 1e-5, 0.006));
     col += mix(vec3(0.10, 0.30, 0.34), vec3(0.50, 1.60, 1.75), max(laserSide, uScanning)) * edge;
-    c = mix(c, col, mix(0.985, mix(0.22, 0.84, k * k), laserSide));
+    float solid = mix(0.985, mix(0.22, 0.84, k * k), laserSide);
+    c = mix(c, col, solid);
+    through *= 1.0 - solid;
   }
   // The scan itself: a sheet of light at its height.
   if (uScanning > 0.0) {
@@ -784,6 +790,6 @@ void main() {
   }
   // The ring passes in front of the near side.
   if (planeSeen && (wall || ground) && r > uR && tPlane < (wall ? tw : tm)) c += RING * (ring * 0.6 + bearing * 0.5) * up;
-  gl_FragColor = vec4(c, 1.0);
+  gl_FragColor = vec4(c, 1.0 - (1.0 - room.a) * through);
 }
 `;

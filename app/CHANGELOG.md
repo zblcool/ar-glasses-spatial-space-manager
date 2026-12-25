@@ -6,8 +6,11 @@ the git log and in the README.
 
 ## 0.2.0 — 2026-12-21
 
-- The Holo Room (Y): a hall above a valley with a hologram table; the live mine over it in laser lines or as it is, or your 3D models. The hologram is scanned up out of its table, mirrored in the glass and the floor, and each kind of machine has its colour. A board beside it counts the pit's work live (loads out, trucks in line), and a truck's road is drawn before it. Models stand on a lit turntable there, can be cut open, and show the names of their parts. The hall is furnished, with trees, a terrace garden and a pool, and its firelight moves with the flames.
-- Reviews at the Holo Room's table: an assessed run played back on the hologram with its way over the ground and a number where each point was lost (⇧G), and scenarios laid out round the machine and run there (⇧T), also from the instructor's console. Space stops time, X draws on the ground.
+- The Holo Room (Y): a furnished hall above a valley, with trees, a pool and a fire, and a hologram table in it. Over the table: the live mine, in laser lines or as it is, or your 3D models.
+- On its table each kind of machine has its colour and a tag; a board counts the pit's work live (loads out, trucks in line), and a truck's road is drawn before it.
+- 3D models stand on a lit turntable there, can be cut open, and show the names of their parts.
+- Reviews at the table: an assessed run played back on the hologram, a number where each point was lost (⇧G), and scenarios laid out round the machine and run there (⇧T). Space stops time, X draws on the ground.
+- Your screens in the Holo Room (⇧Q): let down from the ceiling behind the table, to work with the hologram in view. They hang where you put them, apart from their places in the open workspace.
 - STL and PLY files open (they failed before), and stand upright.
 - An installer for Windows (Setup.exe: Start menu, uninstall from Settings) and a disk image for macOS, made by `npm run package`.
 - A first-run card: the version, where your trainees and settings are kept, the crash log; after an update, what's new.

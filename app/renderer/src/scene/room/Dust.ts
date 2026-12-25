@@ -1,4 +1,4 @@
-import { AdditiveBlending, BufferAttribute, BufferGeometry, type IUniform, Points, Scene, ShaderMaterial, Vector2, Vector3 } from 'three';
+import { BufferAttribute, BufferGeometry, CustomBlending, DstAlphaFactor, type IUniform, OneFactor, Points, Scene, ShaderMaterial, Vector2, Vector3, ZeroFactor } from 'three';
 import { TABLE } from './HoloRoom';
 
 /** Dust in the hall's air round the projection: seen only where its light falls on it, rising slowly. Drawn over the finished hologram, behind what stands in front of it. */
@@ -41,7 +41,12 @@ export class Dust {
       new ShaderMaterial({
         uniforms: this.uniforms,
         transparent: true,
-        blending: AdditiveBlending,
+        // (Light added, but not over what a screen shows: RoomPass, whose alpha says so and stays as it is.)
+        blending: CustomBlending,
+        blendSrc: DstAlphaFactor,
+        blendDst: OneFactor,
+        blendSrcAlpha: ZeroFactor,
+        blendDstAlpha: OneFactor,
         depthTest: false,
         depthWrite: false,
         toneMapped: false,

@@ -2,7 +2,7 @@
 // Chromium, stop the server; exits non-zero if anything failed.
 //
 //   what:  keys · journey · haul (default: all three, in that order; haul: the three loads, then the queue and berm rules)
-//          or journey sections: rules · realism · drills · excavator · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · room · review · stage · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
+//          or journey sections: rules · realism · drills · excavator · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · room · review · hung · stage · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 //   --url=http://localhost:5173/   use a dev server that is already running instead of starting one
 //   VOW_HAUL_CYCLES=1              fewer loads in the haul test (default 3)
 //   VOW_TEST_GPU=1                 WebGL on the GPU instead of SwiftShader

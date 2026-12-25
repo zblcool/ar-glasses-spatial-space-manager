@@ -24,6 +24,8 @@ export class Pane {
   /** What can be pressed, as last drawn. */
   areas: Area[] = [];
   protected hot: string | null = null;
+  /** Something in the hall stands before it. */
+  behind = false;
   protected readonly g: CanvasRenderingContext2D;
   protected readonly map: CanvasTexture;
   protected readonly mesh: Mesh<PlaneGeometry, MeshBasicMaterial>;
@@ -45,7 +47,17 @@ export class Pane {
   }
 
   get visible(): boolean {
+    return this.mesh.visible && !this.behind;
+  }
+
+  /** Up, whether or not something stands before it. */
+  get showing(): boolean {
     return this.mesh.visible;
+  }
+
+  /** Its middle (room frame). */
+  get middle(): Vector3 {
+    return this.mesh.position;
   }
 
   /** Come up or go, over about a third of a second; is any of it to be seen? */
@@ -91,7 +103,7 @@ export class Pane {
 
   /** Where a ray (room frame) meets the pane, and what is there. */
   pick(ray: Ray): { at: Vector3; id: string | null; x: number; y: number } | null {
-    if (!this.mesh.visible) return null;
+    if (!this.visible) return null;
     const m = this.mesh;
     m.updateMatrixWorld();
     const n = new Vector3(0, 0, 1).transformDirection(m.matrixWorld);
@@ -121,7 +133,7 @@ export class Pane {
   }
 
   render(renderer: Drawer, cam: PerspectiveCamera): void {
-    if (!this.mesh.visible) return;
+    if (!this.visible) return;
     const auto = renderer.autoClear;
     renderer.autoClear = false;
     renderer.render(this.scene, cam);

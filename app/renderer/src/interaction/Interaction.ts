@@ -1,4 +1,4 @@
-import { Camera, Plane, Quaternion, type Ray, Raycaster, Vector2, Vector3 } from 'three';
+import { Camera, Matrix4, Plane, Quaternion, Ray, Raycaster, Vector2, Vector3 } from 'three';
 import type { ModelGallery } from '../models/ModelGallery';
 import { isSlider, type ModelHit, type ModelObject, type ToolbarItem, type ToolbarSlider } from '../models/ModelObject';
 import type { MockHead } from '../pose/MockHead';
@@ -158,6 +158,8 @@ export class Interaction {
   private mouseAt = -Infinity;
   /** The current pick is the hand's: snap to targets nearby. */
   private assist = false;
+  /** ... and it is the hand's at all (aimed by the head or the fingertip). */
+  private coarse = false;
   /** Hand reach at the press, and the held screen's distance then (push / pull). */
   private reach0 = 0;
   private reachNow = 0;
@@ -226,7 +228,8 @@ export class Interaction {
 
   /** What the ray is on; for the hand, snapped to a pressable target nearby if it's on none. */
   private pick(): Hit | null {
-    const hit = this.pickRaw();
+    let hit = this.pickRaw();
+    if (hit && this.behindStage(hit)) hit = null;
     if (!this.assist || this.pressable(hit)) return hit;
     return this.snap() ?? hit;
   }
@@ -269,7 +272,7 @@ export class Interaction {
       const h = this.raycaster.intersectObject(this.panel.mesh, false)[0];
       if (h?.uv && this.panel.isButton(h.uv)) return { kind: 'panel', uv: h.uv, point: h.point };
     }
-    const targets = this.screens.shown.flatMap((s) => [...s.handles.filter((h) => h.visible), s.pill]);
+    const targets = this.screens.shown.flatMap((s) => [...s.handles, s.pill]).filter((o) => o.visible);
     const hit = this.raycaster.intersectObjects(targets, false)[0];
     if (hit) {
       const ud = hit.object.userData;
@@ -289,7 +292,8 @@ export class Interaction {
       const h = this.raycaster.intersectObject(this.panel.mesh, false)[0];
       if (h?.uv) return { kind: 'panel', uv: h.uv, point: h.point };
     }
-    const targets = this.screens.shown.flatMap((s) => [...s.handles.filter((h) => h.visible), s.pill, s.content]);
+    // (In the holo room the hall draws a screen's content, so that isn't visible itself.)
+    const targets = this.screens.shown.flatMap((s) => [...[...s.handles, s.pill].filter((o) => o.visible), s.content]);
     const hit = this.raycaster.intersectObjects(targets, false)[0];
     const m = this.models.pick(this.raycaster);
     // A model's pill and toolbar draw on top of everything; its body competes by distance.
@@ -309,7 +313,15 @@ export class Interaction {
   pickCenter(): VirtualScreen | null {
     this.raycaster.setFromCamera(new Vector2(0, 0), this.camera);
     const h = this.pickRaw();
-    return h?.kind === 'screen' ? h.screen : null;
+    return h?.kind === 'screen' && !this.behindStage(h) ? h.screen : null;
+  }
+
+  /** Is it a screen where the pointer meets something on the stage first (the hologram, a machine's tag)? */
+  private behindStage(hit: Hit): boolean {
+    if (hit.kind !== 'screen' || !this.stage) return false;
+    const ray = this.raycaster.ray;
+    const at = this.stage.over(ray, this.coarse);
+    return !!at && at.distanceTo(ray.origin) < hit.point.distanceTo(ray.origin);
   }
 
   /** The display shown on a screen, if it is streaming. */
@@ -318,11 +330,18 @@ export class Interaction {
     return src instanceof DisplayCaptureSource && src.live ? src.displayId : null;
   }
 
-  /** Ray direction in workspace space (screens live there; it may follow the head). */
-  private localAngles(): { yaw: number; pitch: number } {
-    const inv = this.screens.workspace.getWorldQuaternion(new Quaternion()).invert();
-    return anglesFromDirection(this.raycaster.ray.direction.clone().applyQuaternion(inv));
+  /**
+   * Where the ray points to at that distance from the workspace's middle, in its angles (screens live there; it may
+   * follow the head). For a viewer at the middle that is the ray's direction; the holo room is walked about in.
+   */
+  private localAngles(distance: number): { yaw: number; pitch: number } {
+    const ws = this.screens.workspace;
+    const ray = this.localRay.copy(this.raycaster.ray).applyMatrix4(new Matrix4().compose(ws.position, ws.quaternion, ws.scale).invert());
+    const b = ray.origin.dot(ray.direction);
+    const c = ray.origin.lengthSq() - distance * distance;
+    return anglesFromDirection(ray.at(Math.max(0, -b + Math.sqrt(Math.max(0, b * b - c))), new Vector3()));
   }
+  private readonly localRay = new Ray();
 
   private setHovered(s: VirtualScreen | null): void {
     if (s === this.hovered) return;
@@ -462,7 +481,8 @@ export class Interaction {
 
   private press(src: PointerSource, s: PointerSample): void {
     this.active = src;
-    this.assist = src === 'hand' && this.handAim === 'gaze';
+    this.coarse = src === 'hand';
+    this.assist = this.coarse && this.handAim === 'gaze';
     this.downAt = { x: s.x, y: s.y };
     this.setRay(s);
     const hit = this.pick();
@@ -484,7 +504,7 @@ export class Interaction {
         // (On the holo room's stage it stays on its plate: any drag turns it.)
         this.drag = { kind: 'model-rotate', model: m, x: s.x, y: s.y, ndc: s.ndc.clone(), reach: 0 };
       } else {
-        const ray = this.localAngles();
+        const ray = this.localAngles(m.layout.distance);
         this.drag = { kind: 'model-move', model: m, dYaw: m.layout.yaw - ray.yaw, dPitch: m.layout.pitch - ray.pitch };
       }
     } else if (hit) {
@@ -499,7 +519,7 @@ export class Interaction {
         this.drag = { kind: 'resize', screen, plane, grab: new Vector2(Math.abs(local.x), Math.abs(local.y)), w0: screen.layout.width, h0: screen.layout.height };
         screen.showSize();
       } else {
-        const ray = this.localAngles();
+        const ray = this.localAngles(screen.layout.distance);
         const dYaw = screen.layout.yaw - ray.yaw;
         const dPitch = screen.layout.pitch - ray.pitch;
         const pressToEnter = hit.part === 'content' && !alt && this.liveDisplay(screen) !== null;
@@ -507,7 +527,7 @@ export class Interaction {
           ? { kind: 'press', screen, x, y, dYaw, dPitch }
           : { kind: 'move', screen, dYaw, dPitch };
       }
-    } else if (this.stage?.over(this.raycaster.ray, src === 'hand')) {
+    } else if (this.stage?.over(this.raycaster.ray, this.coarse)) {
       this.drag = { kind: 'stage', ndc: s.ndc.clone(), reach: 0 };
     } else if (this.mock.enabled) {
       this.drag = { kind: 'look', x: s.x, y: s.y };
@@ -519,13 +539,14 @@ export class Interaction {
     if (this.active && this.active !== src) return;
     if (src === 'mouse') this.cursor.setStyle('dot');
     this.lastSource = src;
-    this.assist = src === 'hand' && this.handAim === 'gaze';
+    this.coarse = src === 'hand';
+    this.assist = this.coarse && this.handAim === 'gaze';
     this.setRay(s);
     const d = this.drag;
     if (!d || d.kind === 'panel' || d.kind === 'model-button') {
       const hit = this.pick();
       if (hit) this.stage?.leave();
-      const under = hit?.point ?? this.stage?.over(this.raycaster.ray, src === 'hand') ?? null;
+      const under = hit?.point ?? this.stage?.over(this.raycaster.ray, this.coarse) ?? null;
       this.cursor.place(this.camera, under, this.raycaster.ray.direction);
       this.panel.hover(hit?.kind === 'panel' ? hit.uv : null);
       this.setHovered(hit?.kind === 'screen' ? hit.screen : null);
@@ -535,7 +556,7 @@ export class Interaction {
 
     if (d.kind === 'model-move') {
       const m = d.model;
-      const ray = this.localAngles();
+      const ray = this.localAngles(m.layout.distance);
       m.layout.yaw = ray.yaw + d.dYaw;
       m.layout.pitch = ray.pitch + d.dPitch;
       if (this.pushing(src)) {
@@ -605,7 +626,7 @@ export class Interaction {
       d.y = s.y;
       this.cursor.hide();
     } else if (d.kind === 'move') {
-      const ray = this.localAngles();
+      const ray = this.localAngles(d.screen.layout.distance);
       d.screen.layout.yaw = ray.yaw + d.dYaw;
       d.screen.layout.pitch = ray.pitch + d.dPitch;
       if (this.pushing(src)) {
@@ -649,7 +670,8 @@ export class Interaction {
     const wasClick = !!this.downAt && Math.hypot(s.x - this.downAt.x, s.y - this.downAt.y) < this.slop();
     const d = this.drag;
     this.setRay(s);
-    this.assist = this.active === 'hand' && this.handAim === 'gaze';
+    this.coarse = this.active === 'hand';
+    this.assist = this.coarse && this.handAim === 'gaze';
 
     if (d?.kind === 'panel' && wasClick) {
       const hit = this.pick();
@@ -691,7 +713,7 @@ export class Interaction {
   }
 
   private onWheel = (e: WheelEvent): void => {
-    this.assist = false;
+    this.assist = this.coarse = false;
     this.setRay(this.mouseSample(e));
     const hit = this.pick();
     if (hit?.kind === 'model') {
@@ -913,7 +935,8 @@ export const HELP: Array<[string, string]> = [
   ['T', 'cinema: send screen far away, huge'],
   ['V', 'see-through: camera → outlines only → off'],
   ['B', 'Dozer Cab: sit in a dozer at an open-pit mine (the screens are put away) · B again: panorama'],
-  ['Y', 'Holo Room: a hall with a hologram table, the live mine on it (the screens are put away) · Y again: panorama'],
+  ['Y', 'Holo Room: a hall with a hologram table, the live mine on it (the screens are put away: ⇧Q) · Y again: panorama'],
+  ['⇧Q', 'Holo Room: your screens let down behind the table / drawn up again · click, drag, corner and wheel as elsewhere; their places there are kept apart'],
   ['drag  wheel', 'Holo Room: turn / tilt the hologram (⌥ drag: slide it) · closer / further · click a machine or its tag: stay with it'],
   ['W A S D', 'Holo Room: walk (⇧ faster) · J/L turn · I/K raise / lower (⇧ tilt) · Z/⇧Z closer / further'],
   ['U  G  Tab  T', 'Holo Room: laser / as it is · the whole pit again · next machine · the board with the pit’s work'],

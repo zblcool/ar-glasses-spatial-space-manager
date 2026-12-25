@@ -31,6 +31,10 @@ import type { HoloRoom } from './HoloRoom';
  * Draws the holo room for one eye, in high dynamic range: the room, the live mine into a picture of its
  * own, the two put together as a hologram over the table, the glow of what is bright, then the film
  * response (AgX, as the light was judged in Blender) onto the screen.
+ *
+ * What the computer's screens in the hall show (Screens) isn't put through the film response: letters
+ * on white are to look as on any screen. The pictures' alpha says how much of a pixel is theirs: 0 all
+ * of it, 1 none (what comes in front of it raises it again).
  */
 
 /** Glow: how much of the blurred picture is mixed in, over how many halvings. */
@@ -114,12 +118,16 @@ varying vec2 vUv; uniform sampler2D tHdr; uniform sampler2D tGlow; uniform float
 #include <tonemapping_pars_fragment>
 float n1(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void main() {
-  vec3 c = mix(texture2D(tHdr, vUv).rgb, texture2D(tGlow, vUv).rgb, uGlow);
+  vec4 at = texture2D(tHdr, vUv);
+  vec3 c = mix(at.rgb, texture2D(tGlow, vUv).rgb, uGlow);
   c = AgXToneMapping(max(c, vec3(0.0)));
   c = mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
   // A little more contrast and colour, as Blender's "medium high contrast" look has.
   c = mix(c, c * c * (3.0 - 2.0 * c), 0.42);
   c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, 1.12);
+  vec3 s = clamp(at.rgb, 0.0, 1.0);
+  s = mix(s * 12.92, 1.055 * pow(max(s, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, s));
+  c = mix(c, s, clamp(1.0 - at.a, 0.0, 1.0));
   gl_FragColor = vec4(c + (n1(gl_FragCoord.xy) - 0.5) / 255.0, 1.0);
 }`,
     );
@@ -234,6 +242,7 @@ void main() {
       if (lines) {
         lines.uniforms.tMine.value = u.tMine.value;
         lines.uniforms.tMineDepth.value = u.tMineDepth.value;
+        lines.uniforms.tRoomDepth.value = u.tRoomDepth.value;
         lines.uniforms.uPx.value.copy(u.uPx.value);
         r.render(lines.scene, cam);
       }

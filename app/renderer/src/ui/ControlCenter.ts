@@ -24,6 +24,7 @@ export type ControlAction =
   | { kind: 'dozer' }
   | { kind: 'room' }
   | { kind: 'cinema' }
+  | { kind: 'roomScreens' }
   | { kind: 'seeThrough' }
   | { kind: 'model' }
   | { kind: 'explode' }
@@ -50,6 +51,8 @@ export interface ControlState {
   skybox: Prefs['skybox'];
   /** A screen is in cinema mode. */
   cinema: boolean;
+  /** The screens are let down in the Holo Room. */
+  roomScreens: boolean;
   /** See-through on, and what it shows (e.g. "Glasses cam", "Starting…"). */
   seeThrough: boolean;
   seeThroughLine: string;
@@ -201,7 +204,8 @@ export class ControlCenter {
       ['Scenery', s.ambient ? 'Animated' : 'Still', 'ambient', { kind: 'ambient' }, s.ambient],
       ['Scene', { panorama: 'Panorama', dozer: 'Dozer Cab', room: 'Holo Room', off: 'Off' }[s.skybox], s.skybox === 'dozer' ? 'dozer' : 'sky', { kind: 'skybox' }, s.skybox !== 'off'],
       ['Grid', s.grid ? 'On' : 'Off', 'grid', { kind: 'grid' }, s.grid],
-      ['Cinema', s.cinema ? 'On' : 'Off', 'cinema', { kind: 'cinema' }, s.cinema],
+      // (The hall has room for the screens, not for a cinema: its button is theirs there.)
+      s.skybox === 'room' ? ['Screens', s.roomScreens ? 'In the hall' : 'Drawn up', 'display', { kind: 'roomScreens' }, s.roomScreens] : ['Cinema', s.cinema ? 'On' : 'Off', 'cinema', { kind: 'cinema' }, s.cinema],
       ['See-through', s.seeThroughLine, 'eye', { kind: 'seeThrough' }, s.seeThrough],
       ['3D Model', s.modelLine, 'cube', { kind: 'model' }, s.model],
       ['Explode', s.explode ? 'Apart' : 'Assembled', 'explode', { kind: 'explode' }, s.explode],

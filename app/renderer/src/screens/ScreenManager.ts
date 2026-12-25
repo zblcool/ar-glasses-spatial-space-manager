@@ -14,6 +14,17 @@ const GAP_DEG = 3;
 interface SavedLayout {
   version: number;
   screens: ScreenLayout[];
+  /** Where they hang in the holo room. */
+  room?: ScreenLayout[];
+}
+
+/** A place the screens are in, other than the open space round the viewer: they have another arrangement there, kept apart. */
+export interface ScreenPlace {
+  readonly key: 'room';
+  /** Keep a layout inside it. */
+  fit(l: ScreenLayout): void;
+  /** Where the next screen without a spot of its own goes, clear of those `taken`. */
+  put(aspect: number, taken: readonly ScreenLayout[]): Pick<ScreenLayout, 'yaw' | 'pitch' | 'distance' | 'width' | 'height'>;
 }
 
 interface ScreenSpec {
@@ -39,7 +50,8 @@ export class ScreenManager {
   /** Parent of all screens; the anchor mode (spatial / smooth follow / head-locked) moves it. */
   readonly workspace = new Group();
   readonly screens: VirtualScreen[] = [];
-  private saved = new Map<string, ScreenLayout>();
+  private readonly layouts = { free: new Map<string, ScreenLayout>(), room: new Map<string, ScreenLayout>() };
+  private place: ScreenPlace | null = null;
   private selectedId: string | null = null;
   private saveTimer: number | null = null;
   private listeners = new Set<() => void>();
@@ -50,11 +62,49 @@ export class ScreenManager {
   async init(): Promise<void> {
     const raw = (await vow.loadLayout()) as Partial<SavedLayout> | null;
     const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
-    for (const s of Array.isArray(raw?.screens) ? raw.screens : []) {
-      if (s && typeof s.id === 'string' && num(s.yaw) && num(s.pitch) && num(s.distance) && num(s.width) && num(s.height)) {
-        this.saved.set(s.id, { ...s, aspectLocked: s.aspectLocked !== false });
+    for (const [to, from] of [[this.layouts.free, raw?.screens], [this.layouts.room, raw?.room]] as const) {
+      for (const s of Array.isArray(from) ? from : []) {
+        if (s && typeof s.id === 'string' && num(s.yaw) && num(s.pitch) && num(s.distance) && num(s.width) && num(s.height)) {
+          to.set(s.id, { ...s, aspectLocked: s.aspectLocked !== false });
+        }
       }
     }
+  }
+
+  /** The kept arrangement of the place the screens are in. */
+  private get saved(): Map<string, ScreenLayout> {
+    return this.layouts[this.place?.key ?? 'free'];
+  }
+
+  /** Into another place (null: round the viewer again), each screen to its spot there. */
+  setPlace(place: ScreenPlace | null): void {
+    if (place === this.place) return;
+    for (const s of this.screens) this.saved.set(s.id, { ...s.layout });
+    this.place = place;
+    const specs = this.lastState ? this.specsFor(this.lastState) : [];
+    const fresh: VirtualScreen[] = [];
+    for (const s of this.screens) {
+      const aspect = specs.find((x) => x.key === s.id)?.aspect ?? s.aspect;
+      const saved = this.saved.get(s.id);
+      s.layout = saved ? { ...saved } : this.newLayout(s.id, aspect);
+      this.settle(s);
+      s.fitAspect(aspect);
+      if (!saved) fresh.push(s);
+    }
+    if (fresh.length) {
+      this.placeDefaults(fresh, specs);
+      this.changed();
+    } else this.emit();
+  }
+
+  /** Bound by the place the screens are in, and drawn as they are there. */
+  private settle(s: VirtualScreen): void {
+    s.fit = this.place ? (l) => this.place?.fit(l) : null;
+    s.setHung(!!this.place);
+  }
+
+  private newLayout(id: string, aspect: number): ScreenLayout {
+    return { id, yaw: 0, pitch: 0, distance: DEFAULT_DISTANCE, width: DEFAULT_HEIGHT * aspect, height: DEFAULT_HEIGHT, aspectLocked: true };
   }
 
   get selected(): VirtualScreen | null {
@@ -118,10 +168,8 @@ export class ScreenManager {
       let screen = this.screens.find((s) => s.id === spec.key);
       if (!screen) {
         const saved = this.saved.get(spec.key);
-        const layout: ScreenLayout = saved
-          ? { ...saved }
-          : { id: spec.key, yaw: 0, pitch: 0, distance: DEFAULT_DISTANCE, width: DEFAULT_HEIGHT * spec.aspect, height: DEFAULT_HEIGHT, aspectLocked: true };
-        screen = new VirtualScreen(layout, spec.source());
+        screen = new VirtualScreen(saved ? { ...saved } : this.newLayout(spec.key, spec.aspect), spec.source());
+        this.settle(screen);
         screen.icon = spec.icon;
         screen.group.visible = !this.suspended;
         this.screens.push(screen);
@@ -160,17 +208,17 @@ export class ScreenManager {
 
   async save(): Promise<void> {
     for (const s of this.screens) this.saved.set(s.id, { ...s.layout });
-    const data: SavedLayout = { version: 2, screens: [...this.saved.values()] };
+    const data: SavedLayout = { version: 2, screens: [...this.layouts.free.values()], room: [...this.layouts.room.values()] };
     await vow.saveLayout(data);
   }
 
-  /** Forget all saved positions and lay the current screens out again. */
+  /** Forget the saved positions (in the place the screens are in) and lay the current screens out again. */
   reset(): void {
     this.saved.clear();
     const specs = this.lastState ? this.specsFor(this.lastState) : [];
     for (const s of this.screens) {
       const spec = specs.find((x) => x.key === s.id);
-      s.layout = { id: s.id, yaw: 0, pitch: 0, distance: DEFAULT_DISTANCE, width: DEFAULT_HEIGHT * (spec?.aspect ?? s.aspect), height: DEFAULT_HEIGHT, aspectLocked: true };
+      s.layout = this.newLayout(s.id, spec?.aspect ?? s.aspect);
     }
     this.placeDefaults([...this.screens], specs);
     this.changed();
@@ -250,12 +298,21 @@ export class ScreenManager {
    * placed (e.g. ones the user moved).
    */
   private placeDefaults(fresh: VirtualScreen[], specs: ScreenSpec[]): void {
+    const ordered = [...fresh].sort((a, b) => specs.findIndex((s) => s.key === a.id) - specs.findIndex((s) => s.key === b.id));
+    if (this.place) {
+      const taken = this.screens.filter((s) => !fresh.includes(s)).map((s) => s.layout);
+      for (const s of ordered) {
+        Object.assign(s.layout, this.place.put(s.aspect, taken));
+        s.apply();
+        taken.push(s.layout);
+      }
+      return;
+    }
     const halfWidth = (s: VirtualScreen) => MathUtils.radToDeg(Math.atan(s.layout.width / 2 / s.layout.distance));
     const occupied: Array<[number, number]> = this.screens
       .filter((s) => !fresh.includes(s) && Math.abs(s.layout.pitch) < 30)
       .map((s) => [s.layout.yaw - halfWidth(s), s.layout.yaw + halfWidth(s)]);
     const free = (lo: number, hi: number) => occupied.every(([a, b]) => hi + GAP_DEG <= a || lo - GAP_DEG >= b);
-    const ordered = [...fresh].sort((a, b) => specs.findIndex((s) => s.key === a.id) - specs.findIndex((s) => s.key === b.id));
     for (const s of ordered) {
       const hw = halfWidth(s);
       let yaw = 0;

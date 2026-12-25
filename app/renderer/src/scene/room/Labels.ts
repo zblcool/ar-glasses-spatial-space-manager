@@ -61,6 +61,8 @@ export class Labels {
   only: (u: FleetUnit) => boolean = () => true;
   /** What else stands over the hologram, to keep clear of. */
   others: readonly Spot[] = [];
+  /** Does something in the hall stand before that point (room frame)? */
+  hidden: (at: Vector3) => boolean = () => false;
   private readonly v = new Vector3();
   private readonly foot = new Vector3();
 
@@ -159,7 +161,11 @@ export class Labels {
       t.at.set(Math.sin(t.x) * Math.cos(t.y), Math.sin(t.y), -Math.cos(t.x) * Math.cos(t.y)).multiplyScalar(t.d).add(eye);
       t.sprite.position.copy(t.at);
       t.sprite.scale.set((h * W) / t.px, h, 1);
-      t.sprite.visible = true;
+      t.sprite.visible = !this.hidden(t.at);
+      if (!t.sprite.visible) {
+        this.pos.copyWithin(i * 6 + 3, i * 6, i * 6 + 3);
+        continue;
+      }
       t.sprite.material.opacity = lit ? 1 : 0.88;
       // Its line comes to its lower edge, as near over the machine as that is.
       const off = Math.max(-0.42, Math.min(0.42, (-turn(t.x - t.x0) * Math.cos(t.y)) / wide));

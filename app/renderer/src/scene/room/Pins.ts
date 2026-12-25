@@ -100,6 +100,9 @@ export class Pins {
     return s;
   }
 
+  /** Does something in the hall stand before that point (room frame)? */
+  hidden: (at: Vector3) => boolean = () => false;
+
   /** Once a frame. `eye`: the viewer (room frame). */
   update(table: HoloTable, eye: Vector3): void {
     this.n = 0;
@@ -136,9 +139,14 @@ export class Pins {
       this.col.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6);
     }
     this.stems.material.color.set('#ffffff');
+    const seen = this.shown.slice(0, this.n).filter((s, i) => {
+      s.sprite.visible = !this.hidden(s.sprite.position);
+      if (!s.sprite.visible) this.pos.copyWithin(i * 6 + 3, i * 6, i * 6 + 3);
+      return s.sprite.visible;
+    });
     // The cards, over all the numbers: what is pointed at, else what happens now.
-    const said = this.shown.slice(0, this.n).filter((s) => s.pin.id === this.hot);
-    if (!said.length) said.push(...this.shown.slice(0, this.n).filter((s) => s.pin.state === 'now').slice(-1));
+    const said = seen.filter((s) => s.pin.id === this.hot);
+    if (!said.length) said.push(...seen.filter((s) => s.pin.state === 'now').slice(-1));
     for (const of of said.slice(0, 1)) {
       const c = this.take(this.cards, cards++, CW, CH, 4);
       c.pin = of.pin;

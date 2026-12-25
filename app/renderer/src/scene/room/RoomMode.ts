@@ -1,6 +1,7 @@
 import { MathUtils, type PerspectiveCamera, Ray, Vector3, type WebGLRenderer } from 'three';
 import type { ModelGallery } from '../../models/ModelGallery';
 import { ModelStage } from '../../models/ModelStage';
+import type { ScreenManager } from '../../screens/ScreenManager';
 import type { MineScene } from '../mine/MineScene';
 import { mineHost } from '../mine/host';
 import { Board } from './Board';
@@ -12,6 +13,7 @@ import { Pen } from './Pen';
 import { Review } from './Review';
 import { RoomPass } from './RoomPass';
 import { RouteLine } from './RouteLine';
+import { DESK, HungScreens } from './Screens';
 
 /** What stands on the table: the live mine, or the 3D models. */
 export type RoomContent = 'mine' | 'models';
@@ -21,6 +23,9 @@ export interface RoomHooks {
   /** The table's content changed: the models are to be put out on its stage, or away. */
   content(c: RoomContent): void;
   models: ModelGallery;
+  /** The computer's screens, and what is to know that they were let down or drawn up. */
+  screens: ScreenManager;
+  changed(): void;
   /** Pick a saved assessed run (null: none picked). */
   openRun(): Promise<unknown>;
   /** The instructor's console, on the laptop. */
@@ -31,6 +36,7 @@ interface Kept {
   day?: DayTime;
   style?: HoloStyle;
   board?: boolean;
+  screens?: boolean;
 }
 
 const STORE = 'vow.room';
@@ -71,6 +77,8 @@ export class RoomMode {
   readonly route = new RouteLine(this.ground);
   readonly review: Review;
   readonly pen: Pen;
+  /** The computer's screens, hung behind the table. */
+  readonly hung: HungScreens;
   /** What was pressed on, by its id (a board's line, a number): a drag from there may be its own. */
   private grip: string | null = null;
   private reviewing = false;
@@ -105,7 +113,12 @@ export class RoomMode {
     this.review = new Review(this.ground, this.board, this.table, { toast: (m) => hooks.toast(m), openRun: () => hooks.openRun() });
     this.pen = new Pen(this.ground);
     this.labels.only = this.review.tags;
-    if (mineHost.quality === 'lite') this.pass.samples = 2;
+    const lite = mineHost.quality === 'lite';
+    if (lite) this.pass.samples = 2;
+    this.hung = new HungScreens(renderer, room.panel, lite ? null : room.uniforms);
+    this.hung.up = !!kept.screens;
+    room.apart.add(this.hung.group);
+    this.labels.hidden = this.review.pins.hidden = (at) => this.hung.hides(this.eye, at);
     this.kept = kept;
     if (kept.style === 'real') this.table.setStyle('real');
     this.board.on = kept.board !== false;
@@ -129,6 +142,7 @@ export class RoomMode {
     this.kept.day = this.room.dayTime;
     this.kept.style = this.table.style;
     this.kept.board = this.board.on;
+    this.kept.screens = this.hung.up;
     mineHost.store.set(STORE, JSON.stringify(this.kept));
   }
 
@@ -147,7 +161,7 @@ export class RoomMode {
       }
       if (!this.shown && !this.greeted) {
         this.greeted = true;
-        this.hooks.toast('Holo Room · drag the hologram: turn and tilt · wheel: closer · click a machine: stay with it · ⇧G: replay a run · ⇧T: scenarios · T: the board · Q: 3D models · H: all keys');
+        this.hooks.toast('Holo Room · drag the hologram: turn and tilt · wheel: closer · click a machine: stay with it · ⇧G: replay a run · ⇧T: scenarios · T: the board · Q: 3D models · ⇧Q: your screens · H: all keys');
       }
     } else if (this.shown) {
       this.held.clear();
@@ -188,6 +202,15 @@ export class RoomMode {
     this.hooks.toast(on ? 'The board: the pit’s work, live · click a machine there to stay with it' : 'The board is put away · T: back');
   }
 
+  /** The computer's screens let down behind the table, or drawn up. */
+  setScreens(on: boolean): void {
+    this.hung.up = on;
+    this.keep();
+    this.settle();
+    this.hooks.changed();
+    this.hooks.toast(on ? 'Your screens hang behind the table · click one: the mouse goes onto it · drag: move · corner or wheel: larger · ⇧Q: draw them up' : 'The screens are drawn up · ⇧Q: let them down');
+  }
+
   /** Is the display's view narrow (the glasses)? */
   get onGlasses(): boolean {
     return this.narrow;
@@ -195,7 +218,7 @@ export class RoomMode {
 
   /** Stand and hold the hologram as suits the display: where one has walked or set it oneself, that stays, unless `again`. */
   private settle(again = false): void {
-    const s = this.narrow ? STANDS.narrow : STANDS.wide;
+    const s = this.hung.up ? DESK : this.narrow ? STANDS.narrow : STANDS.wide;
     this.table.setHome(s.tilt, s.lift, again);
     this.labels.size = this.narrow ? 1.1 : 1;
     this.board.size = this.narrow ? 1.12 : 1;
@@ -206,7 +229,7 @@ export class RoomMode {
     this.board.lower = this.narrow ? 0.2 : 0;
     this.board.aside = this.narrow ? 0.26 : 0;
     if (again) this.walked = false;
-    if (!this.walked) this.want.set(0, EYE_H, this.reviewing ? (this.narrow ? REVIEW_Z.narrow : REVIEW_Z.wide) : s.z);
+    if (!this.walked) this.want.set(0, EYE_H, Math.max(s.z, this.reviewing ? (this.narrow ? REVIEW_Z.narrow : REVIEW_Z.wide) : 0));
   }
 
   /** Once a frame, before the mine's update. */
@@ -228,6 +251,7 @@ export class RoomMode {
     tint.y += ((real ? 0.88 : 1.1) - tint.y) * k;
     tint.z += ((real ? 0.7 : 1.3) - tint.z) * k;
     this.room.holo += (up - this.room.holo) * (1 - Math.exp(-dt * 2.4));
+    this.hung.update(dt, this.hooks.screens.shown);
     this.room.update(dt);
     this.eye.copy(head.position).applyMatrix4(m);
     this.ground.update(dt, this.table, this.eye);
@@ -244,6 +268,7 @@ export class RoomMode {
     this.labels.update(dt, this.table, this.eye);
     this.board.held = !!this.attached?.hold;
     this.board.update(dt, this.table, this.eye);
+    for (const p of [this.board, this.review.strip]) p.behind = p.showing && this.hung.hides(this.eye, p.middle);
     this.stage.on = this.content === 'models';
     this.stage.update(dt, this.v.set(TABLE.x, TABLE.y, TABLE.z), this.stand, head.position, Math.atan(Math.tan(MathUtils.degToRad(head.fov) / 2) * head.aspect), this.hooks.models.items, this.room.environment);
     this.route.update(dt, this.table, this.table.on ? (this.hot ?? this.table.followed) : null);
@@ -325,6 +350,7 @@ export class RoomMode {
       this.settle(true);
     } else if (models && k === 'tab') this.hooks.models.touchNext(e.shiftKey ? -1 : 1);
     else if (k === 'u') this.setStyle(this.table.style === 'laser' ? 'real' : 'laser');
+    else if (k === 'q' && e.shiftKey) this.setScreens(!this.hung.up);
     else if (k === 'q') this.setContent(this.content === 'mine' ? 'models' : 'mine');
     else if (k === 'n') void this.setDay(this.room.dayTime === 'dusk' ? 'day' : 'dusk');
     else if (!models && k === 'g' && e.shiftKey) void this.review.run();
@@ -440,8 +466,8 @@ export class RoomMode {
     if (line) return line.at.sub(this.stand);
     // (On a tag, at the tag's own distance: else each eye sees the cursor beside it.)
     if (id && off > 0) return r.at(off, new Vector3()).sub(this.stand);
-    const at = this.table.hit(r);
-    if (at) return at.applyMatrix4(this.table.roomFromDisc).sub(this.stand);
+    const at = this.table.hit(r)?.applyMatrix4(this.table.roomFromDisc);
+    if (at && !this.hung.hides(r.origin, at)) return at.sub(this.stand);
     return id ? r.at(this.eye.distanceTo(this.v.set(TABLE.x, TABLE.y + 1, TABLE.z)), new Vector3()).sub(this.stand) : null;
   }
 

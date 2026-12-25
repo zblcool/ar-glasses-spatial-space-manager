@@ -11,6 +11,7 @@ import {
   Vector3,
   type Vector4,
 } from 'three';
+import { type ScreenLight, SCREENS_GLSL } from './screenLight';
 
 /** How wide the window picture is (degrees), its shape, and where its horizon lies (from the top): tools/holoroom/exterior.py. */
 export const VIEW_SPAN = (136 * Math.PI) / 180;
@@ -37,7 +38,7 @@ export interface MaterialDef {
 export type Atlas = 'shell' | 'detail';
 
 /** What every material of the room reads: the light groups' strengths, the reflections, the time. */
-export interface RoomUniforms {
+export interface RoomUniforms extends ScreenLight {
   /** Sky, lamps, projection: how much of each baked light. */
   uMixSky: IUniform<Vector3>;
   uMixLamps: IUniform<Vector3>;
@@ -138,6 +139,7 @@ const LIGHTS = /* glsl */ `
   #ifdef USE_ROUGHNESSMAP
     cavity = texture2D(roughnessMap, vRoughnessMapUv).r;
   #endif
+  vec3 mirrored = vec3(0.0);
   #if defined(USE_ENVMAP) && defined(ENVMAP_TYPE_CUBE_UV)
     #ifdef USE_NORMALMAP
       // The baked light falls on the plain surface: its grain is lit by how the room's light turns with it.
@@ -147,8 +149,13 @@ const LIGHTS = /* glsl */ `
     #endif
     float here = dot(lit, vec3(0.25, 0.55, 0.20));
     float seen = clamp(sqrt(here / uSpecRef), 0.06, 1.0);
-    radiance += getIBLRadiance(geometryViewDir, geometryNormal, material.roughness) * seen * mix(1.0, cavity, 0.7);
+    mirrored = getIBLRadiance(geometryViewDir, geometryNormal, material.roughness) * seen * mix(1.0, cavity, 0.7);
   #endif
+  if (uScreens > 0) {
+    vec3 n = inverseTransformDirection(geometryNormal, viewMatrix);
+    screensOn(vRoom, n, reflect(normalize(vRoom - cameraPosition), n), material.roughness, lit, mirrored);
+  }
+  radiance += mirrored;
   irradiance += lit * PI * cavity;
 }
 `;
@@ -176,7 +183,7 @@ export function bakedMaterial(name: string, def: MaterialDef, tex: Record<string
       .replace('#include <common>', '#include <common>\nattribute vec2 uv1;\ncentroid varying vec2 vLightUv;\nvarying vec3 vRoom;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLightUv = uv1;\nvRoom = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = projected(sh.fragmentShader)
-      .replace('#include <common>', `#include <common>\n${COMMON_PARS}${BAKED_PARS}`)
+      .replace('#include <common>', `#include <common>\n${COMMON_PARS}${BAKED_PARS}${SCREENS_GLSL}`)
       .replace('#include <lights_fragment_maps>', LIGHTS);
   };
   mat.customProgramCacheKey = () => 'holo-room-baked';

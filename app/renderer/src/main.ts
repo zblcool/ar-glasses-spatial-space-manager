@@ -149,8 +149,10 @@ async function boot() {
       .then(({ RoomMode }) =>
         RoomMode.load(renderer, {
           toast: (m) => overlay.toast(m),
-          content: (c) => void showModelsInRoom(c === 'models'),
+          content: (c) => stageModels(c === 'models'),
           models: gallery,
+          screens,
+          changed: () => pushControlState(),
           openRun: () => vow.openRun(),
           console: () => {
             vow.openInstructor();
@@ -174,12 +176,17 @@ async function boot() {
       })
       .finally(() => (holoLoading = false));
   }
-  /** The 3D models out on the room's stage, drawn with the room; or back where they were. */
-  async function showModelsInRoom(on: boolean) {
+  /** The 3D models out on the room's stage, drawn with the room; or back where they were (put away, if it was the room that fetched them). */
+  let staged = false;
+  let fetched = false;
+  function stageModels(on: boolean) {
+    if (on === staged) return;
+    staged = on;
+    gallery.setStage(on ? holo!.stage : null);
     if (on) {
-      gallery.setStage(holo!.stage);
-      if (!gallery.shown) await gallery.setShown(true);
-    } else gallery.setStage(null);
+      fetched = !gallery.shown;
+      if (fetched) void gallery.setShown(true);
+    } else if (fetched && gallery.shown) void gallery.setShown(false);
   }
   function ensureMine() {
     if (mine || mineLoading) return;
@@ -329,6 +336,7 @@ async function boot() {
       skybox: prefs.skybox,
       grid: prefs.grid,
       cinema: !!cinema,
+      roomScreens: !!holo?.hung.up,
       seeThrough: prefs.seeThrough,
       model: prefs.model,
       modelLine: gallery.line,
@@ -437,6 +445,9 @@ async function boot() {
       case 'cinema':
         toggleCinema();
         break;
+      case 'roomScreens':
+        holo?.setScreens(!holo.hung.up);
+        break;
       case 'seeThrough':
         cycleSeeThrough();
         break;
@@ -517,7 +528,8 @@ async function boot() {
       cinema = null;
       overlay.toast('Cinema off');
     } else {
-      if (screens.isSuspended) return overlay.toast(prefs.skybox === 'room' ? 'The screens are put away in the Holo Room · Y: back to them' : 'The screens are put away in the Dozer Cab · B: back to them');
+      if (roomShown()) return overlay.toast(holo!.hung.up ? 'In the Holo Room a screen is made larger where it hangs: the wheel over it, or its corners' : 'The screens are drawn up in the Holo Room · ⇧Q: let them down · Y: back to the open workspace');
+      if (screens.isSuspended) return overlay.toast('The screens are put away in the Dozer Cab · B: back to them');
       const s = screens.selected ?? interaction.pickCenter() ?? screens.screens[0];
       if (!s) return;
       cinema = { screen: s, saved: { ...s.layout } };
@@ -535,6 +547,15 @@ async function boot() {
       if (controlCenter.open) controlCenter.hide();
       overlay.toast(`Cinema: ${s.source.label} — T again to bring it back`);
     }
+    pushControlState();
+  }
+  /** The screen in the cinema back in its place at once: the screens are going elsewhere. */
+  function leaveCinema(): void {
+    if (cinema) Object.assign(cinema.screen.layout, cinema.saved);
+    else if (tween) Object.assign(tween.screen.layout, tween.to);
+    else return;
+    (cinema ?? tween)!.screen.apply();
+    cinema = tween = null;
     pushControlState();
   }
   const updateCinema = (dt: number) => {
@@ -693,12 +714,16 @@ async function boot() {
   }
   const updateWorkspace = (dt: number) => {
     const ws = screens.workspace;
+    // In the Holo Room the workspace keeps its place in the hall as one walks and turns: the models stay over the table, the screens where they hang.
+    if (roomShown()) {
+      ws.quaternion.identity();
+      ws.position.set(-holo!.stand.x, 0, -holo!.stand.z);
+      return;
+    }
     switch (prefs.anchor) {
       case 'spatial':
         ws.quaternion.identity();
-        // (In the Holo Room the workspace keeps its place in the hall as one walks: the models stay over the table.)
-        if (roomShown()) ws.position.set(-holo!.stand.x, 0, -holo!.stand.z);
-        else ws.position.set(0, 0, 0);
+        ws.position.set(0, 0, 0);
         break;
       case 'head':
         ws.quaternion.copy(camera.quaternion);
@@ -751,16 +776,19 @@ async function boot() {
     const withMine = mineShown();
     const withRoom = roomShown();
     holo?.setShown(withRoom, withRoom ? mine : null);
+    stageModels(withRoom && holo!.content === 'models');
     interaction.stage = withRoom ? holo : null;
     hud.setDistance(withRoom ? 2.6 : null);
     // (On the room's table the mine runs by itself: its keys and pedals are the cab's.)
     const mineOnTable = withRoom && !!mine && holo!.wantsMine;
     mine?.setShown(withMine || mineOnTable, withMine);
-    // In the Dozer Cab the desktop screens are put away (captures stopped): the mine is the whole view. In the Holo Room too.
-    if (screens.isSuspended !== (withMine || withRoom)) {
-      screens.setSuspended(withMine || withRoom);
-      if ((withMine || withRoom) && cinema) toggleCinema();
-    }
+    // In the Dozer Cab the desktop screens are put away (captures stopped): the mine is the whole view. In the Holo Room
+    // too, unless they are let down there: then they hang in the hall, in places of their own.
+    const away = withMine || (withRoom && !holo!.hung.up);
+    if (withRoom || away) leaveCinema();
+    if (away) screens.setSuspended(true);
+    screens.setPlace(withRoom ? holo!.hung : null);
+    if (!away) screens.setSuspended(false);
     if (withRoom) {
       camera.updateMatrixWorld();
       holo!.update(dt, camera);
