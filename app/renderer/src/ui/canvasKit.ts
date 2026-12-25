@@ -63,6 +63,9 @@ export type IconName =
   | 'explode'
   | 'spin'
   | 'folder'
+  | 'section'
+  | 'flip'
+  | 'names'
   | 'close';
 
 /** Simple line icons drawn in a size×size box at (x, y). */
@@ -181,6 +184,21 @@ export function drawIcon(g: CanvasRenderingContext2D, name: IconName, x: number,
       break;
     case 'folder':
       path('M3 6.5a1.5 1.5 0 0 1 1.5-1.5H9l2 2.2h8.5A1.5 1.5 0 0 1 21 8.7V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z');
+      break;
+    case 'section':
+      // A box with a plane through it.
+      path('M4 8.5l8-4 8 4v7l-8 4-8-4z M12 2v20 M12 4.5v15');
+      path('M14.5 9.2l3.5 1.8 M14.5 12.2l3.5 1.8 M14.5 15.2l2.4 1.2');
+      break;
+    case 'flip':
+      path('M12 3v18 M9 7L4 17h5z M15 7l5 10h-5z');
+      break;
+    case 'names':
+      // A tag with its line.
+      path('M10 4h10v6H10z M10 7H7l-3 9 M12.5 7h5');
+      g.beginPath();
+      g.arc(4, 18, 1.6, 0, Math.PI * 2);
+      g.fill();
       break;
     case 'close':
       path('M6 6l12 12 M18 6L6 18');

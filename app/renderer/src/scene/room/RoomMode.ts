@@ -1,4 +1,6 @@
-import { type PerspectiveCamera, Ray, Vector3, type WebGLRenderer } from 'three';
+import { MathUtils, type PerspectiveCamera, Ray, Vector3, type WebGLRenderer } from 'three';
+import type { ModelGallery } from '../../models/ModelGallery';
+import { ModelStage } from '../../models/ModelStage';
 import type { MineScene } from '../mine/MineScene';
 import { mineHost } from '../mine/host';
 import { Board } from './Board';
@@ -13,8 +15,9 @@ export type RoomContent = 'mine' | 'models';
 
 export interface RoomHooks {
   toast(msg: string): void;
-  /** The table's content changed: the models are to be put out over it, or away. */
+  /** The table's content changed: the models are to be put out on its stage, or away. */
   content(c: RoomContent): void;
+  models: ModelGallery;
 }
 
 interface Kept {
@@ -42,6 +45,8 @@ const NARROW_FOV = 40;
 const TURN_GAIN = 3.2;
 const TILT_GAIN = 90;
 const HELD = new Set(['w', 'a', 's', 'd', 'i', 'k', 'j', 'l', 'z']);
+/** With the models on the table also: moving the cut. */
+const HELD_MODELS = new Set(['[', ']']);
 
 /**
  * The holo room as a place to be in: walk round it, turn and scale what the table shows, pick a
@@ -53,6 +58,8 @@ export class RoomMode {
   readonly labels = new Labels();
   readonly board = new Board();
   readonly route = new RouteLine();
+  /** Where the 3D models stand, when they are what the table shows. */
+  readonly stage = new ModelStage();
   /** The machine pointed at. */
   private hot: string | null = null;
   readonly pass: RoomPass;
@@ -137,7 +144,7 @@ export class RoomMode {
     this.content = c;
     this.table.raise(c === 'mine' && !!this.attached);
     this.hooks.content(c);
-    this.hooks.toast(c === 'mine' ? 'On the table: the mine, live' : 'On the table: 3D models · ring: turn · X: explode · O: open a file · Q: back to the mine');
+    this.hooks.toast(c === 'mine' ? 'On the table: the mine, live' : 'On the table: 3D models · drag: turn · wheel: larger · X: explode · V: cut open · T: names · O: open a file · Q: back to the mine');
   }
 
   async setDay(day: DayTime): Promise<void> {
@@ -170,6 +177,8 @@ export class RoomMode {
     this.table.setHome(s.tilt, s.lift, again);
     this.labels.size = this.narrow ? 1.1 : 1;
     this.board.size = this.narrow ? 1.12 : 1;
+    this.stage.narrow = this.narrow;
+    this.hooks.models.refit();
     this.board.lower = this.narrow ? 0.2 : 0;
     this.board.aside = this.narrow ? 0.26 : 0;
     if (again) this.walked = false;
@@ -198,6 +207,8 @@ export class RoomMode {
     this.room.update(dt);
     this.labels.update(dt, this.table, this.eye.copy(head.position).applyMatrix4(m));
     this.board.update(dt, this.table, this.eye);
+    this.stage.on = this.content === 'models';
+    this.stage.update(dt, this.v.set(TABLE.x, TABLE.y, TABLE.z), this.stand, head.position, Math.atan(Math.tan(MathUtils.degToRad(head.fov) / 2) * head.aspect), this.hooks.models.items, this.room.environment);
     this.route.update(dt, this.table, this.table.on ? (this.hot ?? this.table.followed) : null, this.eye);
   }
 
@@ -227,6 +238,17 @@ export class RoomMode {
       w.z = d > 1e-3 ? TABLE.z + (w.z - TABLE.z) * k : TABLE.z + r;
     }
     this.stand.lerp(w, 1 - Math.exp(-dt * 9));
+    if (this.content === 'models') {
+      const m = this.hooks.models;
+      if (on('j') || on('l')) m.turnAll((on('l') - on('j')) * 70 * dt, 0);
+      if (on('i') || on('k')) {
+        if (this.shift) m.turnAll(0, (on('i') - on('k')) * 45 * dt);
+        else this.stage.raiseBy((on('i') - on('k')) * 0.45 * dt);
+      }
+      if (on('z')) m.zoomAll(Math.exp((this.shift ? -1 : 1) * 1.1 * dt));
+      if (on('[') || on(']')) m.moveCut((on(']') - on('[')) * 0.4 * dt);
+      return;
+    }
     const t = this.table;
     if (on('j') || on('l')) t.turn((on('j') - on('l')) * 1.1 * dt, 0);
     if (on('i') || on('k')) {
@@ -240,8 +262,22 @@ export class RoomMode {
     if (!this.shown || e.metaKey || e.ctrlKey || e.altKey || document.body.classList.contains('setup-open')) return;
     const k = e.key.toLowerCase();
     this.shift = e.shiftKey;
-    if (HELD.has(k)) this.held.add(k);
+    const models = this.content === 'models';
+    if (HELD.has(k) || (models && HELD_MODELS.has(k))) this.held.add(k);
     else if (e.repeat) return;
+    else if (models && k === 'v') {
+      if (e.shiftKey) this.hooks.models.flipCut();
+      else {
+        const m = this.hooks.models.nextCut();
+        if (m) this.hooks.toast(m.cut.axis ? `Cut open from the ${{ x: 'side', y: 'top', z: 'front' }[m.cut.axis]} · [ ]: move the cut · ⇧V: the other half · V: next` : 'Whole again');
+      }
+    } else if (models && k === 't') this.hooks.toast(this.hooks.models.toggleNames() ? 'Names of the parts: shown while it is apart or cut open' : 'Names of the parts: off');
+    else if (models && k === 'g') {
+      this.hooks.models.resetAll();
+      this.stage.home();
+      this.walked = false;
+      this.settle(true);
+    } else if (models && k === 'tab') this.hooks.models.touchNext(e.shiftKey ? -1 : 1);
     else if (k === 'u') this.setStyle(this.table.style === 'laser' ? 'real' : 'laser');
     else if (k === 'q') this.setContent(this.content === 'mine' ? 'models' : 'mine');
     else if (k === 'n') void this.setDay(this.room.dayTime === 'dusk' ? 'day' : 'dusk');
@@ -337,6 +373,7 @@ export class RoomMode {
   }
 
   zoom(k: number, ray: Ray | null): void {
+    if (this.content === 'models') return this.hooks.models.zoomAll(1 / k);
     const at = ray ? this.table.hit(this.toRoom(ray)) : null;
     this.table.zoom(k, at);
   }
@@ -350,7 +387,8 @@ export class RoomMode {
   }
 
   render(eye: PerspectiveCamera): void {
-    this.pass.render(this.room, eye, this.attached ? this.table : null, this.route);
+    this.pass.render(this.room, eye, this.attached ? this.table : null, this.route, this.stage);
+    this.stage.chrome(this.renderer, eye);
     this.board.render(this.renderer, this.pass.camera);
     this.labels.render(this.renderer, this.pass.camera);
   }

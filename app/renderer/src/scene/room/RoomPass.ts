@@ -1,5 +1,6 @@
 import {
   Camera,
+  CustomBlending,
   DepthTexture,
   HalfFloatType,
   LinearFilter,
@@ -7,6 +8,8 @@ import {
   Mesh,
   NearestFilter,
   NoBlending,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
   PerspectiveCamera,
   PlaneGeometry,
   Scene,
@@ -18,6 +21,7 @@ import {
   WebGLRenderTarget,
   type WebGLRenderer,
 } from 'three';
+import type { ModelStage } from '../../models/ModelStage';
 import { Dust } from './Dust';
 import { HOLO_FRAGMENT, type HoloTable } from './HoloTable';
 import type { RouteLine } from './RouteLine';
@@ -55,6 +59,9 @@ export class RoomPass {
   private readonly vp = new Vector4();
   private rtRoom: WebGLRenderTarget | null = null;
   private rtMine: WebGLRenderTarget | null = null;
+  private rtModels: WebGLRenderTarget | null = null;
+  private rtMirror: WebGLRenderTarget | null = null;
+  private rtSolids: WebGLRenderTarget | null = null;
   private rtHdr!: WebGLRenderTarget;
   private bloom: WebGLRenderTarget[] = [];
   /** The way back up, a picture for each level (one can't be read while it is drawn into). */
@@ -66,6 +73,8 @@ export class RoomPass {
   private readonly down: ShaderMaterial;
   private readonly up: ShaderMaterial;
   private readonly film: ShaderMaterial;
+  private readonly copy: ShaderMaterial;
+  private readonly over: ShaderMaterial;
   private readonly m = new Matrix4();
 
   constructor(private readonly renderer: WebGLRenderer) {
@@ -114,6 +123,19 @@ void main() {
   gl_FragColor = vec4(c + (n1(gl_FragCoord.xy) - 0.5) / 255.0, 1.0);
 }`,
     );
+    this.copy = pass({ tFrom: { value: null } }, 'varying vec2 vUv; uniform sampler2D tFrom; void main() { gl_FragColor = texture2D(tFrom, vUv); }');
+    // The models on their plate into the room, behind what stands in front of them; light alone (the beam) is added.
+    this.over = pass(
+      { tModels: { value: null }, tModelsDepth: { value: null }, tRoomDepth: { value: null } },
+      /* glsl */ `
+varying vec2 vUv; uniform sampler2D tModels; uniform sampler2D tModelsDepth; uniform sampler2D tRoomDepth;
+void main() {
+  float d = texture2D(tModelsDepth, vUv).r;
+  if (d < 1.0 && d > texture2D(tRoomDepth, vUv).r) discard;
+  gl_FragColor = texture2D(tModels, vUv);
+}`,
+    );
+    Object.assign(this.over, { blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor });
     this.mesh = new Mesh(new PlaneGeometry(2, 2), this.film);
     this.mesh.frustumCulled = false;
     this.quad.add(this.mesh);
@@ -151,11 +173,11 @@ void main() {
 
   /** Give the pictures' memory back (the room put away). */
   dispose(): void {
-    for (const t of [this.rtRoom, this.rtMine, this.rtHdr, ...this.bloom, ...this.ups]) {
+    for (const t of [this.rtRoom, this.rtMine, this.rtModels, this.rtMirror, this.rtSolids, this.rtHdr, ...this.bloom, ...this.ups]) {
       t?.depthTexture?.dispose();
       t?.dispose();
     }
-    this.rtRoom = this.rtMine = null;
+    this.rtRoom = this.rtMine = this.rtModels = this.rtMirror = this.rtSolids = null;
     this.bloom = [];
     this.ups = [];
   }
@@ -166,7 +188,7 @@ void main() {
     this.renderer.render(this.quad, this.flat);
   }
 
-  render(room: HoloRoom, eye: PerspectiveCamera, table: HoloTable | null, route: RouteLine | null = null): void {
+  render(room: HoloRoom, eye: PerspectiveCamera, table: HoloTable | null, route: RouteLine | null = null, stage: ModelStage | null = null): void {
     const r = this.renderer;
     r.getCurrentViewport(this.vp);
     this.fit(Math.max(8, Math.round(this.vp.z)), Math.max(8, Math.round(this.vp.w)));
@@ -218,6 +240,23 @@ void main() {
       r.render(this.dust.scene, cam);
       r.autoClear = true;
       hdr = this.rtHdr.texture;
+    }
+    if (stage && stage.up > 0) {
+      this.rtModels ??= this.target(true);
+      this.rtMirror ??= new WebGLRenderTarget(this.w >> 1, this.h >> 1, { type: HalfFloatType, minFilter: LinearFilter, magFilter: LinearFilter });
+      stage.draw(r, eye, this.rtModels, this.rtMirror, () => (this.rtSolids ??= new WebGLRenderTarget(this.w, this.h, { type: HalfFloatType, minFilter: NearestFilter, magFilter: NearestFilter, depthBuffer: false })));
+      if (hdr !== this.rtHdr.texture) {
+        this.copy.uniforms.tFrom.value = hdr;
+        this.blit(this.copy, this.rtHdr);
+        hdr = this.rtHdr.texture;
+      }
+      const o = this.over.uniforms;
+      o.tModels.value = this.rtModels.texture;
+      o.tModelsDepth.value = this.rtModels.depthTexture;
+      o.tRoomDepth.value = this.rtRoom!.depthTexture;
+      r.autoClear = false;
+      this.blit(this.over, this.rtHdr);
+      r.autoClear = true;
     }
     // The glow: down through the halvings, and back up over them.
     let from = hdr;

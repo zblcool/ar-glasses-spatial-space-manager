@@ -1,6 +1,6 @@
 import { Camera, Plane, Quaternion, type Ray, Raycaster, Vector2, Vector3 } from 'three';
 import type { ModelGallery } from '../models/ModelGallery';
-import type { ModelHit, ModelObject, ToolbarItem } from '../models/ModelObject';
+import { isSlider, type ModelHit, type ModelObject, type ToolbarItem, type ToolbarSlider } from '../models/ModelObject';
 import type { MockHead } from '../pose/MockHead';
 import type { ScreenManager } from '../screens/ScreenManager';
 import { DisplayCaptureSource } from '../screens/ScreenSource';
@@ -28,8 +28,8 @@ type Drag =
   | { kind: 'stage'; ndc: Vector2; reach: number }
   /** The 3D model: move it (like a screen), turn it on its ring, drag the explode slider, press a toolbar button. */
   | { kind: 'model-move'; model: ModelObject; dYaw: number; dPitch: number }
-  | { kind: 'model-rotate'; model: ModelObject; x: number; y: number }
-  | { kind: 'model-slider'; model: ModelObject }
+  | { kind: 'model-rotate'; model: ModelObject; x: number; y: number; ndc: Vector2; reach: number }
+  | { kind: 'model-slider'; model: ModelObject; item: ToolbarSlider }
   | { kind: 'model-button'; model: ModelObject; item: ToolbarItem };
 
 /** Something behind the workspace that takes the pointer where nothing of the workspace is (the holo room's table). */
@@ -62,7 +62,7 @@ export interface InteractionHooks {
   toggleStereo(): void;
   toggleCinema(): void;
   /** A toolbar button under the 3D model was clicked. */
-  modelAction(model: ModelObject, item: Exclude<ToolbarItem, 'slider'>): void;
+  modelAction(model: ModelObject, item: Exclude<ToolbarItem, ToolbarSlider>): void;
   /** O: open a model file · ⇧O: the demo model. */
   openModel(demo: boolean): void;
 }
@@ -103,6 +103,9 @@ const HAND_SLOP_PX = 14;
 const PUSH_GAIN = 4.5;
 const PUSH_DEADZONE = 0.04;
 const MOVE_STEP = 2; // degrees per arrow press
+/** On the holo room's stage: how far a model turns and leans (degrees) for a radian of the pointer's way as the eye sees it. */
+const STAGE_TURN = 230;
+const STAGE_TILT = 110;
 /** Turning the model on its ring: degrees per pixel of drag. */
 const TURN_DEG_PER_PX = 0.45;
 const SIZE_STEP = 1.05;
@@ -370,7 +373,7 @@ export class Interaction {
       this.reach0 = reach;
       this.press('hand', s);
       const d = this.drag;
-      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? d.model.layout.distance : d?.kind === 'stage' ? 1 : 0;
+      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? d.model.layout.distance : d?.kind === 'stage' || (d?.kind === 'model-rotate' && d.model.staged) ? 1 : 0;
     }
     this.handDown = pinched;
     this.move('hand', s);
@@ -408,7 +411,7 @@ export class Interaction {
       this.reach0 = reach;
       this.press('hand', s);
       const d = this.drag;
-      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? d.model.layout.distance : d?.kind === 'stage' ? 1 : 0;
+      this.dist0 = d && 'screen' in d ? d.screen.layout.distance : d?.kind === 'model-move' ? d.model.layout.distance : d?.kind === 'stage' || (d?.kind === 'model-rotate' && d.model.staged) ? 1 : 0;
     }
     this.handDown = pinched;
     if (!pinched && this.active === 'hand') this.release(s);
@@ -468,14 +471,16 @@ export class Interaction {
     } else if (hit?.kind === 'model') {
       this.screens.select(null);
       const m = hit.model;
+      this.models.touch(m);
       const item = hit.part === 'toolbar' && hit.uv ? m.toolbarAt(hit.uv) : null;
       if (hit.part === 'toolbar') {
-        if (item === 'slider' && hit.uv) {
-          this.drag = { kind: 'model-slider', model: m };
-          m.setExplode(m.sliderValue(hit.uv), true);
+        if (isSlider(item) && hit.uv) {
+          this.drag = { kind: 'model-slider', model: m, item };
+          m.slide(item, hit.uv);
         } else this.drag = item ? { kind: 'model-button', model: m, item } : { kind: 'panel', x: s.x, y: s.y };
-      } else if (hit.part === 'ring' || (s.alt && hit.part === 'body')) {
-        this.drag = { kind: 'model-rotate', model: m, x: s.x, y: s.y };
+      } else if (hit.part === 'ring' || m.staged || (s.alt && hit.part === 'body')) {
+        // (On the holo room's stage it stays on its plate: any drag turns it.)
+        this.drag = { kind: 'model-rotate', model: m, x: s.x, y: s.y, ndc: s.ndc.clone(), reach: 0 };
       } else {
         const ray = this.localAngles();
         this.drag = { kind: 'model-move', model: m, dYaw: m.layout.yaw - ray.yaw, dPitch: m.layout.pitch - ray.pitch };
@@ -541,7 +546,20 @@ export class Interaction {
       return;
     }
     if (d.kind === 'model-rotate') {
-      d.model.rotateBy((s.x - d.x) * TURN_DEG_PER_PX, (s.y - d.y) * TURN_DEG_PER_PX);
+      if (d.model.staged) {
+        // As far as the eye sees the pointer go, the same on any display; a hand pulled in brings it closer.
+        const e = this.camera.projectionMatrix.elements;
+        if (!this.downAt || Math.hypot(s.x - this.downAt.x, s.y - this.downAt.y) >= this.slop()) {
+          this.downAt = null;
+          d.model.rotateBy(((s.ndc.x - d.ndc.x) / e[0]) * STAGE_TURN, ((d.ndc.y - s.ndc.y) / e[5]) * STAGE_TILT);
+          d.ndc.copy(s.ndc);
+        }
+        if (this.pushing(src)) {
+          const dr = this.reachNow - this.reach0 - Math.sign(this.reachNow - this.reach0) * PUSH_DEADZONE;
+          d.model.zoomBy(Math.exp(-PUSH_GAIN * (dr - d.reach)));
+          d.reach = dr;
+        }
+      } else d.model.rotateBy((s.x - d.x) * TURN_DEG_PER_PX, (s.y - d.y) * TURN_DEG_PER_PX);
       d.x = s.x;
       d.y = s.y;
       this.cursor.hide();
@@ -549,7 +567,7 @@ export class Interaction {
     }
     if (d.kind === 'model-slider') {
       const uv = d.model.toolbarUv(this.raycaster);
-      if (uv) d.model.setExplode(d.model.sliderValue(uv), true);
+      if (uv) d.model.slide(d.item, uv);
       this.cursor.place(this.camera, d.model.pick(this.raycaster)?.point ?? null, this.raycaster.ray.direction);
       return;
     }
@@ -638,7 +656,7 @@ export class Interaction {
     } else if (d?.kind === 'model-button' && wasClick) {
       const hit = this.pick();
       const item = hit?.kind === 'model' && hit.model === d.model && hit.part === 'toolbar' && hit.uv ? d.model.toolbarAt(hit.uv) : null;
-      if (item === d.item && item !== 'slider') this.hooks.modelAction(d.model, item);
+      if (item === d.item && item && !isSlider(item)) this.hooks.modelAction(d.model, item);
     } else if (d?.kind === 'press') {
       // Click on a live display: move the real cursor there, at the clicked point.
       const hit = this.pick();
@@ -677,7 +695,7 @@ export class Interaction {
       e.preventDefault();
       const m = hit.model;
       const factor = Math.exp(-e.deltaY * 0.0015);
-      if (e.altKey) {
+      if (e.altKey && !m.staged) {
         m.layout.distance *= factor;
         m.apply();
         m.changed();
@@ -897,6 +915,8 @@ export const HELP: Array<[string, string]> = [
   ['W A S D', 'Holo Room: walk (⇧ faster) · J/L turn · I/K raise / lower (⇧ tilt) · Z/⇧Z closer / further'],
   ['U  G  Tab  T', 'Holo Room: laser / as it is · the whole pit again · next machine · the board with the pit’s work'],
   ['Q  N  E', 'Holo Room: the mine / 3D models on the table · day / dusk outside · projection on / off'],
+  ['V  [ ]  ⇧V', 'Holo Room, 3D models: cut open (side · front · top · whole) · move the cut · the other half'],
+  ['X  T  G', 'Holo Room, 3D models: take apart · names of the parts · as it first stood (drag: turn · wheel: larger)'],
   ['H  ⇧H', 'Dozer Cab: show / fold the key guide · the floating 360° view'],
   ['Enter', 'Dozer Cab: drive · W/S go · A/D steer · ↑↓ blade · ←→ tilt · Q/E gear · ⌫ back to start · N sound · Esc park (or a gamepad)'],
   ['Tab  ⇧R', 'Dozer Cab: control center · recenter (the cab keeps Space, C, F, T, R, X for the machine, parked or driving)'],

@@ -150,6 +150,7 @@ async function boot() {
         RoomMode.load(renderer, {
           toast: (m) => overlay.toast(m),
           content: (c) => void showModelsInRoom(c === 'models'),
+          models: gallery,
         }),
       )
       .then((r) => {
@@ -168,10 +169,10 @@ async function boot() {
       })
       .finally(() => (holoLoading = false));
   }
-  /** The 3D models out over the room's table, lit by the room; or back where they were. */
+  /** The 3D models out on the room's stage, drawn with the room; or back where they were. */
   async function showModelsInRoom(on: boolean) {
     if (on) {
-      gallery.setStage(new Vector3(0, -1.12, -3.5));
+      gallery.setStage(holo!.stage);
       if (!gallery.shown) await gallery.setShown(true);
     } else gallery.setStage(null);
   }

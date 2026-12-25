@@ -10,6 +10,10 @@ export interface Part {
   /** Its geometry's bounding box (geometry space), for cheap picking. */
   box: Box3;
   label: string;
+  /** Is it a solid (looked at when the model is first cut open)? */
+  closed?: boolean;
+  /** Is the middle of its box in the piece itself, and not in a hole through it (looked at when its name is first shown)? */
+  full?: boolean;
 }
 
 /** Parts move out to this many times their distance from the model's centre (plus 1) at explode = 1. */

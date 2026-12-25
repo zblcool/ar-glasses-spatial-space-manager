@@ -1,4 +1,4 @@
-import { BufferGeometry, LoadingManager, Mesh, MeshStandardMaterial, Object3D, Points, PointsMaterial } from 'three';
+import { BufferGeometry, Group, LoadingManager, Mesh, MeshStandardMaterial, Object3D, Points, PointsMaterial } from 'three';
 import type { ModelFile } from '../../../shared/types';
 
 /** File types the viewer opens (the main file; textures etc. come along). */
@@ -7,13 +7,16 @@ export const MODEL_EXTENSIONS = ['glb', 'gltf', 'obj', 'usdz', 'usd', 'usda', 'u
 export const extOf = (name: string) => name.split('.').pop()?.toLowerCase() ?? '';
 const baseName = (p: string) => p.split(/[\\/]/).pop()!.toLowerCase();
 
+/** How far a file is: its shape is being read, or its pictures (so many of those known by now). */
+export type LoadStep = { step: 'shape' } | { step: 'pictures'; done: number; of: number };
+
 /**
  * Turn a model file (plus the textures / .mtl / .bin it refers to, if given)
  * into a three.js object. Every file becomes a blob URL; the loaders' requests
  * for "texture.png" or "textures/wood.jpg" are redirected to the matching
  * file by name.
  */
-export async function loadModel(files: ModelFile[]): Promise<{ root: Object3D; name: string }> {
+export async function loadModel(files: ModelFile[], report: (s: LoadStep) => void = () => {}): Promise<{ root: Object3D; name: string }> {
   const main = files.find((f) => MODEL_EXTENSIONS.includes(extOf(f.name)));
   if (!main) throw new Error(`not a supported model (${MODEL_EXTENSIONS.join(', ')})`);
   const ext = extOf(main.name);
@@ -35,13 +38,22 @@ export async function loadModel(files: ModelFile[]): Promise<{ root: Object3D; n
     const rel = clean.replace(/^blob:[^/]+\/\/[^/]+\//, '').toLowerCase();
     return urls.get(rel) ?? urls.get(baseName(clean)) ?? url;
   });
+  // (The loaders count the model file among them; what follows it are its pictures.)
+  manager.onProgress = (_url, done, of) => {
+    if (of > 1) report({ step: 'pictures', done: Math.max(0, done - 1), of: of - 1 });
+  };
   const mainUrl = urls.get(main.name.toLowerCase().replace(/\\/g, '/'))!;
   // Textures keep loading for a moment after the model is ready.
   const release = () => setTimeout(() => made.forEach((u) => URL.revokeObjectURL(u)), 60_000);
 
+  report({ step: 'shape' });
   try {
-    const root = await parse(ext, main, mainUrl, urls, manager);
+    const read = await parse(ext, main, mainUrl, urls, manager);
+    // STL and PLY give a bare mesh: findParts needs something round it (it may put pieces in its place).
+    const root = read instanceof Mesh || read instanceof Points ? new Group().add(read) : read;
     root.name ||= main.name;
+    // Files for printing have their height along Z.
+    if (ext === 'stl' || ext === '3mf') root.rotation.x -= Math.PI / 2;
     return { root, name: baseName(main.name).replace(/\.[^.]+$/, '') };
   } finally {
     release();

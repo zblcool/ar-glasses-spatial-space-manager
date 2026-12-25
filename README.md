@@ -217,7 +217,7 @@ cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
 npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 85 min, 370 checks)
 npm run test:e2e -- keys          # one part: keys · journey · haul
-npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · excavator · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
+npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · excavator · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · room · stage · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
 ```
 
@@ -370,7 +370,11 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 - **With a hand** (Hands on): pinch and move to turn and tilt it, pull towards you to come closer, push away to go back, pinch a machine or its tag to stay with it. It turns as far as the hand moves to the eye, so it feels the same on the glasses and on a monitor.
 - **On the glasses** the view is only 29° high, so the hologram stands higher, leans more and is a step further off: all of it is in view with the head about 10° down. Idle machines get one-line tags, and tags keep off the machines and each other.
 - **U** changes between laser lines (contours: a heavy one every 15 m, light ones every 5 m, closer together as you come closer) and the mine as it is. In laser lines each kind of machine has its colour, as on its tag: trucks amber, excavators orange, the loader yellow, the dozer ice blue; on the whole pit each stands in a pulsing ring. The ring round the disc is a compass, north the pit's own.
-- **Q** puts the 3D models on the table instead of the mine (the explode view, turning ring and toolbar work as elsewhere, and what you move there isn't kept). **Q** again brings the mine back, and the models go back to where they were.
+- **Q** puts the 3D models on the table instead of the mine. A plate of dark glass rises out of the table, and each model is scanned up on it: upright, its lowest point on the plate, as large as there is room for, lit by the hall and three lamps of its own, with its shadow and its reflection in the glass. One model stands in the middle, two side by side, more in a ring; the one touched last has the toolbar. **Q** again brings the mine back, and the models go back to where they were (nothing done to them here is kept).
+  - **Drag** (or pinch) a model to turn and lean it, **wheel** (or pull it towards you) to make it larger. **X** or the slider takes it apart; it is fitted again as it comes apart.
+  - **V**, or **Section** on the toolbar, cuts it open: along it, across it, from above, whole again. **[ ]** or the second slider moves the cut, **⇧V** or **Flip** takes the other half. Solid parts are filled in and hatched in their own colour; an open shell shows its inside.
+  - Apart or cut open, the parts are **named** at both sides, with the names in the file (those with one name together: "Bolt ×16"). **T** or **Names** hides them.
+  - **O** or a file dropped on the window opens a model there; over the plate you see what is being done (reading, shape, pictures, parts) and how large the file is. **J / L** turn, **⇧I / ⇧K** lean, **I / K** raise or lower the plate, **Z / ⇧Z** larger or smaller, **G** puts everything as it first stood, **Tab** gives the toolbar to the next model.
 - **N**: dusk or a clear day outside. **E**: the projection off or on (the lamps come up when it is off). **W A S D**: walk (**⇧** faster). **J / L** turn, **I / K** raise or lower the hologram (**⇧** tilts), **Z / ⇧Z** closer or further.
 - Heights are drawn up to 1.45 times too large while the whole pit is shown, as relief models do; from about 1:60 they are true to life.
 
@@ -843,9 +847,11 @@ The survey is cropped to 400 × 400 m round its middle, on cells of 0.5 m or mor
 
 **Files:** glTF / GLB (Meshopt compression supported, Draco not), OBJ + MTL, USDZ / USD, STL, PLY (meshes and point clouds), FBX, 3MF and DAE. For formats that refer to other files (glTF, OBJ, FBX, DAE), the app also reads the textures, `.mtl` and `.bin` files next to the model, up to two folders deep. That means **Object Capture output works as-is**: open `model/obj/*.obj` for the textured OBJ, or `model/model.usdz`. To drop such a model, drop the model and its textures together.
 
+STL and 3MF files are taken to have their height along Z, as slicers do, and are stood up.
+
 **What counts as a part:** every mesh in the file. A model that is a single mesh (typical of OBJ and STL exports) is split into its connected pieces. The pieces share the original vertex buffers, so splitting is cheap. Pieces under 0.2 % of the triangles stay with the biggest piece. A scan from Object Capture is usually one connected surface, so it has nothing to explode, and the app says so. CAD exports with separate bodies come apart properly.
 
-Lighting is a hemisphere light plus a key light that move with the model, and a `RoomEnvironment` for reflections. That only affects PBR materials, and everything else in the scene is unlit. Models over 300 k triangles are picked by their parts' bounding boxes instead of their triangles, so hovering stays fast.
+Lighting is a hemisphere light plus a key light that move with the model, and a `RoomEnvironment` for reflections. That only affects PBR materials, and everything else in the scene is unlit. (In the Holo Room they stand in the room's own light instead: `models/ModelStage.ts`.) Models over 300 k triangles are picked by their parts' bounding boxes instead of their triangles, so hovering stays fast.
 
 ### Grid floor
 
