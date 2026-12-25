@@ -36,6 +36,8 @@ type Drag =
 export interface Stage {
   /** The point the ray is on (for the cursor), or null: not on it. `coarse`: aimed by hand or head, so small things take it from further off. */
   over(ray: Ray, coarse: boolean): Vector3 | null;
+  /** The pointer is gone, or on something in front of it. */
+  leave(): void;
   /** Dragged so far to the right and down (radians, as the eye sees it: the same on any display); `slide`: moved along rather than turned. */
   drag(right: number, down: number, slide: boolean): void;
   /** Made larger or smaller (k < 1: closer), about the point under the ray if there is one. */
@@ -175,6 +177,7 @@ export class Interaction {
       if (this.active === 'hand' || this.lastSource === 'hand') return;
       this.cursor.hide();
       this.setHovered(null);
+      this.stage?.leave();
     });
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
@@ -444,6 +447,7 @@ export class Interaction {
     this.cursor.hide();
     this.panel.hover(null);
     this.setHovered(null);
+    this.stage?.leave();
   }
 
   private sampleAt(ndc: Vector2): PointerSample {
@@ -513,6 +517,7 @@ export class Interaction {
     const d = this.drag;
     if (!d || d.kind === 'panel' || d.kind === 'model-button') {
       const hit = this.pick();
+      if (hit) this.stage?.leave();
       const under = hit?.point ?? this.stage?.over(this.raycaster.ray, src === 'hand') ?? null;
       this.cursor.place(this.camera, under, this.raycaster.ray.direction);
       this.panel.hover(hit?.kind === 'panel' ? hit.uv : null);
@@ -890,7 +895,7 @@ export const HELP: Array<[string, string]> = [
   ['Y', 'Holo Room: a hall with a hologram table, the live mine on it (the screens are put away) · Y again: panorama'],
   ['drag  wheel', 'Holo Room: turn / tilt the hologram (⌥ drag: slide it) · closer / further · click a machine or its tag: stay with it'],
   ['W A S D', 'Holo Room: walk (⇧ faster) · J/L turn · I/K raise / lower (⇧ tilt) · Z/⇧Z closer / further'],
-  ['U  G  Tab', 'Holo Room: laser / as it is · the whole pit again · next machine'],
+  ['U  G  Tab  T', 'Holo Room: laser / as it is · the whole pit again · next machine · the board with the pit’s work'],
   ['Q  N  E', 'Holo Room: the mine / 3D models on the table · day / dusk outside · projection on / off'],
   ['H  ⇧H', 'Dozer Cab: show / fold the key guide · the floating 360° view'],
   ['Enter', 'Dozer Cab: drive · W/S go · A/D steer · ↑↓ blade · ←→ tilt · Q/E gear · ⌫ back to start · N sound · Esc park (or a gamepad)'],

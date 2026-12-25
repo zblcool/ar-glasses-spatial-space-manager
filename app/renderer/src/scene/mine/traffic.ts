@@ -24,7 +24,7 @@ import type { Kit } from './materials';
 import { rng, Simplex } from './noise';
 import { PAD, type Terrain } from './terrain';
 import { boxesOverlap, type Obstacle } from './vehicle';
-import { Excavator, EXC_PASSES, loadGeometry, truckBody, truckSideAt, TRUCK, wheelParts } from './vehicles';
+import { Excavator, EXC_PASSES, loadGeometry, truckBody, truckSideAt, TRUCK, TRUCK_PAYLOAD_T, wheelParts } from './vehicles';
 
 const LANE = 4;
 const N_TRUCKS = 6;
@@ -91,6 +91,8 @@ interface Truck {
   wait: number;
   /** How long it has stood, pulling round something, before it could swing out (s). */
   stall: number;
+  /** How long it has stood in line for the excavator (s; 0: it doesn't). */
+  queued: number;
   /** Where it was drawn last: centre and heading (for collisions). */
   cx: number;
   cy: number;
@@ -144,6 +146,44 @@ export interface FleetUnit {
 }
 
 export const newUnit = (): FleetUnit => ({ id: '', name: '', kind: 'truck', x: 0, y: 0, z: 0, h: 5, speed: 0, load: 0, state: '', boxes: [] });
+
+/** Where a machine is going: to the excavator for a load, or out of the pit with one. */
+export interface Trip {
+  to: 'excavator' | 'crusher';
+  /** Road left to the excavator, or to the end of the road out of the pit (m), and about how long at the speeds it drives, nothing in its way (s). */
+  left: number;
+  eta: number;
+}
+
+/** The pit's work as it stands, for the holo room's board: all of it counted in the simulation. */
+export interface PitOps {
+  /** How long the pit has been running (s). */
+  time: number;
+  /** Loads taken out of the pit since, and what they weighed (t). */
+  out: number;
+  tonnes: number;
+  /** Trucks standing in line for the excavator, and how long the first of them has (s). */
+  queue: number;
+  waited: number;
+  /** The share of the time the excavator has been loading trucks (0..1). */
+  busy: number;
+  /** The truck being loaded: its id, the passes it has had, and how many fill it. */
+  loading: { id: string; pass: number; of: number } | null;
+  /** Every truck, in the order of their numbers. */
+  trucks: TruckOps[];
+}
+
+export interface TruckOps {
+  id: string;
+  name: string;
+  state: 'hauling' | 'returning' | 'waiting' | 'loading' | 'away';
+  /** How far along its lane it is (0: where the lane begins, 1: where it ends), on the way in or out. */
+  way: 'in' | 'out';
+  along: number;
+  trip: Trip | null;
+  /** Waiting: since when; away: when it is due back (s). */
+  time: number;
+}
 
 /** Where the dozer is, for the trucks to keep clear of it: its footprint box (centre, half sizes, yaw). */
 export interface Dozer {
@@ -226,6 +266,8 @@ export class Traffic {
   private excWaits = false;
   private excTruck: Truck | null = null;
   private passes = 0;
+  /** Counted for ops(): time run, time spent loading trucks (s), loads out of the pit. */
+  private readonly count = { time: 0, loading: 0, out: 0 };
   private readonly m = new Matrix4();
   private readonly tmp = { a: new Vector3(), b: new Vector3(), c: new Vector3(), d: new Vector3() };
 
@@ -266,7 +308,7 @@ export class Traffic {
     const r = rng(77);
     for (let i = 0; i < N_TRUCKS; i++) {
       const s = i === 0 ? this.loadS : (route.length * (i + 0.35 + r() * 0.3)) / N_TRUCKS;
-      this.trucks.push({ s, v: i === 0 ? 0 : 4, load: s > this.loadS ? 1 : 0, state: i === 0 ? 'loading' : 'drive', timer: 0, spin: r() * 6, dustAcc: 0, by: null, wait: 0, stall: 0, cx: 0, cy: 0, cz: 0, yaw: 0 });
+      this.trucks.push({ s, v: i === 0 ? 0 : 4, load: s > this.loadS ? 1 : 0, state: i === 0 ? 'loading' : 'drive', timer: 0, spin: r() * 6, dustAcc: 0, by: null, wait: 0, stall: 0, queued: 0, cx: 0, cy: 0, cz: 0, yaw: 0 });
     }
 
     // Excavator on the pad, digging along the face (+theta), the truck to its side.
@@ -346,7 +388,7 @@ export class Traffic {
       u.speed = Math.abs(tr.v);
       u.load = Math.min(1, tr.load);
       u.boxes = [{ x: tr.cx, z: tr.cz, hx: TRUCK_HX, hz: TRUCK_HZ, yaw: tr.yaw, y0: tr.cy - 1, y1: tr.cy + 7 }];
-      u.state = tr.state === 'loading' ? 'loading' : tr.v < 0.2 ? 'waiting' : tr.load > 0.99 ? 'hauling' : 'returning';
+      u.state = tr.state === 'loading' ? 'loading' : tr.v < 0.2 || tr.queued > 0 ? 'waiting' : tr.load > 0.99 ? 'hauling' : 'returning';
     });
     const p = this.exc.group.position;
     const u = (out[n++] ??= newUnit());
@@ -363,6 +405,95 @@ export class Traffic {
     u.boxes = [{ x: p.x, z: p.z, hx: 5.6, hz: 5.6, yaw: this.exc.group.rotation.y, y0: p.y - 1, y1: p.y + 12 }];
     u.state = this.excWaits ? 'holding' : this.excTruck ? 'loading' : 'idle';
     return n;
+  }
+
+  /** The speed a truck drives at s along the road with nothing in its way (m/s): slower up and down the ramps, and by the excavator. */
+  private cruise(s: number, loaded: boolean): number {
+    const { a, b } = this.tmp;
+    const grade = (this.route.at(s + 6, a).y - this.route.at(s - 6, b).y) / 12;
+    let v = loaded ? 7 : 9.5;
+    if (grade > 0.04) v = loaded ? 3.4 : 5.5;
+    else if (grade < -0.04) v = loaded ? 4.5 : 6.5;
+    return Math.abs(s - this.loadS) < 70 ? Math.min(v, 3.6) : v;
+  }
+
+  private truck(id: string): Truck | null {
+    const i = /^truck-(\d+)$/.exec(id);
+    return i ? (this.trucks[+i[1] - 1] ?? null) : null;
+  }
+
+  private tripOf(tr: Truck): Trip | null {
+    if (tr.state !== 'drive') return null;
+    const loaded = tr.load > 0.99;
+    const end = loaded ? this.route.length : this.loadS;
+    let eta = 0;
+    const step = 12;
+    for (let s = tr.s; s < end; s += step) eta += Math.min(step, end - s) / this.cruise(s, loaded);
+    return { to: loaded ? 'crusher' : 'excavator', left: Math.max(0, end - tr.s), eta };
+  }
+
+  /** Where that truck is going, or null (it isn't on the way anywhere, or is no truck of the road's). */
+  trip(id: string): Trip | null {
+    const tr = this.truck(id);
+    return tr && this.tripOf(tr);
+  }
+
+  /** The road that truck has before it, as points (x, y, z; mine frame) written into `out`; how many. */
+  way(id: string, out: Float32Array): number {
+    const tr = this.truck(id);
+    const trip = tr && this.tripOf(tr);
+    if (!tr || !trip) return 0;
+    const room = Math.floor(out.length / 3);
+    const from = tr.s + TRUCK_HZ;
+    const end = tr.s + trip.left;
+    if (end - from < 4) return 0;
+    // (Close together where it swings round something just ahead; the same points along the road from one frame to the next, so the line doesn't creep.)
+    const step = Math.max(4, Math.ceil((end - tr.s) / (room - 3)));
+    let n = 0;
+    const p = this.tmp.a;
+    const put = (s: number) => {
+      this.pointAt(tr, s, p);
+      out.set([p.x, p.y, p.z], n * 3);
+      n++;
+    };
+    put(from);
+    for (let s = (Math.floor(from / step) + 1) * step; s < end && n < room - 1; s += step) put(s);
+    put(end);
+    return n;
+  }
+
+  /** The pit's work as it stands. */
+  ops(): PitOps {
+    const c = this.count;
+    let [queue, waited] = [0, 0];
+    const trucks = this.trucks.map((tr, i): TruckOps => {
+      const loaded = tr.load > 0.99;
+      const out = loaded || tr.state === 'away';
+      if (tr.queued > 0) {
+        queue++;
+        waited = Math.max(waited, tr.queued);
+      }
+      return {
+        id: `truck-${i + 1}`,
+        name: `TRUCK ${String(i + 1).padStart(2, '0')}`,
+        state: tr.state === 'away' ? 'away' : tr.state === 'loading' ? 'loading' : tr.queued > 0 ? 'waiting' : loaded ? 'hauling' : 'returning',
+        way: out ? 'out' : 'in',
+        along: Math.max(0, Math.min(1, out ? (tr.s - this.loadS) / (this.route.length - this.loadS) : tr.s / this.loadS)),
+        trip: this.tripOf(tr),
+        time: tr.state === 'away' ? Math.max(0, tr.timer) : tr.queued,
+      };
+    });
+    const at = this.excTruck ? this.trucks.indexOf(this.excTruck) : -1;
+    return {
+      time: c.time,
+      out: c.out,
+      tonnes: c.out * TRUCK_PAYLOAD_T,
+      queue,
+      waited,
+      busy: c.time > 0 ? c.loading / c.time : 0,
+      loading: at < 0 ? null : { id: `truck-${at + 1}`, pass: this.passes, of: EXC_PASSES },
+      trucks,
+    };
   }
 
   /** Dev: one haul truck's extent in its own frame (ground y = 0, facing -Z): its body and its wheels, no load. */
@@ -478,11 +609,7 @@ export class Traffic {
         continue;
       }
       const loaded = tr.load > 0.99;
-      const grade = (route.at(tr.s + 6, a).y - route.at(tr.s - 6, b).y) / 12;
-      let vmax = loaded ? 7 : 9.5;
-      if (grade > 0.04) vmax = loaded ? 3.4 : 5.5;
-      else if (grade < -0.04) vmax = loaded ? 4.5 : 6.5;
-      if (Math.abs(tr.s - this.loadS) < 70) vmax = Math.min(vmax, 3.6);
+      let vmax = this.cruise(tr.s, loaded);
       let stopAt = Infinity;
       if (!loaded && tr.s < this.loadS) stopAt = this.loadS;
       const idx = active.indexOf(tr);
@@ -528,10 +655,14 @@ export class Traffic {
       tr.v += Math.max(-brake * dt, Math.min(0.9 * dt, target - tr.v));
       tr.v = Math.max(0, tr.v);
       tr.s += tr.v * dt;
+      // In line for the excavator: stopped at its loading point's back, or behind a truck that is.
+      const inLine = !loaded && tr.s < this.loadS && !tr.by && !hit && (ahead ? ahead.s - tr.s < SPACING + 8 && (ahead.state === 'loading' || ahead.queued > 0) : false);
+      tr.queued = inLine && (tr.v < 0.3 || tr.queued > 0) ? tr.queued + dt : 0;
       tr.spin -= (tr.v * dt) / TRUCK.tyreR;
       if (!loaded && tr.s >= this.loadS - 0.5 && tr.v < 0.25) {
         tr.state = 'loading';
         tr.s = this.loadS;
+        tr.queued = 0;
       }
       if (tr.s >= route.length) {
         // Out of the pit to the crusher and back: five to seven minutes, which matches the six trucks
@@ -539,12 +670,16 @@ export class Traffic {
         // one waits). A shorter trip queued two to four under it all the time.
         tr.state = 'away';
         tr.timer = 300 + Math.random() * 120;
+        tr.queued = 0;
+        if (loaded) this.count.out++;
       }
     }
     // The excavator holds still while the dozer works close to it.
     const ep = this.exc.group.position;
     const near = machines.some((m) => Math.hypot(m.x - ep.x, m.z - ep.z) < 16 && Math.abs(m.y - ep.y) < 6);
     this.excWaits = near;
+    this.count.time += dt;
+    if (this.excTruck && !near) this.count.loading += dt;
     if (!near) this.updateExcavator(dt);
     this.place(dt, c, d);
   }

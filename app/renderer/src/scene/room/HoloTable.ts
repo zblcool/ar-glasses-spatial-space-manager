@@ -2,7 +2,7 @@ import { CanvasTexture, Color, DataTexture, FloatType, type IUniform, LinearMipm
 import { makeCanvas, UI_FONT } from '../../ui/canvasKit';
 import type { MineScene } from '../mine/MineScene';
 import { LASER, PZ } from '../mine/terrain';
-import type { FleetUnit } from '../mine/traffic';
+import type { FleetUnit, PitOps, Trip } from '../mine/traffic';
 import type { ViewRig } from '../mine/view';
 import { TABLE } from './HoloRoom';
 
@@ -84,6 +84,7 @@ export class HoloTable {
   private readonly edgeTex: DataTexture;
   private readonly planes: Plane[] = Array.from({ length: SIDES }, () => new Plane());
   private readonly mineFromDisc = new Matrix4();
+  readonly discFromMine = new Matrix4();
   private readonly mineFromHead = new Matrix4();
   private readonly headToRoom = new Matrix4();
   /** Cuts off what the scan hasn't come to yet (always there: another number of planes is another set of shaders). */
@@ -193,6 +194,17 @@ export class HoloTable {
     return null;
   }
 
+  /** The pit's work, for the board; where a machine is going, and the road before it. */
+  ops(): PitOps | null {
+    return this.mine?.ops() ?? null;
+  }
+  trip(id: string): Trip | null {
+    return this.mine?.trip(id) ?? null;
+  }
+  way(id: string, out: Float32Array): number {
+    return this.mine?.way(id, out) ?? 0;
+  }
+
   /** By so many radians (its near side goes to the left) and degrees (its near side goes down). */
   turn(yaw: number, tilt: number): void {
     this.idle = 0;
@@ -236,10 +248,11 @@ export class HoloTable {
   }
 
   /** The disc never leaves the pit's own ground (the fine mesh ends 440 m out). */
-  private bound(): void {
+  private bound(least = Infinity): void {
     const w = this.want;
-    const room = Math.max(0, 400 - DISC_R * w.scale);
     const d = Math.hypot(w.x / 1.35, w.z - PZ);
+    // (`least`: but by no more than this, m.)
+    const room = Math.max(0, 400 - DISC_R * w.scale, d - least / 1.35);
     if (d > room) {
       const k = room / d;
       w.x *= k;
@@ -265,6 +278,8 @@ export class HoloTable {
       if (u) {
         w.x = u.x;
         w.z = u.z;
+        // (Seen from further out, the machine moves off the middle rather than the pit's ground running out.)
+        this.bound(0.7 * DISC_R * w.scale);
       } else this.whole();
     }
     n.x += (w.x - n.x) * k;
@@ -295,6 +310,7 @@ export class HoloTable {
     M.makeTranslation(n.x, n.y, n.z);
     M.multiply(this.m.makeRotationY(n.yaw));
     M.multiply(this.m.makeScale(n.scale, n.scale / rise, n.scale));
+    this.discFromMine.copy(M).invert();
     this.mineFromHead.copy(M).multiply(this.discFromRoom).multiply(roomFromHead);
 
     const u = this.uniforms;
@@ -425,7 +441,7 @@ export class HoloTable {
 
   /** Where a point of the mine floats in the room. */
   toRoom(x: number, y: number, z: number, out: Vector3): Vector3 {
-    return out.set(x, y, z).applyMatrix4(this.m.copy(this.mineFromDisc).invert()).applyMatrix4(this.roomFromDisc);
+    return out.set(x, y, z).applyMatrix4(this.discFromMine).applyMatrix4(this.roomFromDisc);
   }
 
   /** Is that point on the disc (not cut away)? */

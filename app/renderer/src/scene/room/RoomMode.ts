@@ -1,10 +1,12 @@
 import { type PerspectiveCamera, Ray, Vector3, type WebGLRenderer } from 'three';
 import type { MineScene } from '../mine/MineScene';
 import { mineHost } from '../mine/host';
+import { Board } from './Board';
 import { type DayTime, EYE_H, HoloRoom, TABLE, WELL_R } from './HoloRoom';
 import { HoloTable, type HoloStyle } from './HoloTable';
 import { Labels } from './Labels';
 import { RoomPass } from './RoomPass';
+import { RouteLine } from './RouteLine';
 
 /** What stands on the table: the live mine, or the 3D models. */
 export type RoomContent = 'mine' | 'models';
@@ -18,6 +20,7 @@ export interface RoomHooks {
 interface Kept {
   day?: DayTime;
   style?: HoloStyle;
+  board?: boolean;
 }
 
 const STORE = 'vow.room';
@@ -48,6 +51,10 @@ const HELD = new Set(['w', 'a', 's', 'd', 'i', 'k', 'j', 'l', 'z']);
 export class RoomMode {
   readonly table = new HoloTable();
   readonly labels = new Labels();
+  readonly board = new Board();
+  readonly route = new RouteLine();
+  /** The machine pointed at. */
+  private hot: string | null = null;
   readonly pass: RoomPass;
   content: RoomContent = 'mine';
   /** Where the viewer's start point stands in the room (m; the head moves from there). */
@@ -75,6 +82,7 @@ export class RoomMode {
     if (mineHost.quality === 'lite') this.pass.samples = 2;
     this.kept = kept;
     if (kept.style === 'real') this.table.setStyle('real');
+    this.board.on = kept.board !== false;
     window.addEventListener('keydown', this.onKeyDown, { capture: true });
     window.addEventListener('keyup', this.onKeyUp, { capture: true });
     window.addEventListener('blur', () => this.held.clear());
@@ -94,6 +102,7 @@ export class RoomMode {
   private keep(): void {
     this.kept.day = this.room.dayTime;
     this.kept.style = this.table.style;
+    this.kept.board = this.board.on;
     mineHost.store.set(STORE, JSON.stringify(this.kept));
   }
 
@@ -112,7 +121,7 @@ export class RoomMode {
       }
       if (!this.shown && !this.greeted) {
         this.greeted = true;
-        this.hooks.toast('Holo Room · drag the hologram: turn and tilt · wheel: closer · click a machine: stay with it · U: laser / real · Q: 3D models · H: all keys');
+        this.hooks.toast('Holo Room · drag the hologram: turn and tilt · wheel: closer · click a machine: stay with it · U: laser / real · T: the board · Q: 3D models · H: all keys');
       }
     } else if (this.shown) {
       this.held.clear();
@@ -143,6 +152,13 @@ export class RoomMode {
     this.hooks.toast(s === 'laser' ? 'Hologram: laser lines, contours every 5 m' : 'Hologram: as it is');
   }
 
+  /** The board beside the table, shown or not. */
+  setBoard(on: boolean): void {
+    this.board.on = on;
+    this.keep();
+    this.hooks.toast(on ? 'The board: the pit’s work, live · click a machine there to stay with it' : 'The board is put away · T: back');
+  }
+
   /** Is the display's view narrow (the glasses)? */
   get onGlasses(): boolean {
     return this.narrow;
@@ -153,6 +169,9 @@ export class RoomMode {
     const s = this.narrow ? STANDS.narrow : STANDS.wide;
     this.table.setHome(s.tilt, s.lift, again);
     this.labels.size = this.narrow ? 1.1 : 1;
+    this.board.size = this.narrow ? 1.12 : 1;
+    this.board.lower = this.narrow ? 0.2 : 0;
+    this.board.aside = this.narrow ? 0.26 : 0;
     if (again) this.walked = false;
     if (!this.walked) this.want.set(0, EYE_H, s.z);
   }
@@ -178,6 +197,8 @@ export class RoomMode {
     this.room.holo += (up - this.room.holo) * (1 - Math.exp(-dt * 2.4));
     this.room.update(dt);
     this.labels.update(dt, this.table, this.eye.copy(head.position).applyMatrix4(m));
+    this.board.update(dt, this.table, this.eye);
+    this.route.update(dt, this.table, this.table.on ? (this.hot ?? this.table.followed) : null, this.eye);
   }
 
   /** Held keys: walking (towards where one looks), and the table's. */
@@ -225,6 +246,7 @@ export class RoomMode {
     else if (k === 'q') this.setContent(this.content === 'mine' ? 'models' : 'mine');
     else if (k === 'n') void this.setDay(this.room.dayTime === 'dusk' ? 'day' : 'dusk');
     else if (k === 'g') this.whole();
+    else if (k === 't') this.setBoard(!this.board.on);
     else if (k === 'e') {
       if (this.content !== 'mine') this.setContent('mine');
       else this.table.raise(!this.table.raised);
@@ -267,12 +289,35 @@ export class RoomMode {
     return this.ray.copy(ray).applyMatrix4(this.pass.roomFromHead);
   }
 
+  leave(): void {
+    this.point(null);
+  }
+
+  /** The machine a ray (room frame) is on: by its tag or itself, or by its line on the board (what is right under the ray first, the tags being nearer; then what is close to it). */
+  private pick(r: Ray, coarse: boolean): { line: { at: Vector3 } | null; id: string | null } {
+    const id = this.labels.pick(r);
+    if (id) return { line: null, id };
+    const line = this.board.pick(r);
+    if (line) return { line, id: line.id };
+    return { line: null, id: coarse ? this.labels.pick(r, true) : null };
+  }
+
+  private point(id: string | null): void {
+    this.hot = id;
+    this.labels.hover(id);
+    this.board.hover(id);
+  }
+
   /** Is the pointer on what the table shows? The point (viewer's frame), for the cursor. */
   over(ray: Ray, coarse: boolean): Vector3 | null {
-    if (!this.shown || this.content !== 'mine') return null;
+    if (!this.shown || this.content !== 'mine') {
+      this.leave();
+      return null;
+    }
     const r = this.toRoom(ray);
-    const id = this.labels.pick(r, coarse);
-    this.labels.hover(id);
+    const { line, id } = this.pick(r, coarse);
+    this.point(id);
+    if (line) return line.at.sub(this.stand);
     // (On a tag, at the tag's own distance: else each eye sees the cursor beside it.)
     if (id && this.labels.tagAt > 0) return r.at(this.labels.tagAt, new Vector3()).sub(this.stand);
     const at = this.table.hit(r);
@@ -297,12 +342,16 @@ export class RoomMode {
   }
 
   click(ray: Ray, coarse: boolean): void {
-    const id = this.labels.pick(this.toRoom(ray), coarse);
-    if (id) this.stay(id);
+    const r = this.toRoom(ray);
+    const { id } = this.pick(r, coarse);
+    if (!id) return;
+    if (this.table.unit(id)) this.stay(id);
+    else this.hooks.toast(`${this.board.ops?.trucks.find((t) => t.id === id)?.name ?? 'It'} is out of the pit, at the crusher`);
   }
 
   render(eye: PerspectiveCamera): void {
-    this.pass.render(this.room, eye, this.attached ? this.table : null);
+    this.pass.render(this.room, eye, this.attached ? this.table : null, this.route);
+    this.board.render(this.renderer, this.pass.camera);
     this.labels.render(this.renderer, this.pass.camera);
   }
 }

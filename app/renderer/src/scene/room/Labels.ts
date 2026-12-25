@@ -1,6 +1,7 @@
 import { BufferAttribute, BufferGeometry, CanvasTexture, Color, Group, LinearFilter, LineBasicMaterial, LineSegments, type PerspectiveCamera, type Ray, Scene, Sprite, SpriteMaterial, SRGBColorSpace, Vector3 } from 'three';
 import { makeCanvas, roundRect, UI_FONT } from '../../ui/canvasKit';
 import type { FleetUnit } from '../mine/traffic';
+import { going } from './Board';
 import { type HoloTable, KINDS } from './HoloTable';
 
 /** The machines' name tags over the hologram, each on a thin line down to its machine; the same size to the eye at any distance. */
@@ -9,6 +10,8 @@ const W = 352;
 const H = 96;
 /** A tag of one line: a machine standing still while the whole pit is shown. */
 const H1 = 54;
+/** One of three: the machine stayed with or pointed at, and where it is going. */
+const H3 = 134;
 /** A tag's height to the eye (radians), and how far over its machine it floats (m of the room). */
 const TALL = 0.029;
 /** Half the room kept clear round each machine, so no tag covers it (radians). */
@@ -31,8 +34,8 @@ interface Tag {
   side: number;
   d: number;
   id: string;
-  /** One line, and its height to the eye (radians). */
-  small: boolean;
+  /** Its picture's height in use (H1, H or H3), and its height to the eye (radians). */
+  px: number;
   tall: number;
 }
 
@@ -68,7 +71,7 @@ export class Labels {
   private tag(i: number): Tag {
     let t = this.tags[i];
     if (!t) {
-      const map = new CanvasTexture(makeCanvas(W, H)[0]);
+      const map = new CanvasTexture(makeCanvas(W, H3)[0]);
       map.colorSpace = SRGBColorSpace;
       map.minFilter = LinearFilter;
       map.generateMipmaps = false;
@@ -76,7 +79,7 @@ export class Labels {
       sprite.renderOrder = 2;
       sprite.center.set(0.5, 0);
       this.group.add(sprite);
-      t = this.tags[i] = { sprite, key: '', at: new Vector3(), x: 0, y: 0, x0: 0, y0: 0, side: 0, d: 1, id: '', small: false, tall: TALL };
+      t = this.tags[i] = { sprite, key: '', at: new Vector3(), x: 0, y: 0, x0: 0, y0: 0, side: 0, d: 1, id: '', px: H, tall: TALL };
     }
     return t;
   }
@@ -103,13 +106,15 @@ export class Labels {
       this.v.copy(this.foot).sub(eye);
       this.spots.push({ x: Math.atan2(this.v.x, -this.v.z), y: Math.asin(this.v.y / this.v.length()) });
       const held = table.followed === u.id;
-      t.small = table.scale > SMALL_FROM && !held && this.hot !== u.id && u.speed < 0.2 && /parked|standing by|idl/.test(u.state);
-      t.tall = tallest * (t.small ? H1 / H : 1);
+      const lit = held || this.hot === u.id;
+      const trip = lit ? table.trip(u.id) : null;
+      t.px = trip ? H3 : table.scale > SMALL_FROM && !lit && u.speed < 0.2 && /parked|standing by|idl/.test(u.state) ? H1 : H;
+      t.tall = (tallest * t.px) / H;
       this.v.copy(t.at).sub(eye);
       t.d = this.v.length();
       t.x = Math.atan2(this.v.x, -this.v.z);
       t.y = Math.asin(this.v.y / t.d);
-      this.draw(t, u, held);
+      this.draw(t, u, held, trip ? going(trip) : '');
       this.pos.set([this.foot.x, this.foot.y, this.foot.z], n * 6);
       n++;
     }
@@ -148,7 +153,7 @@ export class Labels {
       const h = t.tall * t.d * (lit ? 1.12 : 1);
       t.at.set(Math.sin(t.x) * Math.cos(t.y), Math.sin(t.y), -Math.cos(t.x) * Math.cos(t.y)).multiplyScalar(t.d).add(eye);
       t.sprite.position.copy(t.at);
-      t.sprite.scale.set((h * W) / (t.small ? H1 : H), h, 1);
+      t.sprite.scale.set((h * W) / t.px, h, 1);
       t.sprite.visible = true;
       t.sprite.material.opacity = lit ? 1 : 0.88;
       this.pos.set([t.at.x, t.at.y, t.at.z], i * 6 + 3);
@@ -171,30 +176,31 @@ export class Labels {
     return y;
   }
 
-  private draw(t: Tag, u: FleetUnit, held: boolean): void {
+  private draw(t: Tag, u: FleetUnit, held: boolean, trip: string): void {
     const state = u.speed > 0.2 ? `${u.state} · ${Math.round(u.speed * 3.6)} km/h` : u.state;
     const load = Math.round(u.load * 20);
-    const key = `${u.name}|${state}|${load}|${held}|${t.small}`;
+    const key = `${u.name}|${state}|${load}|${held}|${t.px}|${trip}`;
     if (t.key === key) return;
     t.key = key;
     const map = t.sprite.material.map as CanvasTexture;
     const g = (map.image as HTMLCanvasElement).getContext('2d')!;
-    const h = t.small ? H1 : H;
-    // (The small one is drawn in the picture's upper part, and only that is shown.)
-    map.repeat.set(1, h / H);
-    map.offset.set(0, 1 - h / H);
-    g.clearRect(0, 0, W, H);
-    roundRect(g, 3, 3, W - 6, h - 6, t.small ? 14 : 18);
+    const h = t.px;
+    const small = h === H1;
+    // (Drawn in the picture's upper part, and only that is shown.)
+    map.repeat.set(1, h / H3);
+    map.offset.set(0, 1 - h / H3);
+    g.clearRect(0, 0, W, H3);
+    roundRect(g, 3, 3, W - 6, h - 6, small ? 14 : 18);
     g.fillStyle = held ? 'rgba(10,52,66,0.90)' : 'rgba(6,18,26,0.78)';
     g.fill();
     g.lineWidth = held ? 4 : 2;
-    g.strokeStyle = held ? '#8ff0ff' : `rgba(127,230,255,${t.small ? 0.3 : 0.45})`;
+    g.strokeStyle = held ? '#8ff0ff' : `rgba(127,230,255,${small ? 0.3 : 0.45})`;
     g.stroke();
     g.fillStyle = KINDS[u.kind].colour;
-    roundRect(g, 15, t.small ? 14 : 18, 8, h - (t.small ? 28 : 36), 4);
+    roundRect(g, 15, small ? 14 : 18, 8, h - (small ? 28 : 36), 4);
     g.fill();
     g.textBaseline = 'alphabetic';
-    if (t.small) {
+    if (small) {
       g.fillStyle = 'rgba(242,251,255,0.92)';
       g.font = `600 27px ${UI_FONT}`;
       g.fillText(u.name, 36, 37);
@@ -209,6 +215,10 @@ export class Labels {
       g.fillStyle = 'rgba(206,240,250,0.92)';
       g.font = `400 29px ${UI_FONT}`;
       g.fillText(state, 36, 78, W - 54);
+      if (trip) {
+        g.font = `400 26px ${UI_FONT}`;
+        g.fillText(trip, 36, 114, W - 54);
+      }
       if (u.kind === 'truck') {
         // How full its body is.
         g.fillStyle = 'rgba(255,255,255,0.20)';

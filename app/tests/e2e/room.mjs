@@ -42,6 +42,21 @@ const middle = (page) =>
     return { x: r.left + ((p.x + 1) / 2) * r.width, y: r.top + ((1 - p.y) / 2) * r.height };
   });
 
+/** How far the board's near edge is from the hologram's, as the eye sees it (degrees). */
+const clear = (page) => page.evaluate(() => {
+  const { holo } = window.__vow;
+  const V3 = holo.eye.constructor;
+  const to = (p) => p.sub(holo.eye);
+  const yaw = (p) => Math.atan2(p.x, -p.z);
+  const b = holo.board;
+  b.mesh.updateMatrixWorld();
+  const { width } = b.mesh.geometry.parameters;
+  const left = yaw(to(b.mesh.localToWorld(new V3(-width / 2, 0, 0))));
+  let disc = -9;
+  for (let a = 0; a < 6.28; a += 0.05) disc = Math.max(disc, yaw(to(new V3(Math.sin(a) * 1.3, 0, Math.cos(a) * 1.3).applyMatrix4(holo.table.roomFromDisc))));
+  return +(((left - disc) * 180) / Math.PI).toFixed(1);
+});
+
 export async function room(page, r) {
   await pressUntil(page, 'b', () => !window.__vow.mine.view.external && window.__vow.holo === null, 20000);
   await page.keyboard.press('y');
@@ -181,6 +196,8 @@ export async function room(page, r) {
     }
     return { ...home, out, over, tags: tags.length, old };
   });
+  await until(page, () => window.__vow.holo.board.visible, 60000);
+  const beside = await clear(page);
   r.check(glasses.on && glasses.stand > 0.5 && glasses.lift > 0.9 && glasses.out === 0, 'on the glasses it stands higher and further off, all of it in view', J(glasses));
   r.check(glasses.tags >= 6 && glasses.over === 0, 'no tag covers a machine or another tag', J(glasses));
 
@@ -231,7 +248,7 @@ export async function room(page, r) {
     for (const g of tags) {
       for (const side of [-1, 1]) {
         const [x, y] = [g.x + side * (w / 2 + 0.007), g.y + g.tall / 2];
-        const away = [...L.spots.map((m) => Math.hypot(m.x - x, m.y - y)), ...tags.filter((o) => o !== g).map((o) => Math.hypot(Math.max(0, Math.abs(o.x - x) - w / 2), o.y + o.tall / 2 - y))];
+        const away = [...L.spots.map((m) => Math.hypot(m.x - x, m.y - y)), ...tags.filter((o) => o !== g).map((o) => Math.hypot(Math.max(0, Math.abs(o.x - x) - w / 2), Math.max(0, Math.abs(o.y + o.tall / 2 - y) - o.tall / 2)))];
         const room = Math.min(...away);
         if (room > best.room) best = { room, x, y, id: g.id };
       }
@@ -242,8 +259,11 @@ export async function room(page, r) {
     it.handInput(n, false, 0, 0);
     it.handInput(n, true, 0, 1);
     it.handInput(n, false, 0, 0);
-    out.pinched = [g.id, t.followed];
+    out.pinched = [g.id, t.followed, +g.room.toFixed(4)];
+    it.handInput(n, false, 0, 0);
+    const lit = holo.hot;
     it.handsOff();
+    out.left = [lit, holo.hot];
     it.setHandAim(aim);
     return out;
   });
@@ -252,6 +272,7 @@ export async function room(page, r) {
   r.check(turns.every((a) => a < -0.12 && a > -0.45) && !byHand.finger.followed && !byHand.gaze.followed, 'a pinch and a move turn it, by fingertip and by gaze', J(byHand));
   r.check([byHand.finger, byHand.gaze].every((h) => h.pulled < 0.8 && h.pushed > 1.5), 'pulled it comes closer, pushed it goes back', J(byHand));
   r.check(byHand.pinched[0] === byHand.pinched[1], 'a pinch just beside a tag takes that machine', J(byHand.pinched));
+  r.check(byHand.left[0] !== null && byHand.left[1] === null, 'the hand gone, no machine stays marked', J(byHand.left));
   await page.evaluate((fov) => {
     const { camera } = window.__vow;
     camera.fov = fov;
@@ -263,6 +284,116 @@ export async function room(page, r) {
   s = await page.evaluate(() => ({ stand: window.__vow.holo.want.z, tilt: window.__vow.holo.table.pose.tilt, lift: window.__vow.holo.table.pose.lift, f: window.__vow.holo.table.followed }));
   r.check(s.stand === 0 && s.tilt === 20 && s.lift === 0.72 && !s.f, 'on a monitor again, and G twice: as it first stood', J(s));
   await until(page, () => Math.abs(window.__vow.holo.stand.z) < 0.01 && Math.abs(window.__vow.holo.table.now.lift - 0.72) < 0.01, 30000);
+
+  // The board stands clear of the hologram and its tags, at either view.
+  await until(page, () => window.__vow.holo.board.visible && window.__vow.holo.board.ops, 60000);
+  const gaps = { monitor: await clear(page), glasses: beside };
+  r.check(gaps.monitor > 0 && gaps.glasses > 1.5, 'the board stands beside the hologram, not over it', J(gaps));
+
+  // A machine's line there takes one to it, and its road is laid over the ground as far as where it is going.
+  const line = await page.evaluate(async () => {
+    const { holo, camera, mock } = window.__vow;
+    const V3 = camera.position.constructor;
+    const b = holo.board;
+    const id = b.ops.trucks.find((t) => t.state === 'hauling' || t.state === 'returning').id;
+    // (Aim at the middle of that machine's line.)
+    b.mesh.updateMatrixWorld();
+    const { width, height } = b.mesh.geometry.parameters;
+    const H = b.canvas[0].height;
+    const y = 424 + (b.rows.indexOf(id) + 0.5) * 50;
+    const p = b.mesh.localToWorld(new V3(-width * 0.2, (0.5 - y / H) * height, 0)).sub(holo.stand);
+    const d = p.clone().sub(camera.position).normalize();
+    mock.yaw = (Math.atan2(-d.x, -d.z) * 180) / Math.PI;
+    mock.pitch = (Math.asin(d.y) * 180) / Math.PI;
+    return { id, at: p.toArray() };
+  });
+  await frames(page, 3);
+  const spot = await page.evaluate((at) => {
+    const { camera, renderer } = window.__vow;
+    const p = camera.position.clone().fromArray(at).project(camera);
+    const q = renderer.domElement.getBoundingClientRect();
+    return { x: q.left + ((p.x + 1) / 2) * q.width, y: q.top + ((1 - p.y) / 2) * q.height };
+  }, line.at);
+  await page.mouse.move(spot.x, spot.y);
+  await frames(page, 2);
+  const pointed = await page.evaluate(() => window.__vow.holo.hot);
+  await page.mouse.click(spot.x, spot.y);
+  await frames(page, 4);
+  s = await page.evaluate(() => {
+    const { holo, mine } = window.__vow;
+    const id = holo.table.followed;
+    const u = id && holo.table.unit(id);
+    const pts = new Float32Array(420 * 3);
+    const n = id ? mine.way(id, pts) : 0;
+    let long = 0;
+    for (let i = 1; i < n; i++) long += Math.hypot(pts[i * 3] - pts[i * 3 - 3], pts[i * 3 + 2] - pts[i * 3 - 1]);
+    const exc = holo.table.unit('excavator');
+    const end = [pts[n * 3 - 3], pts[n * 3 - 1]];
+    const trip = id && mine.trip(id);
+    return { id, load: u && u.load, trip, n, shown: holo.route.count, long: Math.round(long), from: u && +Math.hypot(pts[0] - u.x, pts[2] - u.z).toFixed(1), toExc: exc && Math.round(Math.hypot(end[0] - exc.x, end[1] - exc.z)) };
+  });
+  r.check(pointed === line.id && s.id === line.id, 'the board: pointed at, a machine’s line is lit; pressed, the hologram goes to it', J([line, pointed, s.id]));
+  r.check(s.n > 2 && s.shown > 2 && s.from < 14 && Math.abs(s.long - s.trip.left) < 0.12 * s.trip.left + 12, 'its road begins at the machine and is as long as it says', J(s));
+  r.check(s.load > 0.99 ? s.trip.to === 'crusher' && s.toExc > 100 : s.trip.to === 'excavator' && s.toExc < 40, 'empty to the excavator, loaded out of the pit', J(s));
+
+  // Its numbers are the simulation's: a quarter of an hour of it, counted here as well.
+  s = await page.evaluate(() => {
+    const { mine } = window.__vow;
+    const T = mine.traffic;
+    const o0 = mine.ops();
+    const away = T.trucks.map((t) => t.state === 'away');
+    let [out, most, wrong, worst] = [0, 0, 0, ''];
+    const step = 0.05;
+    for (let i = 0; i < 900 / step; i++) {
+      T.update(step, mine.machineBoxes());
+      T.trucks.forEach((t, k) => {
+        const a = t.state === 'away';
+        if (a && !away[k]) out++;
+        away[k] = a;
+      });
+      if (i % 20) continue;
+      const o = mine.ops();
+      most = Math.max(most, o.queue);
+      // In line: empty, before the loading point, standing or creeping up, another truck close in front of it.
+      for (const [k, t] of T.trucks.entries()) {
+        const c = o.trucks[k];
+        const ahead = Math.min(...T.trucks.filter((x) => x !== t && x.state !== 'away' && x.s > t.s).map((x) => x.s - t.s));
+        const bad = (c.state === 'waiting' && (t.load > 0.99 || t.s > T.loadS || t.v > 4 || ahead > 40)) || (c.state === 'loading') !== (t.state === 'loading') || (c.state === 'away') !== (t.state === 'away') || (c.state === 'hauling') !== (t.state === 'drive' && t.load > 0.99);
+        if (bad) {
+          wrong++;
+          worst ||= JSON.stringify([c, { s: t.s, v: t.v, load: t.load, state: t.state }, ahead]);
+        }
+      }
+    }
+    const o = mine.ops();
+    return { counted: out, out: o.out - o0.out, tonnes: o.tonnes - o0.tonnes, time: Math.round(o.time - o0.time), busy: +o.busy.toFixed(2), most, wrong, worst, trucks: o.trucks.length };
+  });
+  r.check(s.out >= 3 && s.out === s.counted && s.tonnes === s.out * 200 && s.time === 900 && s.trucks === 6, 'loads and tonnes on the board are those that left the pit', J(s));
+  r.check(s.wrong === 0 && s.busy > 0 && s.busy < 1, 'each truck there is doing what it does in the pit', J(s));
+  await press(page, 't');
+  await until(page, () => !window.__vow.holo.board.visible, 30000);
+  await press(page, 't');
+  await until(page, () => window.__vow.holo.board.visible, 30000);
+  r.check(true, 'T puts the board away and back', '');
+
+  // Seen from far out, what is under the disc is still the pit's own ground.
+  s = await page.evaluate(() => {
+    const t = window.__vow.holo.table;
+    t.follow('truck-1');
+    if (!t.followed) t.follow('excavator');
+    t.zoom(100);
+    return t.followed;
+  });
+  await frames(page, 3);
+  s = await page.evaluate(() => {
+    const t = window.__vow.holo.table;
+    const u = t.unit(t.followed);
+    return { id: t.followed, scale: t.want.scale, reach: Math.round(Math.hypot(t.want.x / 1.35, t.want.z + 172)), off: +(Math.hypot(u.x - t.want.x, u.z - t.want.z) / t.want.scale).toFixed(2) };
+  });
+  r.check(!!s.id && s.off < 1.3 && (s.reach + 1.3 * s.scale < 460 || s.off > 0.6), 'followed from far out: the pit’s ground under it, the machine on it', J(s));
+  await lookAt(page, 0, -14);
+  await press(page, 'g');
+  await until(page, () => window.__vow.holo.table.isWhole && Math.abs(window.__vow.holo.table.now.scale - 262) < 4, 60000);
 
   // As it is, and back in laser lines.
   await press(page, 'u');

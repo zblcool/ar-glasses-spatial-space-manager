@@ -71,7 +71,7 @@ import { MineSound } from './sound';
 import { silentParams, type Send } from './synth';
 import { Terrain, VIEW_SCALE } from './terrain';
 import { gravelTexture, rockTexture, setAnisotropy } from './textures';
-import { type FleetUnit, newUnit, Traffic, type Dozer as RoadBox, type MachineSound } from './traffic';
+import { type FleetUnit, newUnit, type PitOps, Traffic, type Trip, type Dozer as RoadBox, type MachineSound } from './traffic';
 import { GHOST_GAIN, GlassGhosts } from './cabghost';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
@@ -4191,6 +4191,19 @@ export class MineScene {
     this.haul.loaderBoxes(lb);
     add('loader', 'LOADER', 'loader', l.x, l.y - 2, l.z, 5, l.speed, 0, this.haul.active ? 'loading' : 'standing by', lb);
     return n;
+  }
+
+  /** The haul road's work as it stands, for the holo room's board (null: a site with no road). */
+  ops(): PitOps | null {
+    return this.terrain.site ? null : this.traffic.ops();
+  }
+
+  /** Where one of the fleet is going, and the road before it (points x, y, z written into `out`; how many). */
+  trip(id: string): Trip | null {
+    return this.terrain.site ? null : this.traffic.trip(id);
+  }
+  way(id: string, out: Float32Array): number {
+    return this.terrain.site ? 0 : this.traffic.way(id, out);
   }
 
   /** The ground's height as drawn (mine frame), for the holo table's rim. */

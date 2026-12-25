@@ -20,6 +20,7 @@ import {
 } from 'three';
 import { Dust } from './Dust';
 import { HOLO_FRAGMENT, type HoloTable } from './HoloTable';
+import type { RouteLine } from './RouteLine';
 import type { HoloRoom } from './HoloRoom';
 
 /**
@@ -165,7 +166,7 @@ void main() {
     this.renderer.render(this.quad, this.flat);
   }
 
-  render(room: HoloRoom, eye: PerspectiveCamera, table: HoloTable | null): void {
+  render(room: HoloRoom, eye: PerspectiveCamera, table: HoloTable | null, route: RouteLine | null = null): void {
     const r = this.renderer;
     r.getCurrentViewport(this.vp);
     this.fit(Math.max(8, Math.round(this.vp.z)), Math.max(8, Math.round(this.vp.w)));
@@ -208,6 +209,12 @@ void main() {
       d.uLight.value = table.show;
       d.uTint.value.copy(room.holoTint);
       r.autoClear = false;
+      if (route) {
+        route.uniforms.tMine.value = u.tMine.value;
+        route.uniforms.tMineDepth.value = u.tMineDepth.value;
+        route.uniforms.uPx.value.copy(u.uPx.value);
+        r.render(route.scene, cam);
+      }
       r.render(this.dust.scene, cam);
       r.autoClear = true;
       hdr = this.rtHdr.texture;
