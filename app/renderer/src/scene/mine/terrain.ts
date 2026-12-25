@@ -16,6 +16,7 @@ import {
   Vector4,
   type Texture,
 } from 'three';
+import { finish } from '../../perf/slices';
 import { clamp01, lerp, Simplex, smoothstep } from './noise';
 import { CLAY, COMPACTED, ROCK, SAND, SOIL, SOILS } from './soil';
 import type { SiteSurface } from './site/surface';
@@ -390,8 +391,9 @@ export class Terrain {
     if (dir.equals(this.sunDir)) return;
     this.sunDir.copy(dir);
     const sun = new SunBaker(this, dir);
+    finish(sun.survey(this));
     this.sun = sun;
-    sun.toMap();
+    finish(sun.toMap());
     for (const ch of [...(this.coarse?.chunks ?? []), ...this.outerChunks]) {
       const pos = ch.geo.getAttribute('position');
       const vis = ch.geo.getAttribute('sunVis') as BufferAttribute;
@@ -407,7 +409,7 @@ export class Terrain {
   /** Put an imported site in place of the pit (or the pit back, with null) and rebuild the meshes. */
   setSite(site: SiteSurface | null): void {
     this.site = site;
-    this.populate();
+    finish(this.populate());
   }
 
   /** Hide the pit mesh over (x0, z0)-(x1, z1), where the fine ground patch is drawn. */
@@ -583,10 +585,33 @@ export class Terrain {
     for (const ch of [...(this.coarse?.chunks ?? []), ...this.outerChunks]) if (ch.mesh) ch.mesh.geometry = ch.lods[ch.lods.length - 1];
   }
 
-  /** The whole pit in full detail and nothing beyond it, for the holo table (updateLod puts it back; `beyond`: the far ground too). */
-  finest(beyond: boolean): void {
-    for (const ch of this.coarse?.chunks ?? []) if (ch.mesh) ch.mesh.geometry = ch.lods[0];
-    this.showBeyond(beyond);
+  /**
+   * For the holo table, seen at so many pixels a metre: the same detail all round (updateLod puts it
+   * back), its columns doubled as long as they stay under `widest` pixels, and nothing beyond the pit.
+   * Returns the level taken (0: all of it).
+   */
+  forTable(perMetre: number, widest: number): number {
+    const c = this.coarse;
+    if (!c) return 0;
+    // A column's width where the table's disc ends.
+    const column = (TAU * 260 * KX) / c.cols;
+    const level = column * 4 * perMetre < widest ? 2 : column * 2 * perMetre < widest ? 1 : 0;
+    for (const ch of c.chunks) if (ch.mesh) ch.mesh.geometry = ch.lods[Math.min(level, ch.lods.length - 1)];
+    this.showBeyond(false);
+    return level;
+  }
+
+  private holeWas: Vector4 | null = null;
+  /** The pit mesh drawn right through where the fine patch lies, or open there again. */
+  closeHole(closed: boolean): void {
+    const v = this.hole.value;
+    if (closed && !this.holeWas) {
+      this.holeWas = v.clone();
+      v.set(1, 1, -1, -1);
+    } else if (!closed && this.holeWas) {
+      v.copy(this.holeWas);
+      this.holeWas = null;
+    }
   }
 
   /** The ground beyond the pit's rim, drawn or not. */
@@ -594,8 +619,8 @@ export class Terrain {
     for (const ch of this.outerChunks) if (ch.mesh) ch.mesh.visible = on;
   }
 
-  /** Builds the visible ground: pit mesh (chunked for culling), outer ground, sump pond. */
-  build(sunDir: Vector3, gravel: Texture, rock: Texture): Group {
+  /** Builds the visible ground: pit mesh (chunked for culling), outer ground, sump pond. In steps: it is a third of the mine's making. */
+  *build(sunDir: Vector3, gravel: Texture, rock: Texture): Generator<void, Group> {
     const group = new Group();
     group.name = 'terrain';
     this.group = group;
@@ -605,12 +630,12 @@ export class Terrain {
     this.patchMaterial.polygonOffsetFactor = -1;
     this.patchMaterial.polygonOffsetUnits = -2;
     this.sunDir.copy(sunDir);
-    this.populate();
+    yield* this.populate();
     return group;
   }
 
   /** (Re)make the meshes and the baked sun from the ground as it is now: the pit, or an imported site. */
-  private populate(): void {
+  private *populate(): Generator<void, void> {
     const group = this.group;
     const mat = this.mat;
     const site = this.site;
@@ -621,8 +646,9 @@ export class Terrain {
     }
     this.outerChunks = [];
     const sunVis = new SunBaker(this, this.sunDir);
+    yield* sunVis.survey(this);
     this.sun = sunVis;
-    sunVis.toMap();
+    yield* sunVis.toMap();
 
     // Pit mesh rings: dense on benches near the dozer and at every toe, crest and berm.
     const rings = new Set<number>();
@@ -646,7 +672,8 @@ export class Terrain {
       outerRings.push(Math.min(9000, r));
     }
 
-    const pit = this.grid(pitRings, 1024, sunVis);
+    const pit = yield* this.grid(pitRings, 1024, sunVis);
+    yield;
     const chunks = chunk(pit, 32, site ? [] : [pitRings.findIndex((r) => r >= DOZER_CREST)]);
     for (const c of chunks) {
       c.mesh = mesh(c.geo, mat);
@@ -655,7 +682,9 @@ export class Terrain {
     const ys = new Float32Array(pit.nr * pit.nc);
     for (let v = 0; v < ys.length; v++) ys[v] = pit.pos[v * 3 + 1];
     this.coarse = { rings: pitRings, cols: 1024, grid: pit, y0: ys, col0: pit.col.slice(), chunks };
-    const outer = this.grid(outerRings, 768, null);
+    yield;
+    const outer = yield* this.grid(outerRings, 768, null);
+    yield;
     this.outerChunks = chunk(outer, 16, []);
     for (const c of this.outerChunks) {
       c.mesh = mesh(c.geo, mat);
@@ -677,13 +706,14 @@ export class Terrain {
   }
 
   /** A polar grid (rings x cols) with positions, normals, colours and baked sun visibility. */
-  private grid(rings: number[], cols: number, sun: SunBaker | null): GridData {
+  private *grid(rings: number[], cols: number, sun: SunBaker | null): Generator<void, GridData> {
     const nr = rings.length;
     const nc = cols + 1;
     const pos = new Float32Array(nr * nc * 3);
     const info = new Float32Array(nr * nc * 3); // road, face, ao
     const s: GroundSample = { h: 0, road: 0, face: 0, ao: 1 };
     for (let i = 0; i < nr; i++) {
+      if (i % 4 === 0) yield;
       for (let j = 0; j < nc; j++) {
         const th = ((j % cols) / cols) * TAU;
         const [x, z] = this.polarToXZ(rings[i], th);
@@ -710,6 +740,7 @@ export class Terrain {
     const p1 = new Vector3();
     const p2 = new Vector3();
     for (let i = 0; i < nr; i++) {
+      if (i % 16 === 0) yield;
       for (let j = 0; j < nc; j++) {
         a.subVectors(P(Math.min(nr - 1, i + 1), j, p1), P(Math.max(0, i - 1), j, p2));
         b.subVectors(P(i, j + 1, p1), P(i, j - 1, p2));
@@ -727,6 +758,7 @@ export class Terrain {
     const vis = new Float32Array(nr * nc);
     const c = new Color();
     for (let v = 0; v < nr * nc; v++) {
+      if (v % 4096 === 0) yield;
       const k = v * 3;
       const x = pos[k];
       const y = pos[k + 1];
@@ -995,12 +1027,17 @@ export class SunBaker {
       this.top = RIM_H;
     }
     this.hgt = new Float32Array(this.w * this.h);
-    for (let j = 0; j < this.h; j++) {
-      for (let i = 0; i < this.w; i++) this.hgt[j * this.w + i] = t.height(this.x0 + i * this.cell, this.z0 + j * this.cell);
-    }
     const horiz = Math.hypot(sun.x, sun.z);
     this.dir = [sun.x / horiz, sun.z / horiz];
     this.rise = sun.y / horiz;
+  }
+
+  /** The heights it casts over: once, before anything is asked of it. */
+  *survey(t: Terrain): Generator<void, void> {
+    for (let j = 0; j < this.h; j++) {
+      if (j % 8 === 0) yield;
+      for (let i = 0; i < this.w; i++) this.hgt[j * this.w + i] = t.height(this.x0 + i * this.cell, this.z0 + j * this.cell);
+    }
   }
 
   private at(x: number, z: number): number {
@@ -1021,13 +1058,14 @@ export class SunBaker {
    * The sun 1.6 m over the ground, every 4 m, into SUN_MAP for the machines
    * and props (they are lit by the same baked shadows as the ground).
    */
-  toMap(): void {
+  *toMap(): Generator<void, void> {
     const step = 2;
     const w = Math.ceil(this.w / step);
     const h = Math.ceil(this.h / step);
     const data = new Uint8Array(w * h);
     const cell = this.cell * step;
     for (let j = 0; j < h; j++) {
+      if (j % 8 === 0) yield;
       for (let i = 0; i < w; i++) {
         const x = this.x0 + i * cell;
         const z = this.z0 + j * cell;

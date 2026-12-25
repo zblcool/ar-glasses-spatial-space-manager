@@ -187,6 +187,8 @@ export class HungScreens implements ScreenPlace {
   readonly group = new Group();
   /** Wanted: let down, or drawn up. */
   up = true;
+  /** How many of them light the hall (detail.ts). */
+  most = MAX_LIT;
   private readonly panels = new Map<string, Panel>();
   private readonly small: WebGLRenderTarget;
   private readonly quad: FullScreenQuad;
@@ -261,7 +263,7 @@ void main() {
   private shine(dt: number, screens: readonly VirtualScreen[]): void {
     const l = this.light;
     if (!l) return;
-    const lit = screens.slice(0, MAX_LIT);
+    const lit = screens.slice(0, this.most);
     l.uScreens.value = lit.length;
     if (!lit.length) return;
     this.since += dt;

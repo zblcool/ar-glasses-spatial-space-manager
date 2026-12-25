@@ -35,6 +35,8 @@ export class Overlay {
   private readonly euler = new Euler(0, 0, 0, 'YXZ');
   private stereo = false;
   panoramaName = '';
+  /** More for the debug panel: what each part of the picture takes. */
+  more: (() => string[]) | null = null;
 
   constructor(
     private readonly tracker: HeadTracker,
@@ -169,6 +171,7 @@ export class Overlay {
         `  access.      ${dsp.accessibility === null ? 'n/a' : dsp.accessibility ? 'granted' : 'needed'}`,
         ...(dsp.detail ? [`  ${dsp.detail.slice(0, 60)}`] : []),
         '',
+        ...(this.more ? [...this.more(), ''] : []),
         sel
           ? [
               `selected       ${sel.source.label}`,

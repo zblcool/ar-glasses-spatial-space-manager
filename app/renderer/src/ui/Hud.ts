@@ -77,7 +77,7 @@ export class Hud {
     if (c.debug) {
       g.font = `28px ui-monospace, Menlo, monospace`;
       const lines = c.debug.split('\n');
-      glassCard(g, 10, 10, 640, lines.length * 36 + 28, 20, 0.7);
+      glassCard(g, 10, 10, Math.max(640, ...lines.map((l) => g.measureText(l).width + 36)), lines.length * 36 + 28, 20, 0.7);
       g.fillStyle = '#e8eef7';
       lines.forEach((l, i) => g.fillText(l, 28, 32 + i * 36));
     }

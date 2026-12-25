@@ -1,7 +1,10 @@
 import {
   BufferAttribute,
   BufferGeometry,
+  type Camera,
+  CubeCamera,
   Group,
+  HalfFloatType,
   LinearFilter,
   LinearMipmapLinearFilter,
   Mesh,
@@ -17,14 +20,16 @@ import {
   SphereGeometry,
   SRGBColorSpace,
   Texture,
-  TextureLoader,
+  TextureSource,
   Vector3,
   Vector4,
+  WebGLCubeRenderTarget,
   type WebGLRenderer,
   WebGLRenderTarget,
 } from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { type GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
+import { compileSlowly, drawables, drawSlowly, Slices, tinyTarget, uploadSlowly } from '../../perf/slices';
 import { mineHost } from '../mine/host';
 import {
   type Atlas,
@@ -61,6 +66,8 @@ export const WELL_R = 3.0;
 const HIDDEN = new Set(['led', 'ring_up']);
 /** Where the reflections are taken from. */
 const PROBE = new Vector3(0, 1.75, -1.6);
+/** ... in how many pixels a side. */
+const PROBE_SIZE = 256;
 /** What stands about the hall, for the viewer to walk round and not through: its middle, how far one keeps from it (x, z; m). */
 export const STANDING: [x: number, z: number, rx: number, rz: number][] = [
   [6.62, -7.55, 1.15, 1.15],
@@ -115,6 +122,8 @@ export class HoloRoom {
   private probe: WebGLRenderTarget | null = null;
   private readonly envUsers: MeshStandardMaterial[] = [];
   private readonly glass: Mesh[] = [];
+  /** The grass on the terrace, its blades in no order: the first so many of them stand. */
+  private readonly grass: Mesh[] = [];
   /** The ring over the well as the reflections see it: wide and soft, as the picture they are taken with is too coarse for its line. */
   private halo: Mesh | null = null;
   private ring: Mesh | null = null;
@@ -123,16 +132,29 @@ export class HoloRoom {
   private readonly sky: Record<Atlas, Partial<Record<DayTime, Texture>>> = { shell: {}, detail: {} };
   private readonly views: Partial<Record<DayTime, Texture>> = {};
   private file!: RoomFile;
-  private readonly loader = new TextureLoader();
   /** What the reflections were last taken with; taken again when the light has moved on from it. */
   private probedAt = '';
   private probeWait = 0;
   private lastMix = '';
+  /** The reflections on their way: the hall from its middle, a side a frame, lit as when the first was taken. */
+  private readonly cube = new WebGLCubeRenderTarget(PROBE_SIZE, { type: HalfFloatType, generateMipmaps: false });
+  private readonly round = new CubeCamera(0.05, 200, this.cube);
+  private side = -1;
+  private readonly heldLight = [0, 1, 2, 3, 4].map(() => new Vector3());
+  /** The one before the last, to filter the next into. */
+  private spare: WebGLRenderTarget | null = null;
+  /** Where each picture came from: they are let go once the GPU has them, and fetched again if it loses them. */
+  private readonly from = new Map<Texture, string>();
   private t = 0;
   private readonly v = new Vector3();
 
   private constructor(private readonly renderer: WebGLRenderer) {
     this.pmrem = new PMREMGenerator(renderer);
+    this.round.position.copy(PROBE);
+    this.round.coordinateSystem = renderer.coordinateSystem;
+    this.round.updateCoordinateSystem();
+    this.round.updateMatrixWorld(true);
+    renderer.domElement.addEventListener('webglcontextrestored', () => void this.restore());
     this.uniforms = {
       uMixSky: { value: new Vector3(1, 1, 1) },
       uMixLamps: { value: new Vector3(1, 1, 1) },
@@ -149,19 +171,75 @@ export class HoloRoom {
     };
   }
 
-  static async load(renderer: WebGLRenderer, dayTime: DayTime = 'dusk'): Promise<HoloRoom> {
+  /** `progress`: how much of its files are in (0..1). `samples`: a pixel's, in the pictures it will be drawn into. */
+  static async load(renderer: WebGLRenderer, dayTime: DayTime = 'dusk', samples = 4, progress: (share: number) => void = () => {}): Promise<HoloRoom> {
     const room = new HoloRoom(renderer);
     room.dayTime = dayTime;
-    await room.build();
+    await room.build(progress);
+    await room.warm(samples, new Slices(10));
     return room;
+  }
+
+  /** Everything the first look needs, on the GPU before it: the pictures, the shaders, the shapes, the reflections. */
+  private async warm(samples: number, slices: Slices): Promise<void> {
+    const r = this.renderer;
+    await uploadSlowly(r, this.from.keys(), slices);
+    const rt = tinyTarget(samples);
+    const into = (fn: () => void) => {
+      const was = r.getRenderTarget();
+      r.setRenderTarget(rt);
+      fn();
+      r.setRenderTarget(was);
+    };
+    const eye = this.round.children[0] as Camera;
+    const things = drawables(this.scene);
+    await compileSlowly(r, this.scene, eye, things, slices, into);
+    await drawSlowly(things, () => into(() => r.render(this.scene, eye)), slices);
+    rt.dispose();
+    do {
+      await slices.step();
+      this.takeSide();
+    } while (this.side >= 0);
+  }
+
+  /** The GPU was reset: its pictures fetched and put there again. */
+  private async restore(): Promise<void> {
+    await Promise.all(
+      [...this.from].map(async ([t, name]) => {
+        const image = await this.picture(name);
+        // (Another source: room for the old one was made from pixels long let go, of no size.)
+        t.dispose();
+        t.source = new TextureSource(image);
+        t.needsUpdate = true;
+      }),
+    );
+    for (const a of ['shell', 'detail'] as const) this.maps[a].glow.value = await this.pairUp(a);
+    this.probedAt = '';
   }
 
   private url(name: string): string {
     return new URL(`room/${name}`, document.baseURI).href;
   }
 
+  /** A picture's pixels, decoded off the main thread (an image element is decoded where it is put on the GPU, and all waits for it). */
+  private async picture(name: string): Promise<ImageBitmap> {
+    const got = await fetch(this.url(name));
+    if (!got.ok) throw new Error(`${name}: ${got.status}`);
+    const as = { imageOrientation: 'none', premultiplyAlpha: 'none', colorSpaceConversion: 'none' } as const;
+    const full = await createImageBitmap(await got.blob(), as);
+    if (mineHost.quality !== 'lite') return full;
+    // Half the size a side, for a phone-class GPU: a quarter of the memory.
+    const half = await createImageBitmap(full, { ...as, resizeWidth: full.width >> 1, resizeHeight: full.height >> 1, resizeQuality: 'medium' });
+    full.close();
+    return half;
+  }
+
   private async texture(name: string, kind: 'colour' | 'data' | 'light' | 'view'): Promise<Texture> {
-    const t = await this.loader.loadAsync(this.url(name));
+    const t = new Texture(await this.picture(name));
+    t.needsUpdate = true;
+    // (Once the GPU has it, the pixels here are let go: they are half a gigabyte in all.)
+    t.onUpdate = () => (t.image as ImageBitmap).close();
+    this.from.set(t, name);
     t.flipY = false;
     t.colorSpace = kind === 'colour' || kind === 'view' ? SRGBColorSpace : NoColorSpace;
     if (kind === 'light' || kind === 'view') {
@@ -169,7 +247,6 @@ export class HoloRoom {
       t.generateMipmaps = kind === 'view';
       t.minFilter = kind === 'view' ? LinearMipmapLinearFilter : LinearFilter;
       t.magFilter = LinearFilter;
-      if (mineHost.quality === 'lite') halve(t);
     } else {
       t.wrapS = t.wrapT = RepeatWrapping;
       t.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
@@ -181,19 +258,19 @@ export class HoloRoom {
   private async skyFor(day: DayTime): Promise<void> {
     if (this.views[day]) return;
     const [view, shell, detail] = await Promise.all([this.texture(`view-${day}.webp`, 'view'), this.texture(`light-shell-${day}.webp`, 'light'), this.texture(`light-detail-${day}.webp`, 'light')]);
+    await uploadSlowly(this.renderer, [view, shell, detail], new Slices());
     this.views[day] = view;
     this.sky.shell[day] = shell;
     this.sky.detail[day] = detail;
   }
 
-  private async build(): Promise<void> {
+  private async build(progress: (share: number) => void): Promise<void> {
     const file = (this.file = (await (await fetch(this.url('room.json'))).json()) as RoomFile);
     const names = [...new Set(Object.values(file.materials).flatMap((d) => (d.tex ? [d.tex] : [])))];
     const tex: Record<string, Texture> = {};
     const lamps = {} as Record<Atlas, Texture>;
-    const holo = {} as Record<Atlas, Texture>;
-    const fire = {} as Record<Atlas, Texture>;
-    const [gltf] = await Promise.all([
+    const glow = {} as Record<Atlas, Texture>;
+    const wait: Promise<unknown>[] = [
       new GLTFLoader().loadAsync(this.url('room.glb')),
       this.skyFor(this.dayTime),
       ...names.flatMap((n) => [
@@ -203,15 +280,17 @@ export class HoloRoom {
       ]),
       ...(['shell', 'detail'] as const).flatMap((a) => [
         this.texture(`light-${a}-lamps.webp`, 'light').then((t) => (lamps[a] = t)),
-        this.texture(`light-${a}-holo.webp`, 'light').then((t) => (holo[a] = t)),
-        this.texture(`light-${a}-fire.webp`, 'light').then((t) => (fire[a] = t)),
+        this.pairUp(a).then((t) => (glow[a] = t)),
       ]),
-    ]);
+    ];
+    let done = 0;
+    for (const w of wait) void w.then(() => progress(++done / wait.length), () => {});
+    const [gltf] = (await Promise.all(wait)) as [GLTF];
 
     const u = this.uniforms;
     u.tView.value = this.views[this.dayTime]!;
     // An empty room's reflections, to take the first real ones with.
-    this.probe = this.pmrem.fromScene(new Scene(), 0, 0.1, 10, { size: 256 });
+    this.probe = this.pmrem.fromScene(new Scene(), 0, 0.1, 10, { size: PROBE_SIZE });
     const env = this.probe.texture;
 
     const root = new Group();
@@ -223,7 +302,7 @@ export class HoloRoom {
     const group = (d: MaterialDef) => (d.group === 'holo' ? u.uMixHolo : d.group === 'fire' ? u.uMixFire : u.uMixLamps);
     for (const a of ['shell', 'detail'] as const) {
       const r = file.light;
-      this.maps[a] = { sky: { value: this.sky[a][this.dayTime]! }, lamps: { value: lamps[a] }, glow: { value: pair(this.renderer, holo[a], fire[a]) }, range: { value: new Vector4(r[`${a}-${this.dayTime}`], r[`${a}-lamps`], r[`${a}-holo`], r[`${a}-fire`]) } };
+      this.maps[a] = { sky: { value: this.sky[a][this.dayTime]! }, lamps: { value: lamps[a] }, glow: { value: glow[a] }, range: { value: new Vector4(r[`${a}-${this.dayTime}`], r[`${a}-lamps`], r[`${a}-holo`], r[`${a}-fire`]) } };
     }
     const reflecting = (m: MeshStandardMaterial) => {
       this.envUsers.push(m);
@@ -243,6 +322,10 @@ export class HoloRoom {
         // (Stirred by the air, it leaves the box it was made in.)
         m.geometry.computeBoundingSphere();
         m.geometry.boundingSphere!.radius += 0.2 / m.matrixWorld.getMaxScaleOnAxis();
+        if (name === 'grass') {
+          shuffleBlades(m.geometry);
+          this.grass.push(m);
+        }
       } else if (name === 'glass') {
         m.material = reflecting(glassMaterial(u, env));
         m.renderOrder = 20;
@@ -269,6 +352,15 @@ export class HoloRoom {
     this.mix();
   }
 
+  /** The projection's light map and the fire's, in one. */
+  private async pairUp(a: Atlas): Promise<Texture> {
+    const [holo, fire] = await Promise.all((['holo', 'fire'] as const).map(async (g) => new Texture(await this.picture(`light-${a}-${g}.webp`))));
+    for (const t of [holo, fire]) Object.assign(t, { flipY: false, generateMipmaps: false, minFilter: LinearFilter, needsUpdate: true });
+    const both = pair(this.renderer, holo, fire);
+    for (const t of [holo, fire]) (t.image as ImageBitmap).close();
+    return both;
+  }
+
   /** The light round a plant, mixed anew each frame. */
   private plantLight(name: string): { value: Vector3[] } {
     const known = this.plants.get(name);
@@ -281,6 +373,11 @@ export class HoloRoom {
     const now = { value: [0, 1, 2, 3].map(() => new Vector3()) };
     this.plants.set(name, { by, now });
     return now;
+  }
+
+  /** How much of the grass stands (0..1). */
+  setGrass(share: number): void {
+    for (const { geometry: g } of this.grass) g.setDrawRange(0, Math.round((g.index!.count * share) / 3) * 3);
   }
 
   /** Another time of day (its maps are loaded first; the room stays as it was till then). */
@@ -327,29 +424,55 @@ export class HoloRoom {
     this.mix();
     // The reflections follow the light in steps: a few times through a fade, once it has settled.
     this.probeWait -= dt;
-    if (this.lastMix !== this.probedAt && this.probeWait <= 0) this.reflect();
+    if (this.side >= 0 || (this.lastMix !== this.probedAt && this.probeWait <= 0)) this.takeSide();
   }
 
-  /** Take the room's reflections as it is lit now. */
-  private reflect(): void {
-    this.probedAt = this.lastMix;
-    this.probeWait = 0.35;
+  /**
+   * Take the room's reflections as it is lit now, spread over seven frames: the six sides of what is
+   * seen from the hall's middle, then the blurring of them for rougher surfaces.
+   */
+  private takeSide(): void {
+    const r = this.renderer;
+    const u = this.uniforms;
+    const light = [u.uMixSky.value, u.uMixLamps.value, u.uMixHolo.value, u.uMixFire.value, u.uFlicker.value];
+    if (this.side < 0) {
+      this.side = 0;
+      this.probedAt = this.lastMix;
+      this.probeWait = 0.35;
+      for (const [i, v] of light.entries()) this.heldLight[i].copy(v);
+    }
+    if (this.side === 6) {
+      this.side = -1;
+      const old = this.probe;
+      this.probe = this.spare ? this.pmrem.fromCubemap(this.cube.texture, this.spare) : this.pmrem.fromCubemap(this.cube.texture);
+      for (const m of this.envUsers) m.envMap = this.probe.texture;
+      this.spare = old;
+      return;
+    }
     const swap = (on: boolean) => {
       for (const g of this.glass) g.visible = !on;
       if (this.ring) this.ring.visible = !on;
       if (this.halo) this.halo.visible = on;
       this.apart.visible = !on;
+      // (The light as it was for the first side: put in, and what it is now taken out.)
+      for (const [i, v] of light.entries()) {
+        this.v.copy(v);
+        v.copy(this.heldLight[i]);
+        this.heldLight[i].copy(this.v);
+      }
     };
-    const screens = this.uniforms.uScreens.value;
-    this.uniforms.uScreens.value = 0;
+    const screens = u.uScreens.value;
+    u.uScreens.value = 0;
     swap(true);
-    const next = this.pmrem.fromScene(this.scene, 0, 0.05, 200, { size: 256, position: PROBE });
+    const was = r.getRenderTarget();
+    const auto = r.autoClear;
+    r.autoClear = true;
+    r.setRenderTarget(this.cube, this.side++);
+    r.render(this.scene, this.round.children[this.side - 1] as Camera);
+    r.setRenderTarget(was);
+    r.autoClear = auto;
     swap(false);
-    this.uniforms.uScreens.value = screens;
-    const old = this.probe;
-    this.probe = next;
-    for (const m of this.envUsers) m.envMap = next.texture;
-    old?.dispose();
+    u.uScreens.value = screens;
   }
 
   /** The room's reflections, for what else is lit by them (models on the table). */
@@ -400,14 +523,17 @@ function pair(renderer: WebGLRenderer, a: Texture, b: Texture): Texture {
   return to.texture;
 }
 
-/** Half the picture's size, for a phone-class GPU. */
-function halve(t: Texture): void {
-  const im = t.image as HTMLImageElement;
-  const cv = document.createElement('canvas');
-  cv.width = im.width >> 1;
-  cv.height = im.height >> 1;
-  cv.getContext('2d')!.drawImage(im, 0, 0, cv.width, cv.height);
-  t.image = cv;
+/** Put a bed's blades of grass in no order, so that the first half of the triangles is every other blade, all over. */
+function shuffleBlades(g: BufferGeometry): void {
+  // (Each blade has a number of its own for its colour, the same at all its corners: plants.py.)
+  const uv = g.attributes.uv;
+  const idx = g.index!;
+  const of = Array.from({ length: idx.count / 3 }, (_, i) => {
+    const at = uv.getX(idx.getX(i * 3)) * 8191;
+    return { i, at: at - Math.floor(at) };
+  }).sort((a, b) => a.at - b.at || a.i - b.i);
+  const was = idx.array.slice();
+  for (const [to, { i }] of of.entries()) for (let k = 0; k < 3; k++) idx.setX(to * 3 + k, was[i * 3 + k]);
 }
 
 /** Three upright sheets over the fire's bed (tools/holoroom/model.py: fire-bed), for the flames. */

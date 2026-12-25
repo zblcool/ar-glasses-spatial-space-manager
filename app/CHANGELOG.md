@@ -11,6 +11,7 @@ the git log and in the README.
 - 3D models stand on a lit turntable there, can be cut open, and show the names of their parts.
 - Reviews at the table: an assessed run played back on the hologram, a number where each point was lost (⇧G), and scenarios laid out round the machine and run there (⇧T). Space stops time, X draws on the ground.
 - Your screens in the Holo Room (⇧Q): let down from the ceiling behind the table, to work with the hologram in view. They hang where you put them, apart from their places in the open workspace.
+- The Holo Room is made ready a little at a time instead of freezing the picture, leaves out what is too small to see, and gives up detail before sharpness when frames come too slowly. D shows what each part of a frame takes.
 - STL and PLY files open (they failed before), and stand upright.
 - An installer for Windows (Setup.exe: Start menu, uninstall from Settings) and a disk image for macOS, made by `npm run package`.
 - A first-run card: the version, where your trainees and settings are kept, the crash log; after an update, what's new.

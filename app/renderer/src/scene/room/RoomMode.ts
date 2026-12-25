@@ -1,10 +1,12 @@
 import { MathUtils, type PerspectiveCamera, Ray, Vector3, type WebGLRenderer } from 'three';
 import type { ModelGallery } from '../../models/ModelGallery';
 import { ModelStage } from '../../models/ModelStage';
+import { Slices } from '../../perf/slices';
 import type { ScreenManager } from '../../screens/ScreenManager';
 import type { MineScene } from '../mine/MineScene';
 import { mineHost } from '../mine/host';
 import { Board } from './Board';
+import { DETAILS, RANGE } from './detail';
 import { type DayTime, EYE_H, HoloRoom, STANDING, TABLE, WELL_R } from './HoloRoom';
 import { HoloTable, type HoloStyle } from './HoloTable';
 import { GroundLayer } from './GroundLines';
@@ -26,6 +28,10 @@ export interface RoomHooks {
   /** The computer's screens, and what is to know that they were let down or drawn up. */
   screens: ScreenManager;
   changed(): void;
+  /** The room is being fetched: how much of it is there (0..1). */
+  progress(share: number): void;
+  /** The mine is ready for the table, and about to come up. */
+  ready(): void;
   /** Pick a saved assessed run (null: none picked). */
   openRun(): Promise<unknown>;
   /** The instructor's console, on the laptop. */
@@ -102,6 +108,12 @@ export class RoomMode {
   private readonly kept: Kept;
   private greeted = false;
   private attached: MineScene | null = null;
+  /** The mine being made ready for the table, and the one that is. */
+  private warming: MineScene | null = null;
+  private ready: MineScene | null = null;
+  /** It opens out of the dark (0..1). */
+  private open = 0;
+  private detail_ = -1;
 
   private constructor(
     private readonly renderer: WebGLRenderer,
@@ -113,9 +125,8 @@ export class RoomMode {
     this.review = new Review(this.ground, this.board, this.table, { toast: (m) => hooks.toast(m), openRun: () => hooks.openRun() });
     this.pen = new Pen(this.ground);
     this.labels.only = this.review.tags;
-    const lite = mineHost.quality === 'lite';
-    if (lite) this.pass.samples = 2;
-    this.hung = new HungScreens(renderer, room.panel, lite ? null : room.uniforms);
+    this.hung = new HungScreens(renderer, room.panel, room.uniforms);
+    this.setDetail(0);
     this.hung.up = !!kept.screens;
     room.apart.add(this.hung.group);
     this.labels.hidden = this.review.pins.hidden = (at) => this.hung.hides(this.eye, at);
@@ -135,7 +146,48 @@ export class RoomMode {
       // As new.
     }
     const day: DayTime = kept.day === 'day' ? 'day' : 'dusk';
-    return new RoomMode(renderer, await HoloRoom.load(renderer, day), hooks, kept);
+    const { samples } = DETAILS[RANGE[mineHost.quality][0]];
+    const mode = new RoomMode(renderer, await HoloRoom.load(renderer, day, samples, hooks.progress), hooks, kept);
+    await mode.pass.warm(mode.table, mode.ground, new Slices(10));
+    return mode;
+  }
+
+  /** How many steps of detail it can give up (perf/AutoResolution.ts). */
+  get details(): number {
+    const [first, last] = RANGE[mineHost.quality];
+    return last - first;
+  }
+
+  /** Give up so many steps of detail (detail.ts). */
+  setDetail(down: number): void {
+    const [first, last] = RANGE[mineHost.quality];
+    const at = Math.min(first + down, last);
+    if (at === this.detail_) return;
+    this.detail_ = at;
+    const d = DETAILS[at];
+    this.pass.setDetail(d);
+    this.table.setDetail(d);
+    this.room.setGrass(d.grass);
+    this.hung.most = d.screens;
+  }
+
+  /** The step of detail it is drawn at (0: the finest). */
+  get detail(): number {
+    return this.detail_;
+  }
+
+  /** Make the mine ready to be drawn on the table, a little a frame, before it comes up. */
+  private async warm(mine: MineScene): Promise<void> {
+    this.warming = mine;
+    try {
+      await this.table.warm(mine, this.pass.samples, new Slices(6));
+    } catch (err) {
+      // It comes up all the same: slowly.
+      console.error(err);
+    }
+    this.warming = null;
+    this.ready = mine;
+    this.hooks.ready();
   }
 
   private keep(): void {
@@ -148,13 +200,15 @@ export class RoomMode {
 
   /** Is the live mine wanted this frame (it runs, and is drawn)? */
   get wantsMine(): boolean {
-    return this.shown && (this.content === 'mine' || this.table.on);
+    return this.shown && !!this.attached && (this.content === 'mine' || this.table.on);
   }
 
   /** Come in, or leave: the mine is let go when one leaves. */
   setShown(on: boolean, mine: MineScene | null): void {
     if (on) {
-      if (mine && !this.attached) {
+      if (mine && this.ready !== mine) {
+        if (!this.warming) void this.warm(mine);
+      } else if (mine && !this.attached) {
         this.attached = mine;
         this.table.attach(mine);
         if (this.content === 'mine') this.table.raise(true);
@@ -171,6 +225,7 @@ export class RoomMode {
       this.table.attach(null);
       this.attached = null;
       this.pass.dispose();
+      this.open = 0;
     }
     this.shown = on;
   }
@@ -239,6 +294,8 @@ export class RoomMode {
       this.narrow = !this.narrow;
       this.settle();
     }
+    this.open = Math.min(1, this.open + dt / 1.1);
+    this.pass.fade = this.open * this.open * (3 - 2 * this.open);
     this.move(dt, head);
     const m = this.pass.roomFromHead.makeTranslation(this.stand.x, this.stand.y, this.stand.z);
     this.table.update(dt, head.position, m);

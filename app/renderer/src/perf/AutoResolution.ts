@@ -1,7 +1,8 @@
 /**
- * Keeps the frame rate up by drawing at a lower resolution when frames come too slowly, and back
- * up when they keep up again. Pure logic: fed the time between frames, it says what fraction of
- * the display's pixel ratio to draw at.
+ * Keeps the frame rate up by drawing less when frames come too slowly, and more again when they keep
+ * up. Pure logic: fed the time between frames, it says what fraction of the display's pixel ratio to
+ * draw at, and before that, for a scene that has steps of detail to give up (`details`; the Holo
+ * Room's, scene/room/detail.ts), how many of those.
  *
  * - The display's refresh is taken from the quickest frames seen (the 10th percentile of a second
  *   of frames, the lowest so far, and never slower than 60 Hz, so a scene slow from the start still
@@ -13,6 +14,9 @@
  * - On time (within 8 %) for UP_AFTER seconds running steps it back up a tenth. A step up that is
  *   followed by a step down within FAILED_UP seconds was too soon: the wait before the next doubles
  *   (to 2 minutes at most), so it doesn't see-saw.
+ * - Steps of detail are hard to see, so they are also given up to reach a quicker display's own pace (to
+ *   120 Hz); all of them given up and still not there, they are all taken back, and that isn't tried
+ *   for REACH_WAIT seconds. One that brings little isn't taken back by itself: the next may.
  * - Gaps over 250 ms (a stall, a hidden window, a build) are left out: they aren't the frame rate.
  */
 export const RES_SCALES = [1, 0.9, 0.8, 0.7, 0.6] as const;
@@ -27,12 +31,17 @@ const NO_GAIN = 0.93;
 const NO_GAIN_WAIT = 60;
 /** The fastest frame rate worth lowering the resolution for (ms a frame). */
 const AIM_MAX = 1000 / 72;
+/** ... and worth giving up detail for. */
+const REACH_MAX = 1000 / 120;
+const REACH_WAIT = 300;
 
 export class AutoResolution {
   /** Off: always full resolution. */
   private on = true;
-  /** Index in RES_SCALES. */
+  /** Steps down from the finest: first those of detail, then along RES_SCALES. */
   level = 0;
+  /** How many steps of detail the scene has to give up. */
+  private steps = 0;
   /** The display's frame interval (ms) as measured. */
   refresh = 1000 / 60;
   /** Seconds since it started. */
@@ -47,11 +56,28 @@ export class AutoResolution {
   private before = 0;
   private since = -1;
   private noGainUntil = -Infinity;
+  private noReachUntil = -Infinity;
   /** The last second's median frame (ms), for the debug line. */
   median = 0;
 
   get scale(): number {
-    return this.on ? RES_SCALES[this.level] : 1;
+    return this.on ? RES_SCALES[Math.max(0, this.level - this.steps)] : 1;
+  }
+
+  /** Steps of detail given up. */
+  get detail(): number {
+    return this.on ? Math.min(this.level, this.steps) : 0;
+  }
+
+  get details(): number {
+    return this.steps;
+  }
+
+  /** (Another number of them is another scene: from the top again.) */
+  set details(n: number) {
+    if (n === this.steps) return;
+    this.steps = n;
+    this.reset();
   }
 
   get enabled(): boolean {
@@ -72,10 +98,10 @@ export class AutoResolution {
     this.upAfter = UP_AFTER;
     this.raisedAt = -Infinity;
     this.since = -1;
-    this.noGainUntil = -Infinity;
+    this.noGainUntil = this.noReachUntil = -Infinity;
   }
 
-  /** One frame, `ms` after the last. Returns the new scale when it changes, else null. */
+  /** One frame, `ms` after the last. Returns the scale when a step is taken, else null. */
   frame(ms: number): number | null {
     if (!this.on || !(ms > 0) || ms > GAP) return null;
     this.t += ms / 1000;
@@ -88,20 +114,32 @@ export class AutoResolution {
     this.win = [];
     this.winMs = 0;
     const was = this.level;
-    const aim = Math.max(this.refresh, AIM_MAX);
+    const last = this.steps + RES_SCALES.length - 1;
+    const least = Math.max(this.refresh, AIM_MAX);
+    const reach = Math.max(this.refresh, REACH_MAX);
+    // With detail to give up, or some given up, the display's own pace is the aim; else the least that will do.
+    const reaching = this.steps > 0 && this.level <= this.steps && this.t >= this.noReachUntil;
+    const aim = reaching ? reach : least;
     // The window after a step down settles; the next says whether it helped.
     if (this.since >= 0 && ++this.since >= 2) {
       this.since = -1;
-      if (this.median > this.before * NO_GAIN) {
+      if (this.level > this.steps && this.median > this.before * NO_GAIN) {
         this.level--;
         this.slow = this.good = 0;
         this.noGainUntil = this.t + NO_GAIN_WAIT;
-        return RES_SCALES[this.level];
+        return this.scale;
       }
     }
     if (this.median > aim * SLOW) {
       this.good = 0;
-      if (++this.slow >= SLOW_WINDOWS && this.level < RES_SCALES.length - 1 && this.t >= this.noGainUntil) {
+      if (++this.slow < SLOW_WINDOWS || this.t < this.noGainUntil) {
+        // Not yet.
+      } else if (reaching && this.level === this.steps && this.median <= least * SLOW) {
+        // As quick as it need be, and the display's own pace is out of reach: what was given up for it back again.
+        this.level = 0;
+        this.slow = 0;
+        this.noReachUntil = this.t + REACH_WAIT;
+      } else if (this.level < last) {
         this.level++;
         this.slow = 0;
         this.before = this.median;
@@ -119,6 +157,6 @@ export class AutoResolution {
       this.slow = 0;
       this.good = 0;
     }
-    return this.level === was ? null : RES_SCALES[this.level];
+    return this.level === was ? null : this.scale;
   }
 }

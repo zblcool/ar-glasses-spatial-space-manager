@@ -40,6 +40,7 @@ import { room } from './room.mjs';
 import { stage } from './stage.mjs';
 import { review } from './review.mjs';
 import { hung } from './hung.mjs';
+import { perf } from './perf.mjs';
 import { workspace } from './workspace.mjs';
 import { android } from './android.mjs';
 import { product } from './product.mjs';
@@ -75,6 +76,7 @@ export const SECTIONS = {
   room,
   review,
   hung,
+  perf,
   stage,
   async truck(page, r) {
     await pressUntil(page, 'm', machineIs('truck'));

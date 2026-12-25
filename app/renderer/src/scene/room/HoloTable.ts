@@ -1,10 +1,13 @@
 import { CanvasTexture, Color, DataTexture, FloatType, type IUniform, LinearMipmapLinearFilter, MathUtils, Matrix4, NearestFilter, type PerspectiveCamera, Plane, type Ray, RedFormat, RepeatWrapping, Vector2, Vector3, Vector4, type WebGLRenderer } from 'three';
+import type { Slices } from '../../perf/slices';
 import { makeCanvas, UI_FONT } from '../../ui/canvasKit';
 import type { MineScene } from '../mine/MineScene';
 import { LASER, PZ } from '../mine/terrain';
 import type { FleetUnit, PitOps, Trip } from '../mine/traffic';
 import type { ViewRig } from '../mine/view';
+import type { Detail } from './detail';
 import { TABLE } from './HoloRoom';
+import { TableLod } from './TableLod';
 
 /**
  * The live mine as a hologram over the room's table: the same simulation the Dozer Cab drives in,
@@ -76,6 +79,14 @@ export class HoloTable {
   private lean = 0;
   private wave = 0;
   private mine: MineScene | null = null;
+  /** What of the mine is worth drawing at this size. */
+  readonly lod = new TableLod();
+  /** The sun's shadow map (texels a side), and how many frames each lasts. */
+  shadowMap = 2048;
+  shadowEvery = 1;
+  private frame_ = 0;
+  /** The table has moved on since the last picture: choose what to draw anew. */
+  private fresh = true;
   private target = 0;
   private t = 0;
   private idle = 0;
@@ -132,10 +143,28 @@ export class HoloTable {
 
   /** Take the mine up onto the table, or let it go (null). */
   attach(mine: MineScene | null): void {
-    if (this.mine && this.mine !== mine) this.mine.view.external = null;
+    if (this.mine && this.mine !== mine) {
+      const v = this.mine.view;
+      v.external = null;
+      v.shadowSize = Infinity;
+      v.shadowDue = true;
+    }
     this.mine = mine;
     if (mine) mine.view.external = (rig) => this.place(rig);
     else this.release();
+  }
+
+  /** Make a mine ready to be shown here, a little a frame, before it is taken up. */
+  warm(mine: MineScene, samples: number, slices: Slices): Promise<void> {
+    return mine.warmForTable((rig) => this.place(rig), samples, slices);
+  }
+
+  setDetail(d: Detail): void {
+    this.shadowMap = d.shadowMap;
+    this.shadowEvery = d.shadowEvery;
+    this.lod.least = d.least;
+    this.lod.leastCast = d.least * 2.5;
+    this.lod.column = d.column;
   }
 
   private release(): void {
@@ -427,6 +456,10 @@ export class HoloTable {
 
   /** The mine's camera rig for this frame (ViewRig.external). */
   private place(rig: ViewRig): void {
+    this.fresh = true;
+    rig.shadowSize = this.shadowMap;
+    // (While it is moved about, or comes up, its shadows keep up.)
+    rig.shadowDue = this.frame_++ % this.shadowEvery === 0 || this.sinceTurned < 0.3 || this.show < 1;
     rig.scale = this.now.scale;
     rig.cab.copy(this.mineFromHead);
     rig.planes.length = 0;
@@ -445,8 +478,8 @@ export class HoloTable {
     rig.shadowCentre.set(this.now.x, this.now.y, this.now.z);
   }
 
-  /** Draw the mine for one eye into the current picture. */
-  draw(r: WebGLRenderer, eye: PerspectiveCamera): void {
+  /** Draw the mine for one eye into the current picture, `height` pixels high. */
+  draw(r: WebGLRenderer, eye: PerspectiveCamera, height: number): void {
     const rig = this.mine?.view;
     if (!rig) return;
     // (From the projection: the eyes of a stereo pair don't keep these numbers themselves.)
@@ -456,7 +489,17 @@ export class HoloTable {
     LASER.uGroundMark.value = 0.5;
     const auto = r.autoClear;
     r.autoClear = false;
-    this.mine!.render(r, eye);
+    const [mine, lod, n] = [this.mine!, this.lod, this.now];
+    if (this.fresh) {
+      // Once a frame: from the first eye, for both.
+      this.fresh = false;
+      eye.updateMatrixWorld();
+      this.v.setFromMatrixPosition(eye.matrixWorld).applyMatrix4(rig.cab);
+      lod.prepare(mine, this.v, (e[5] * height) / 2, n.x, n.y, n.z, DISC_R * n.scale);
+    }
+    lod.begin(mine);
+    mine.render(r, eye);
+    lod.end(mine);
     r.autoClear = auto;
     LASER.uGroundMark.value = 1;
   }

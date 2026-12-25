@@ -1022,6 +1022,11 @@ export class Ground {
     this.warming = false;
   }
 
+  /** All the tiles the patch needs round (x, z), one a step. */
+  *lay(x: number, z: number): Generator<void, void> {
+    while (this.missing(x, z)) yield;
+  }
+
   /** Make the nearest tile round (x, z) that the patch would need there and isn't made yet: false if none is missing. */
   private missing(x: number, z: number): boolean {
     const ti = Math.floor(x / CELL) >> TSHIFT;

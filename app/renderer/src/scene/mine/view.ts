@@ -122,6 +122,9 @@ export class ViewRig {
   /** Half size of the area round which the sun's shadows should be sharp (m), and its centre. */
   shadowHalf = 14;
   readonly shadowCentre = new Vector3();
+  /** The sun's shadow map: at most so many texels a side, and drawn anew this frame. */
+  shadowSize = Infinity;
+  shadowDue = true;
   /** Tell the user (throttled while a control is held). */
   onToast: (msg: string) => void = () => {};
   /** The free camera may be chosen (a replay plays), and what flies it this frame (each -1..1). */

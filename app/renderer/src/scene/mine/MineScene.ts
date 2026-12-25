@@ -20,6 +20,7 @@ import {
   PointsMaterial,
   PCFShadowMap,
   PerspectiveCamera,
+  type Plane,
   PMREMGenerator,
   Quaternion,
   RingGeometry,
@@ -70,6 +71,7 @@ import type { TrainingPanelState } from '../../ui/TrainingPanel';
 import { MineSound } from './sound';
 import { silentParams, type Send } from './synth';
 import { Terrain, VIEW_SCALE } from './terrain';
+import { compileSlowly, drawables, drawSlowly, finish, type Slices, tinyTarget } from '../../perf/slices';
 import { gravelTexture, rockTexture, setAnisotropy } from './textures';
 import { type FleetUnit, newUnit, type PitOps, Traffic, type Trip, type Dozer as RoadBox, type MachineSound } from './traffic';
 import { GHOST_GAIN, GlassGhosts } from './cabghost';
@@ -324,6 +326,23 @@ export interface MineSnapshot {
   book: number;
   /** The theory quiz on in the cab. */
   quiz: { course: Course; n: number; of: number; correct: number; done: boolean; passed: boolean } | null;
+}
+
+/** The mine's large pieces, made before the rest (MineScene.build). */
+interface MineParts {
+  kit: Kit;
+  gravel: Texture;
+  rock: Texture;
+  terrain: Terrain;
+  land: Group;
+  ground: Ground;
+  dozer: Dozer;
+  adt: AdtModel;
+  ex30: Excavator30;
+  props: Props;
+  dust: Dust;
+  traffic: Traffic;
+  haul: HaulDrill;
 }
 
 export class MineScene {
@@ -588,7 +607,50 @@ export class MineScene {
     gas: 0, brakePedal: 0, dir: 0, retarder: false, loaded: false,
   };
 
-  constructor(private readonly renderer: WebGLRenderer) {
+  /**
+   * The large pieces of the mine, one a step: with them made, what is left of its making is short.
+   * build() takes the steps a few a frame; the constructor alone takes them at once.
+   */
+  private static *parts(): Generator<void, MineParts> {
+    const kit = new Kit();
+    yield;
+    const gravel = gravelTexture();
+    yield;
+    const rock = rockTexture();
+    yield;
+    const terrain = new Terrain();
+    const land = yield* terrain.build(sunVector(SUN_AZIMUTH, SUN_ELEVATION), gravel, rock);
+    const ground = new Ground(terrain);
+    yield* ground.lay(0, 0);
+    const dozer = buildDozer(kit);
+    yield;
+    const adt = buildAdt(kit);
+    yield;
+    const ex30 = new Excavator30(kit);
+    yield;
+    const props = new Props(terrain, ground, kit, gravel, rock);
+    yield;
+    const dust = new Dust();
+    const traffic = new Traffic(terrain, ground, kit, dust);
+    yield;
+    const haul = new HaulDrill(kit, ground, dust);
+    yield;
+    haul.heap();
+    yield;
+    return { kit, gravel, rock, terrain, land, ground, dozer, adt, ex30, props, dust, traffic, haul };
+  }
+
+  /** The mine, made a few steps a frame. */
+  static async build(renderer: WebGLRenderer, slices: Slices): Promise<MineScene> {
+    const parts = await slices.run(MineScene.parts());
+    await slices.step();
+    return new MineScene(renderer, parts);
+  }
+
+  constructor(
+    private readonly renderer: WebGLRenderer,
+    parts: MineParts = finish(MineScene.parts()),
+  ) {
     patchFog();
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFShadowMap;
@@ -627,23 +689,20 @@ export class MineScene {
     this.sun.castShadow = true;
     this.scene.add(this.sun, this.sun.target);
 
-    const kit = new Kit();
+    const { kit, gravel, rock, terrain } = parts;
     this.kit = kit;
-    const gravel = gravelTexture();
-    const rock = rockTexture();
     this.textures.push(...kit.textures, gravel, rock);
 
-    const terrain = new Terrain();
     this.terrain = terrain;
-    this.scene.add(terrain.build(sunDir, gravel, rock));
-    this.ground = new Ground(terrain);
+    this.scene.add(parts.land);
+    this.ground = parts.ground;
     this.scene.add(this.ground.mesh);
-    this.dozer = buildDozer(kit);
+    this.dozer = parts.dozer;
     this.mountDisplay(kit);
     // The machine on its own layer (glass in see-through, out of its own cameras); its screens stay solid.
     this.dozer.group.traverse((o) => o.layers.set(o.userData.overlay ? LAYER_OVERLAY : LAYER_MACHINE));
     this.scene.add(this.dozer.group, this.surround.decal);
-    this.adt = buildAdt(kit);
+    this.adt = parts.adt;
     this.scene.add(this.adt.group);
     // The cab's backlit dials and screens, each with the machine it's in.
     for (const [group, truck] of [
@@ -658,10 +717,10 @@ export class MineScene {
     }
     // The lit dials and screens seen in each windscreen after dark.
     this.ghosts = { dozer: new GlassGhosts(this.dozer.group, [kit.windscreen, kit.glass]), truck: new GlassGhosts(this.adt.group, [kit.windscreen, kit.glass]) };
-    this.props = new Props(terrain, this.ground, kit, gravel, rock);
+    this.props = parts.props;
     this.spill = new SpillRocks(rock);
     this.scene.add(this.spill.mesh);
-    this.ex30 = new Excavator30(kit);
+    this.ex30 = parts.ex30;
     this.ex30.group.matrixAutoUpdate = false;
     this.scene.add(this.ex30.group);
     // The instructor's marker; what a point on the live picture can land on, by name.
@@ -686,13 +745,12 @@ export class MineScene {
     // The load off the tail is blasted rock with its fines: clods of it go with each rock.
     this.spill.onLip = (p, v, r) => this.lumps.tailBurst(p, v, r, SOILS[GRAVEL]);
     this.scene.add(this.props.group);
-    this.dust = new Dust();
+    this.dust = parts.dust;
     this.scene.add(this.dust.mesh);
-    this.traffic = new Traffic(terrain, this.ground, kit, this.dust);
+    this.traffic = parts.traffic;
     this.traffic.setStatic(this.props.obstacles);
     this.scene.add(this.traffic.group);
-    this.haul = new HaulDrill(kit, this.ground, this.dust);
-    this.haul.heap();
+    this.haul = parts.haul;
     this.scene.add(this.haul.group);
     this.haul.onToast = (msg) => this.onToast(msg);
     this.haul.onNote = (text) => {
@@ -2738,8 +2796,8 @@ export class MineScene {
       this.ground.warmPlaces = pit ? [{ x: v.x, z: v.z }, { x: this.truck.x, z: this.truck.z }, { x: this.digger.x, z: this.digger.z }, ...drills] : [];
     }
     this.ground.update(a.x, a.z);
-    if (this.view.external) this.terrain.finest(false);
-    else {
+    // (On the holo table the ground's detail goes by how large it is seen: tableGround().)
+    if (!this.view.external) {
       this.terrain.updateLod(a.x, a.z);
       this.terrain.showBeyond(true);
     }
@@ -2832,7 +2890,7 @@ export class MineScene {
     this.updateWalk(head, t, dt);
     if (this.live.pointing) this.live.update(t, this.camPos, this.heightAt(this.live.marker.position.x, this.live.marker.position.z));
     this.hear(head, dt);
-    this.renderer.shadowMap.needsUpdate = true;
+    if (this.view.shadowDue) this.renderer.shadowMap.needsUpdate = true;
     this.mirrorsDue = truckNow && this.view.mode === 'cab' && !this.replay;
     this.digCamsDue = this.machine === 'excavator' && this.view.mode === 'cab' && !this.replay;
     const dark = this.ghostsOn && (this.weather.night || this.weather.dusk) && this.view.mode === 'cab' && !this.eyeOverride;
@@ -4727,6 +4785,15 @@ export class MineScene {
   private followSun(): void {
     const d = this.sunDir;
     const half = this.view.shadowHalf;
+    const size = Math.min(quality().shadowMap, this.view.shadowSize);
+    const sh = this.sun.shadow;
+    if (sh.mapSize.x !== size) {
+      sh.mapSize.set(size, size);
+      sh.map?.dispose();
+      sh.map = null;
+      // (The new one is needed for the very next picture, also where they are drawn every few frames only.)
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     const back = Math.max(120, 2 * half + 60);
     if (half !== this.shadowHalf) {
       this.shadowHalf = half;
@@ -4739,7 +4806,7 @@ export class MineScene {
     }
     const right = this.tmp.set(d.z, 0, -d.x).normalize();
     const up = this.tmp2.crossVectors(d, right);
-    const texel = (2 * half) / quality().shadowMap;
+    const texel = (2 * half) / size;
     const { x: px, y: py, z: pz } = this.view.shadowCentre;
     const a = Math.round((px * right.x + py * right.y + pz * right.z) / texel) * texel;
     const b = Math.round((px * up.x + py * up.y + pz * up.z) / texel) * texel;
@@ -4751,43 +4818,101 @@ export class MineScene {
   }
 
   /** Draw the mine for one eye (or the mono camera). */
-  /**
-   * Compile every material's shaders for the scene as it is lit now, in the background where the GPU
-   * allows it (parallel shader compile), so the first look at a machine, its cab or a drill doesn't
-   * stall a frame compiling them. Things made later (a drill's design, AR marks) still compile when
-   * first drawn. Resolves when the GPU has them all.
-   */
   /** Programs precompile() made, once they are all ready (null: not yet). */
   compiled: number | null = null;
 
-  precompile(): Promise<number> {
+  /**
+   * Compile every material's shaders for the scene as it is lit now, a few a frame and in the background
+   * where the GPU allows it (parallel shader compile), so the first look at a machine, its cab or a drill
+   * doesn't stall a frame compiling them. Things made later (a drill's design, AR marks) still compile
+   * when first drawn. Resolves when the GPU has them all.
+   */
+  async precompile(slices: Slices): Promise<number> {
+    const r = this.renderer;
+    const before = r.info.programs?.length ?? 0;
+    const rt = new WebGLRenderTarget(1, 1);
+    for (const [spots, toTexture] of [
+      [false, false], // by day: the work lights off
+      [false, true],
+      [true, false], // the work lights on (L, or at night)
+    ]) {
+      await compileSlowly(r, this.scene, this.cam, drawables(this.scene), slices, (fn) => this.asLit(spots, toTexture ? rt : null, [], fn));
+    }
+    rt.dispose();
+    return (this.compiled = (r.info.programs?.length ?? 0) - before);
+  }
+
+  /** With the state a picture of the mine is drawn in (programs are made for each such state). */
+  private asLit(spots: boolean, target: WebGLRenderTarget | null, planes: Plane[], fn: () => void): void {
     const r = this.renderer;
     const c = this.cam;
-    const tm = r.toneMapping;
-    const prev = r.getRenderTarget();
-    const rt = new WebGLRenderTarget(1, 1);
-    const before = r.info.programs?.length ?? 0;
-    const spotsWere = this.spots.map((l) => l.visible);
+    const were = { target: r.getRenderTarget(), tm: r.toneMapping, planes: r.clippingPlanes, spots: this.spots.map((l) => l.visible), layers: c.layers.mask };
     // The lights as render() sees them (its layers); a program is made for each count of lights.
     c.layers.set(0);
     c.layers.enable(LAYER_OVERLAY);
     c.layers.enable(LAYER_MACHINE);
-    const done: Promise<unknown>[] = [];
-    const pass = (spots: boolean, toTexture: boolean) => {
-      for (const l of this.spots) l.visible = spots;
-      r.setRenderTarget(toTexture ? rt : prev);
-      // As the mine is drawn on screen (ACES); drawn into a texture (the mirrors, the cab cameras): linear, none.
-      r.toneMapping = ACESFilmicToneMapping;
-      done.push(r.compileAsync(this.scene, c));
+    for (const l of this.spots) l.visible = spots;
+    r.setRenderTarget(target);
+    // As the mine is drawn on screen (ACES); drawn into a texture (the mirrors, the cab cameras): linear, none.
+    r.toneMapping = ACESFilmicToneMapping;
+    r.clippingPlanes = planes;
+    fn();
+    r.clippingPlanes = were.planes;
+    r.setRenderTarget(were.target);
+    r.toneMapping = were.tm;
+    this.spots.forEach((l, i) => (l.visible = were.spots[i]));
+    c.layers.mask = were.layers;
+  }
+
+  /**
+   * Make ready to be drawn on the holo table, a little a frame: its shaders with the table's clip
+   * planes, then each thing drawn once, unseen. `place` puts the rig where the table has it.
+   */
+  async warmForTable(place: (rig: ViewRig) => void, samples: number, slices: Slices): Promise<void> {
+    const r = this.renderer;
+    const rt = tinyTarget(samples);
+    const things = drawables(this.scene).filter((o) => !this.isSky(o));
+    const asTable = (fn: () => void) => {
+      const rig = this.view;
+      const { external, shadowSize, shadowDue } = rig;
+      rig.external = place;
+      place(rig);
+      fn();
+      Object.assign(rig, { external, shadowSize, shadowDue });
+      rig.planes.length = 0;
     };
-    pass(false, false); // by day: the work lights off
-    pass(false, true);
-    pass(true, false); // the work lights on (L, or at night)
-    this.spots.forEach((l, i) => (l.visible = spotsWere[i]));
-    r.setRenderTarget(prev);
-    r.toneMapping = tm;
+    await compileSlowly(r, this.scene, this.cam, things, slices, (fn) => asTable(() => this.asLit(false, rt, this.view.planes, fn)));
+    const eye = new PerspectiveCamera(50, 1, 0.1, 100);
+    const draw = () =>
+      asTable(() => {
+        const was = r.getRenderTarget();
+        r.setRenderTarget(rt);
+        this.followSun();
+        r.shadowMap.needsUpdate = true;
+        // (The work lights off, as they are till someone sits in a cab: update() hasn't seen to them yet.)
+        const lit = this.spots.map((l) => l.visible);
+        for (const l of this.spots) l.visible = false;
+        this.render(r, eye);
+        this.spots.forEach((l, i) => (l.visible = lit[i]));
+        r.setRenderTarget(was);
+      });
+    await drawSlowly(things, draw, slices);
     rt.dispose();
-    return Promise.all(done).then(() => (this.compiled = (r.info.programs?.length ?? 0) - before));
+  }
+
+  private isSky(o: Object3D): boolean {
+    return o === this.sky || o === this.stars || o === this.rain.lines;
+  }
+
+  /** On the holo table (scene/room/TableLod.ts): the pit's ground at so many pixels a metre, no column wider than `widest` of them. */
+  tableGround(perMetre: number, widest: number): number {
+    return this.terrain.forTable(perMetre, widest);
+  }
+
+  /** ... and the fine ground round the machine driven, or the pit's own there. */
+  tablePatch(on: boolean): void {
+    this.ground.mesh.visible = on;
+    this.terrain.closeHole(!on);
   }
 
   render(renderer: WebGLRenderer, eye: PerspectiveCamera | Camera): void {
@@ -4823,9 +4948,12 @@ export class MineScene {
     c.layers.set(0);
     c.layers.enable(LAYER_OVERLAY);
     if (!sv.seeThrough) c.layers.enable(LAYER_MACHINE);
+    // (While the debug panel counts the whole picture, three's counts run on.)
+    const { autoReset, render } = renderer.info;
+    const before = autoReset ? { calls: 0, triangles: 0 } : { calls: render.calls, triangles: render.triangles };
     renderer.render(this.scene, c);
-    this.passCost.calls = renderer.info.render.calls;
-    this.passCost.triangles = renderer.info.render.triangles;
+    this.passCost.calls = render.calls - before.calls;
+    this.passCost.triangles = render.triangles - before.triangles;
     if (sv.seeThrough) {
       // The machine as glass over the remembered ground.
       const ac = renderer.autoClear;

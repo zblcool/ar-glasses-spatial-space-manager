@@ -1,4 +1,6 @@
 import { AutoResolution } from './perf/AutoResolution';
+import { GpuTimer } from './perf/GpuTimer';
+import { Slices } from './perf/slices';
 import { mineHost, QUALITY, setMineHost } from './scene/mine/host';
 import { Euler, MathUtils, PMREMGenerator, Quaternion, PerspectiveCamera, Scene, SRGBColorSpace, StereoCamera, Texture, Vector2, Vector3, WebGLRenderer } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -80,6 +82,10 @@ async function boot() {
   const autoRes = new AutoResolution();
   autoRes.enabled = prefs.autoRes !== false && !navigator.webdriver;
   let autoResToasted = false;
+  /** What each part of the picture takes, while the debug panel shows it. */
+  const timer = new GpuTimer(renderer);
+  /** The steps of detail given up, for the debug panel and the control center. */
+  const detailLine = () => (autoRes.detail ? ` · detail −${autoRes.detail}` : '');
   const applyRatio = () => {
     // A phone-class GPU (the mine's lite quality, scene/mine/host.ts) isn't asked for more than 1.5 device pixels a pixel.
     const r = Math.min(window.devicePixelRatio, QUALITY[mineHost.quality].maxPixelRatio) * autoRes.scale;
@@ -118,6 +124,7 @@ async function boot() {
   scene.add(passthrough.mesh);
   /** See-through replaces the sky, scenery and grid while its image is up (their own settings stay). */
   let lastScene = '';
+  let before: Prefs['skybox'] = 'panorama';
   function applyBackground() {
     const see = prefs.seeThrough && seeState === 'on';
     const dozer = prefs.skybox === 'dozer';
@@ -129,7 +136,10 @@ async function boot() {
       autoRes.reset();
       applyRatio();
     }
-    panorama.mesh.visible = !see && prefs.skybox === 'panorama';
+    // While the room is still being fetched one stays under the sky (or in the dark, if that is what it was).
+    const sky = !inRoom || holo ? prefs.skybox : before === 'off' ? 'off' : 'panorama';
+    before = sky;
+    panorama.mesh.visible = !see && sky === 'panorama';
     // The mine is a whole world of its own: no floating scenery or floor grid in it.
     ambient.enabled = !see && !dozer && !inRoom && prefs.ambient;
     grid.enabled = !see && !dozer && !inRoom && prefs.grid;
@@ -145,6 +155,9 @@ async function boot() {
     if (holoLoading) return;
     holoLoading = true;
     overlay.toast('Holo Room: opening…');
+    let told = 0;
+    // The mine for its table is made meanwhile, a little a frame.
+    ensureMine();
     import('./scene/room/RoomMode')
       .then(({ RoomMode }) =>
         RoomMode.load(renderer, {
@@ -153,6 +166,12 @@ async function boot() {
           models: gallery,
           screens,
           changed: () => pushControlState(),
+          progress: (k) => {
+            const tenth = Math.floor(k * 10);
+            if (tenth > told && prefs.skybox === 'room') overlay.toast(`Holo Room: opening… ${(told = tenth) * 10} %`);
+          },
+          // The cab's own shaders last, and slowly: nobody waits for them in the room.
+          ready: () => compileCab(new Slices(4, 80)),
           openRun: () => vow.openRun(),
           console: () => {
             vow.openInstructor();
@@ -162,9 +181,9 @@ async function boot() {
       )
       .then((r) => {
         holo = r;
+        r.pass.timer = timer;
         r.pass.brightness = dim;
-        // The hall first, then the mine for its table: building it blocks for a moment.
-        setTimeout(() => prefs.skybox === 'room' && ensureMine(), 400);
+        applyBackground();
       })
       .catch((err) => {
         console.error(err);
@@ -188,20 +207,31 @@ async function boot() {
       if (fetched) void gallery.setShown(true);
     } else if (fetched && gallery.shown) void gallery.setShown(false);
   }
+  let cabCompiled = false;
+  /** The mine's shaders as the cab shows it, once. */
+  function compileCab(slices: Slices) {
+    if (!mine || cabCompiled) return;
+    cabCompiled = true;
+    void mine.precompile(slices).catch(() => {});
+  }
   function ensureMine() {
+    // (Made for the Holo Room, and that left before it was ready.)
+    if (mine && prefs.skybox === 'dozer') compileCab(new Slices(12));
     if (mine || mineLoading) return;
     mineLoading = true;
-    overlay.toast(prefs.skybox === 'room' ? 'Holo Room: starting up the mine…' : 'Dozer Cab: building the mine…');
+    const forCab = prefs.skybox === 'dozer';
+    if (forCab) overlay.toast('Dozer Cab: building the mine…');
     import('./scene/mine/MineScene')
-      // Give the toast a frame to show: the build itself blocks for a moment.
-      .then(({ MineScene }) => new Promise<typeof MineScene>((r) => setTimeout(() => r(MineScene), 60)))
-      .then((Mine) => {
-        mine = new Mine(renderer);
+      // Made in pieces: larger ones while there is nothing else to look at.
+      .then(({ MineScene }) => MineScene.build(renderer, new Slices(forCab ? 40 : 7)))
+      .then((made) => {
+        mine = made;
         mine.setBrightness(dim);
         mine.onToast = (msg) => overlay.toast(msg);
         wireMine(mine);
         // Its shaders compiled now, in the background, not on first sight of each machine or drill.
-        void mine.precompile().catch(() => {});
+        // (In the Holo Room the table's come first: `ready` above.)
+        if (prefs.skybox !== 'room') compileCab(new Slices(12));
         if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · T: training menu · M: the truck · B: panorama');
       })
       .catch((err) => {
@@ -260,6 +290,7 @@ async function boot() {
   const tracker = new HeadTracker();
   tracker.smoothing = prefs.smoothing;
   const overlay = new Overlay(tracker, screens, camera, hud);
+  overlay.more = () => [`resolution     ${Math.round(autoRes.scale * 100)} %${holo && roomShown() ? ` · detail step ${holo.detail}` : ''}`, ...timer.lines()];
 
   // ---- head pose: glasses, or mouse-look while the glasses aren't tracking ----
   let status: HelperStatus = await vow.getStatus();
@@ -329,6 +360,7 @@ async function boot() {
       debug: overlay.debugVisible,
       autoRes: autoRes.enabled,
       resScale: autoRes.scale,
+      detailLine: detailLine(),
       hands: prefs.hands,
       handsLine: !prefs.hands ? 'Off' : handState === 'tracking' ? (handCamera === 'glasses' ? 'Glasses cam' : 'Mac cam') : HANDS_LINE[handState],
       handsCamera: prefs.handsCamera,
@@ -775,6 +807,9 @@ async function boot() {
     }
     const withMine = mineShown();
     const withRoom = roomShown();
+    // The hall gives up detail before pixels.
+    autoRes.details = withRoom ? holo!.details : 0;
+    holo?.setDetail(autoRes.detail);
     holo?.setShown(withRoom, withRoom ? mine : null);
     stageModels(withRoom && holo!.content === 'models');
     interaction.stage = withRoom ? holo : null;
@@ -814,15 +849,23 @@ async function boot() {
 
     /** The mine (own clip planes, tone mapping, shadows) first, then the workspace over it. */
     const draw = (eye: PerspectiveCamera) => {
-      if (!withMine && !withRoom) return renderer.render(scene, eye);
+      if (!withMine && !withRoom) {
+        timer.mark('workspace');
+        return renderer.render(scene, eye);
+      }
       if (withRoom) holo!.render(eye);
-      else mine!.render(renderer, eye);
+      else {
+        timer.mark('mine');
+        mine!.render(renderer, eye);
+      }
+      timer.mark('workspace');
       renderer.clearDepth(); // screens never hide behind the cab's pillars
       renderer.autoClear = false;
       renderer.render(scene, eye);
       renderer.autoClear = true;
     };
     renderer.getSize(size);
+    timer.enabled = overlay.debugVisible;
     if (stereo) {
       camera.updateMatrixWorld();
       stereoCam.eyeSep = prefs.ipd;
@@ -842,12 +885,13 @@ async function boot() {
     }
     // What the operator sees, for the instructor's console (only while it asks): taken while the frame is still there.
     if (withMine) mine!.captureLive(renderer.domElement, stereo);
+    timer.frame();
     overlay.frame();
   });
 
   (window as unknown as { __vowReady?: boolean }).__vowReady = true;
   // Dev-only handle for scripted UI tests (project screens to pixels, etc.).
-  if (import.meta.env.DEV) Object.assign(window, { __vow: { autoRes, renderer, screens, camera, controlCenter, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; }, get holo() { return holo; } } });
+  if (import.meta.env.DEV) Object.assign(window, { __vow: { autoRes, timer, renderer, screens, camera, controlCenter, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; }, get holo() { return holo; } } });
 }
 
 function setAnisotropy(tex: Texture, n: number) {

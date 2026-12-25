@@ -336,7 +336,7 @@ export async function hung(page, r) {
   await frames(page, 2);
   r.check(same(await layouts(page), ws), 'opened again: the workspace’s arrangement', J([ws, await layouts(page)]));
   await page.keyboard.press('y');
-  await until(page, () => window.__vow.holo && window.__vow.holo.hung.any, 150000);
+  await until(page, () => window.__vow.holo && window.__vow.holo.hung.any && window.__vow.holo.table.on, 150000);
   await settle(page);
   s = await page.evaluate(() => ({ put: window.__vow.screens.isSuspended, up: window.__vow.holo.hung.up }));
   r.check(!s.put && s.up && same(await layouts(page), mineNow), 'and the hall’s, the screens down as they were left', J([s, mineNow, await layouts(page)]));
