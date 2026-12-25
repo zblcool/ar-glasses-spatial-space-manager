@@ -130,6 +130,16 @@ def grade_dusk(img, sky, top):
     yy = np.arange(H, dtype=np.float32)[:, None]
     xx = np.arange(W, dtype=np.float32)[None, :] / W
     L = lum(img)
+    # A scrap of dark cloud by the right-hand peak looks like smoke in the evening light: smoothed away.
+    dx, dy = (xx - 0.8175) / 0.017, (yy / H - 0.248) / 0.078
+    wisp = np.clip(1.6 - 1.6 * np.hypot(dx, dy), 0, 1) * sky
+    x0, x1, y0, y1 = int(W * 0.77), int(W * 0.865), int(H * 0.14), int(H * 0.36)
+    part = L[y0:y1, x0:x1]
+    keep = 1 - np.clip(1.4 - 1.0 * np.hypot(dx, dy), 0, 1)[y0:y1, x0:x1]
+    keep = keep * (sky[y0:y1, x0:x1] > 0.95) + 1e-4
+    s_ = (H * 0.05, W * 0.012)
+    L = L.copy()
+    L[y0:y1, x0:x1] = part + (ndi.gaussian_filter(part * keep, s_) / ndi.gaussian_filter(keep, s_) - part) * wisp[y0:y1, x0:x1]
     # Height over the horizon, 0 at the horizon to 1 at the picture's top.
     up = np.clip((HORIZON * H - yy) / (HORIZON * H), 0, 1)
     # The afterglow is to the right of the middle, behind the big peak.

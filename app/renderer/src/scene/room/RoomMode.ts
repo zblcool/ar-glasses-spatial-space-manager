@@ -4,7 +4,7 @@ import { ModelStage } from '../../models/ModelStage';
 import type { MineScene } from '../mine/MineScene';
 import { mineHost } from '../mine/host';
 import { Board } from './Board';
-import { type DayTime, EYE_H, HoloRoom, TABLE, WELL_R } from './HoloRoom';
+import { type DayTime, EYE_H, HoloRoom, STANDING, TABLE, WELL_R } from './HoloRoom';
 import { HoloTable, type HoloStyle } from './HoloTable';
 import { Labels } from './Labels';
 import { RoomPass } from './RoomPass';
@@ -226,8 +226,15 @@ export class RoomMode {
       this.want.x += (fx * fwd - fz * side) * n;
       this.want.z += (fz * fwd + fx * side) * n;
     }
-    // Kept in the hall, and out of the well.
+    // Kept in the hall, off what stands in it, and out of the well.
     const w = this.want;
+    for (const [x, z, rx, rz] of STANDING) {
+      const [a, b] = [(w.x - x) / rx, (w.z - z) / rz];
+      const d = Math.hypot(a, b);
+      if (d >= 1) continue;
+      w.x = d > 1e-3 ? x + (a / d) * rx : x - Math.sign(x) * rx;
+      w.z = d > 1e-3 ? z + (b / d) * rz : z;
+    }
     w.x = Math.max(-WALLS.x, Math.min(WALLS.x, w.x));
     w.z = Math.max(WALLS.z0, Math.min(WALLS.z1, w.z));
     const d = Math.hypot(w.x - TABLE.x, w.z - TABLE.z);

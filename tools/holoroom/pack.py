@@ -1,5 +1,6 @@
 """Makes the app's pictures from what bake.py and textures.py wrote: light maps denoised, their seams
-filled, cube-root coded to 8 bits (light = range * v^3); the materials' maps; the materials' table.
+filled, cube-root coded to 8 bits (light = range * v^3); the materials' maps; the table (room.json) of the
+materials, the maps' ranges and the light round each plant.
 
   python tools/holoroom/pack.py [light] [tex]      → app/assets/public/room/
 
@@ -9,6 +10,7 @@ import ctypes
 import glob
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +25,7 @@ HERE = Path(__file__).resolve().parent
 BUILD = HERE / 'build'
 OUT = HERE.parents[1] / 'app/assets/public/room'
 TOP = 12.0
+ONE = re.compile('-(holo|fire)$')
 rng = np.random.default_rng(3)
 
 
@@ -85,6 +88,9 @@ def lights():
         a = np.load(f)
         mask = a[..., 3] > 0.5
         rgb = np.maximum(np.nan_to_num(a[..., :3]), 0)
+        if ONE.search(name):
+            # One colour of light: how much of it (the app mixes the two in one texture).
+            rgb = np.repeat((rgb @ np.array([0.25, 0.55, 0.20], np.float32))[..., None], 3, -1)
         # Fireflies: no texel far brighter than the middle of its neighbours.
         med = np.stack([ndi.median_filter(rgb[..., i], 3) for i in range(3)], -1)
         rgb = np.minimum(rgb, med * 4 + 0.02)
@@ -93,7 +99,7 @@ def lights():
         # (over TOP it is a lamp shade's inside or the like: white anyway)
         top = min(max(float(np.percentile(den[mask].max(-1), 99.8)), 0.01), TOP)
         v = np.cbrt(np.clip(den / top, 0, 1)) * 255
-        v += rng.random(v.shape, np.float32) - 0.5
+        v += (rng.random(v.shape[:2], np.float32)[..., None] if ONE.search(name) else rng.random(v.shape, np.float32)) - 0.5
         Image.fromarray(np.clip(v + 0.5, 0, 255).astype(np.uint8)).save(OUT / f'light-{name}.webp', quality=92, method=5)
         info[name] = round(top, 4)
         print(name, 'range', round(top, 3), 'mean', round(float(den[mask].mean()), 4), (OUT / f'light-{name}.webp').stat().st_size // 1024, 'kB', flush=True)
@@ -120,7 +126,8 @@ def main():
     if 'tex' in what:
         textures()
     mats = {k: {n: v for n, v in d.items() if n not in ('group',)} | ({'group': d['group']} if 'group' in d else {}) for k, d in MATERIALS.items()}
-    table.write_text(json.dumps({'light': light, 'materials': mats}, indent=1) + '\n')
+    plants = {g.stem[7:]: json.loads(g.read_text()) for g in sorted(BUILD.glob('plants-*.json'))}
+    table.write_text(json.dumps({'light': light, 'plants': {k: {g: v[k] for g, v in plants.items()} for k in next(iter(plants.values()), {})}, 'materials': mats}, indent=1) + '\n')
 
 
 main()

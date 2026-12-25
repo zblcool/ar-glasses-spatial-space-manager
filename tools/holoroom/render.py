@@ -29,7 +29,7 @@ arg = lambda k, d: next((a.split('=', 1)[1] for a in sys.argv if a.startswith(f'
 
 def main():
     build()
-    shade.setup(sky=arg('sky', 'dusk'), holo=float(arg('holo', 1)), lamps=float(arg('lamps', 1)))
+    shade.setup(sky=arg('sky', 'dusk'), holo=float(arg('holo', 1)), lamps=float(arg('lamps', 1)), fire=float(arg('lamps', 1)))
     s = bpy.context.scene
     w, h = map(int, arg('size', '960x540').split('x'))
     s.render.resolution_x, s.render.resolution_y = w, h

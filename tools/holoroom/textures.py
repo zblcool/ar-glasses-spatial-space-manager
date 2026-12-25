@@ -117,6 +117,24 @@ def cells(n, seed, count):
     return d[:, 0].reshape(n, n).astype(np.float32), d[:, 1].reshape(n, n).astype(np.float32), i[:, 0].reshape(n, n)
 
 
+def spread(n, seed, count, rounds=4):
+    """cells(), its points moved apart first till they lie evenly: loops and tufts leave no holes between them."""
+    r = np.random.default_rng(seed)
+    p = r.random((count, 2))
+    q = r.random((count * 40, 2))
+    for _ in range(rounds):
+        i = cKDTree(p, boxsize=1.0).query(q, workers=1)[1]
+        off = q - p[i]
+        off -= np.round(off)
+        k = np.maximum(np.bincount(i, minlength=count), 1)
+        p = (p + np.stack([np.bincount(i, off[:, a], count) / k for a in (0, 1)], -1)) % 1.0
+    y, x = np.mgrid[0:n, 0:n]
+    d, i = cKDTree(p, boxsize=1.0).query(np.stack([(x.ravel() + 0.5) / n, (y.ravel() + 0.5) / n], -1), workers=1)
+    i = i.reshape(n, n)
+    dx, dy = ((x + 0.5) / n - p[i, 0] + 0.5) % 1 - 0.5, ((y + 0.5) / n - p[i, 1] + 0.5) % 1 - 0.5
+    return d.reshape(n, n).astype(np.float32), i, dx.astype(np.float32), dy.astype(np.float32)
+
+
 def terrazzo(name='terrazzo', seed=40, n=2048):
     """Honed terrazzo, 1.5 m across: stone chips of three sizes in a warm grey binder."""
     base = np.array([0.470, 0.450, 0.425], np.float32)
@@ -174,18 +192,21 @@ def travertine(name='travertine', seed=70, n=2048):
 
 
 def cloth(name='boucle', seed=90, n=1024):
-    """Wool bouclé, 0.30 m across: loops of yarn in relief."""
-    d1, d2, i = cells(n, seed, 9000)
+    """Wool bouclé, 0.30 m across: small curls of yarn, close together."""
+    m = 7000
+    d1, i, dx, dy = spread(n, seed, m)
     r = np.random.default_rng(seed)
-    ang = r.random(9000)[i] * TAU
-    y, x = np.mgrid[0:n, 0:n].astype(np.float32) / n
-    loop = np.sqrt(np.clip(1 - (d1 / 0.0125) ** 2, 0, 1))
-    twist = np.sin((x * np.cos(ang) + y * np.sin(ang)) * TAU * 210)
-    fluff = field(n, seed + 1, 0.0011, 0.0011)
-    h = 1.6 * loop + 0.20 * twist * loop + 0.18 * fluff
-    tone = 0.70 + 0.20 * loop + 0.05 * (r.random(9000)[i] - 0.5) + 0.035 * fluff
+    ang = (r.random(m) * TAU)[i].astype(np.float32)
+    R = 0.0062 * (0.85 + 0.35 * r.random(m))[i].astype(np.float32)
+    # Each curl: a ring of yarn, open on one side, its strands twisted round it.
+    a = np.arctan2(dy, dx) - ang
+    ring = np.sqrt(np.clip(1 - ((d1 - R * 0.62) / (R * 0.60)) ** 2, 0, 1)) * (0.72 + 0.28 * np.cos(a))
+    twist = np.sin(a * 5 + d1 / R * 7)
+    fluff = field(n, seed + 1, 0.0013, 0.0013)
+    h = 1.25 * ring + 0.13 * twist * ring + 0.22 * fluff
+    tone = 0.80 + 0.060 * ring + 0.030 * (r.random(m)[i] - 0.5) + 0.016 * fluff + 0.010 * field(n, seed + 2, 0.12, 0.12)
     alb = np.clip(tone[..., None] * np.array([0.86, 0.82, 0.75], np.float32), 0, 1)
-    write(name, alb.astype(np.float32), normal(h.astype(np.float32), 1.5), np.full((n, n), 0.95, np.float32), (0.45 + 0.55 * loop).astype(np.float32))
+    write(name, alb.astype(np.float32), normal(h.astype(np.float32), 1.35), np.full((n, n), 0.95, np.float32), (0.70 + 0.30 * np.clip(ring + 0.15, 0, 1)).astype(np.float32))
 
 
 def weave(name='linen', seed=100, n=1024):
@@ -211,16 +232,18 @@ def weave(name='linen', seed=100, n=1024):
 
 
 def carpet(name='carpet', seed=110, n=1024):
-    """Cut-pile wool, 0.40 m across."""
-    d1, d2, i = cells(n, seed, 21000)
+    """Cut-pile wool, 0.40 m across: tufts in close rows, leaning a little one way and the other."""
+    m = 26000
+    d1, i, dx, dy = spread(n, seed, m, 3)
     r = np.random.default_rng(seed)
-    tuft = np.clip(1 - d1 / 0.0052, 0, 1)
-    lean = field(n, seed + 1, 0.10, 0.10)
+    tuft = np.clip(1 - (d1 / 0.0048) ** 2, 0, 1)
+    lean = field(n, seed + 1, 0.16, 0.16)
     fibre = field(n, seed + 2, 0.0012, 0.0012)
-    tone = 0.55 + 0.26 * tuft + 0.08 * (r.random(21000)[i] - 0.5) + 0.035 * lean + 0.05 * fibre
+    lx, ly = (r.standard_normal(m) * 0.5)[i], (r.standard_normal(m) * 0.5)[i]
+    tone = 0.62 + 0.13 * tuft + 0.085 * (r.random(m)[i] - 0.5) + 0.011 * lean + 0.030 * fibre
     alb = np.clip(tone, 0, 1)[..., None] * np.array([0.80, 0.79, 0.78], np.float32)
-    h = 1.4 * tuft + 0.35 * fibre
-    write(name, alb.astype(np.float32), normal(h.astype(np.float32), 1.3), np.full((n, n), 0.97, np.float32), (0.4 + 0.6 * tuft).astype(np.float32))
+    h = 0.95 * tuft + 0.30 * fibre + 55 * (dx * lx + dy * ly) * tuft
+    write(name, alb.astype(np.float32), normal(h.astype(np.float32), 1.1), np.full((n, n), 0.97, np.float32), (0.60 + 0.40 * tuft).astype(np.float32))
 
 
 def leather(name='leather', seed=120, n=1024):
@@ -231,8 +254,8 @@ def leather(name='leather', seed=120, n=1024):
     e2 = smooth(0, 0.0030, d2 - d1)
     soft = fractal(n, seed + 2, 0.25, 0.25, 1.0)
     h = 0.75 * e1 + 0.55 * e2 + 0.15 * soft
-    t = np.clip(0.52 + 0.13 * soft + 0.09 * (e1 - 0.6) + 0.06 * (e2 - 0.6), 0, 1)
-    alb = ramp(t, [(0, '#4a2a18'), (0.5, '#7d4a2b'), (1, '#a9693f')])
+    t = np.clip(0.50 + 0.045 * soft + 0.10 * (e1 - 0.6) + 0.08 * (e2 - 0.6), 0, 1)
+    alb = ramp(t, [(0, '#3d2618'), (0.5, '#74492f'), (1, '#96664a')])
     write(name, alb, normal(h, 0.75), np.clip(0.46 + 0.05 * soft + 0.10 * (1 - e1), 0.2, 1).astype(np.float32), 0.75 + 0.25 * e1)
 
 
@@ -253,38 +276,70 @@ def plaster(name='plaster', seed=140, n=1024):
     write(name, alb.astype(np.float32), normal(0.8 * st + 0.10 * fine + 0.8 * c, 0.16), np.full((n, n), 0.90, np.float32))
 
 
-def books(name='books', seed=150, n=1024):
-    """64 book spines, eight by eight (each a cell of the picture, the spine upright): cloth and paper, a title, a band."""
-    from PIL import ImageDraw
+# Made-up books, for the library.
+TITLES = """Rock and River|The Long Cut|Open Pit Geology|A Field Guide to Stone|Haul Roads|Mountains by Hand|Copper|Slope Stability|The Quiet Engine|Alpine Houses|Maps and Their Makers|Blasting Practice|Water in the Rock
+Weather Notes|The Surveyor|Light Rooms|Iron Country|Steel, Glass, Air|Soil Mechanics|Night Shift|Terraces|A History of Tools|Ore|The Bench Height|Concrete|On Walking|Deep Time|Orchards|Cartography II|The Winter Valley
+Machines at Work|Joinery|Lime and Plaster|Cloud Atlas of the Alps|Drift|Strata|The Dig|Small Buildings|Salt|Contours|Load and Haul|A Year of Snow|Foundations|Granite|Notes on Colour|Olive Groves|The Pass
+矿山工程|岩石力学|山谷|露天开采设计|地质图集|道路与坡度|光的房间|石头记事|机械原理|测量学|冬天的湖|木作|远山|土力学|色彩笔记|水文地质""".replace('\n', '|').split('|')
+NAMES = 'Harrow|Lindqvist|M. Okafor|Vey|T. Aubert|Sorensen|Ines Rahm|K. Marsh|Ostrova|P. Hale|Brandt|J. Whitlow'.split('|')
+
+
+def books(name='books', seed=150, n=2048):
+    """64 book spines, sixteen across and four down (each a cell of the picture, the spine upright): cloth and paper, a title down the spine, a name, bands."""
+    from PIL import ImageDraw, ImageFont
     r = np.random.default_rng(seed)
-    cols = ['#23303d', '#6b2f26', '#c9b48c', '#3d4a3a', '#1e1f22', '#8a6b3d', '#d8d0c0', '#54616b', '#7c4a35', '#2d3b52', '#a34a32', '#e3ddcf', '#46403a', '#5b6b52']
+    cols = ['#23303d', '#6b2f26', '#c9b48c', '#3d4a3a', '#1e1f22', '#8a6b3d', '#d8d0c0', '#54616b', '#7c4a35', '#2d3b52', '#a34a32', '#e3ddcf', '#46403a', '#5b6b52', '#b9b2a4', '#39424a']
+    root = Path('/usr/share/fonts')
+    faces = [str(p) for w in ('DejaVuSerif.ttf', 'Caladea-Bold.ttf', 'Carlito-Bold.ttf', 'DejaVuSans-Bold.ttf', 'FreeSerifBold.ttf', 'Carlito-Regular.ttf', 'Caladea-Regular.ttf') for p in root.rglob(w)]
+    # (One that has the simplified characters.)
+    cjk = [str(p) for w in ('NotoSerifCJK-Regular.ttc', 'NotoSansCJK-Bold.ttc', 'wqy-zenhei.ttc') for p in root.rglob(w)]
     im = Image.new('RGB', (n, n))
-    d = ImageDraw.Draw(im)
-    c = n // 8
+    cw, ch = n // 16, n // 4
+    # Drawn lying down at its own proportions (260 mm by about 30), then stood up into its cell.
+    L, K = 1040, 128
     for k in range(64):
-        x, y = (k % 8) * c, (k // 8) * c
+        t = TITLES[k % len(TITLES)]
+        han = any(ord(c) > 0x2e80 for c in t)
+        if han and not cjk:
+            t, han = TITLES[(k * 7) % 40], False
         hx = cols[r.integers(len(cols))]
         base = np.array([int(hx[i:i + 2], 16) for i in (1, 3, 5)]) * (0.8 + 0.35 * r.random())
         dark = base.mean() < 110
-        ink = (214, 190, 138) if dark and r.random() < 0.6 else ((236, 230, 218) if dark else (44, 38, 34))
-        d.rectangle([x, y, x + c, y + c], fill=tuple(int(min(255, v)) for v in base))
-        if r.random() < 0.5:
-            for yy in (0.07, 0.90):
-                d.rectangle([x, y + int(c * yy), x + c, y + int(c * (yy + 0.012))], fill=ink)
-        if r.random() < 0.35:
-            d.rectangle([x, y + int(c * 0.12), x + c, y + int(c * 0.30)], fill=tuple(int(v * 0.55) for v in base))
-        # The title, down the spine: words as blocks of strokes.
-        yy = y + int(c * (0.14 + 0.1 * r.random()))
-        w = int(c * (0.22 + 0.2 * r.random()))
-        x0 = x + (c - w) // 2
-        while yy < y + c * 0.68:
-            ln = int(c * (0.025 + 0.02 * r.random()))
-            if r.random() < 0.86:
-                d.rectangle([x0, yy, x0 + w, yy + max(1, ln - 2)], fill=ink)
-            yy += ln
-        d.rectangle([x + int(c * 0.35), y + int(c * 0.82), x + int(c * 0.65), y + int(c * 0.86)], fill=ink)
-    a = np.asarray(im, np.float32) / 255 * (1 + 0.05 * field(n, seed + 1, 0.001, 0.001))[..., None]
-    write(name, np.clip(a, 0, 1).astype(np.float32), normal(field(n, seed + 2, 0.0012, 0.0012), 0.12), np.full((n, n), 0.72, np.float32))
+        ink = (206, 176, 118) if dark and r.random() < 0.5 else ((232, 226, 214) if dark else (46, 40, 36))
+        fill = lambda s: tuple(int(min(255, v * s)) for v in base)
+        b = Image.new('RGB', (L, K), fill(1))
+        d = ImageDraw.Draw(b)
+        style = r.integers(4)
+        if style == 0:
+            for x in (60, 74, L - 74, L - 60):
+                d.rectangle([x, 0, x + 4, K], fill=ink)
+        elif style == 1:
+            d.rectangle([110, 0, 660, K], fill=fill(0.62))
+        elif style == 2:
+            d.rectangle([0, 0, 90, K], fill=ink)
+        face = cjk[0] if han else faces[r.integers(len(faces))]
+        size = int(K * r.uniform(0.40, 0.62))
+        f = ImageFont.truetype(face, size)
+        text = t.upper() if not han and r.random() < 0.4 else t
+        while f.getlength(text) > 540:
+            size -= 3
+            f = ImageFont.truetype(face, size)
+        d.text((130, K / 2), text, font=f, fill=ink, anchor='lm')
+        g = ImageFont.truetype(faces[r.integers(len(faces))], int(K * 0.27))
+        who = NAMES[r.integers(len(NAMES))]
+        if r.random() < 0.8:
+            d.text((700, K / 2), who, font=g, fill=ink, anchor='lm')
+        x = L - 120
+        d.ellipse([x, K * 0.38, x + K * 0.24, K * 0.62], outline=ink, width=4)
+        b = b.transpose(Image.ROTATE_270).resize((cw, ch), Image.LANCZOS)
+        im.paste(b, ((k % 16) * cw, (k // 16) * ch))
+    a = np.asarray(im, np.float32) / 255
+    # Worn at its ends, rounded across.
+    y, x = np.mgrid[0:n, 0:n].astype(np.float32)
+    u, v = (x % cw) / cw * 2 - 1, (y % ch) / ch * 2 - 1
+    a = a * (1 - 0.30 * np.abs(u) ** 3)[..., None] + 0.05 * (smooth(0.955, 1.0, np.abs(v)) * (0.5 + 0.5 * field(n, seed + 3, 0.004, 0.004)))[..., None]
+    a = a * (1 + 0.045 * field(n, seed + 1, 0.0006, 0.0006) + 0.03 * field(n, seed + 4, 0.01, 0.03))[..., None]
+    write(name, np.clip(a, 0, 1).astype(np.float32), normal(field(n, seed + 2, 0.0007, 0.0007), 0.12), np.full((n, n), 0.72, np.float32))
 
 
 def print_(name='print', seed=160, n=1024):

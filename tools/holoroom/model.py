@@ -1,20 +1,18 @@
 """The holo room's geometry (Blender, through the bpy module): a hall on an alpine terrace, a stepped
 well in its floor with the projector table at the bottom, glass to the valley.
 
-Metres, Z up, Y ahead (towards the glass), the viewer's feet at the origin. Every material's name is a
-key of materials.py; every object says which light map it is baked into (its 'atlas': shell, detail,
-or none).
+Metres, Z up, Y ahead (towards the glass), the viewer's feet at the origin.
 """
 import math
-import random
 
 import bmesh
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
 
-from materials import MATERIALS
+import plants
+from kit import TAU, box, boxes, drape, drop, finish, lathe, objs, page, pillow, quad, rnd, sheet, soft, strip, tube, turned
 
-TAU = math.tau
 # The hall: half its width, its back and front walls, the ceiling; where the glass turns the corner.
 HX, YB, YF, H, YS = 7.5, -4.6, 8.6, 4.8, 4.6
 # The well: its centre ahead, its radius, its rings (radius, level), the table's radius and top.
@@ -23,214 +21,6 @@ STEPS = [(3.0, 0.0), (2.45, -0.30), (1.95, -0.60)]
 WELL_Z = -0.90
 TABLE_R, TABLE_Z = 1.45, -0.50
 BAY = 1.875
-
-rnd = random.Random(5)
-objs = []
-
-
-def material(name):
-    m = bpy.data.materials.get(name)
-    if m is None:
-        m = bpy.data.materials.new(name)
-        assert name in MATERIALS, name
-    return m
-
-
-def finish(bm, name, mats, atlas='shell', smooth=None, grain='z', uv=True, loc=None, rot=None):
-    """A mesh object from bm. smooth: shade smooth below this angle (degrees). grain: the texture's down axis."""
-    me = bpy.data.meshes.new(name)
-    if isinstance(mats, str):
-        mats = [mats]
-    for m in mats:
-        me.materials.append(material(m))
-    if uv:
-        box_uv(bm, mats, grain)
-    bm.normal_update()
-    bm.to_mesh(me)
-    bm.free()
-    if smooth:
-        me.shade_smooth()
-        me.set_sharp_from_angle(angle=math.radians(smooth))
-    o = bpy.data.objects.new(name, me)
-    o['atlas'] = atlas
-    M = Matrix.Identity(4)
-    if rot:
-        M = Matrix.Rotation(rot[2], 4, 'Z') @ Matrix.Rotation(rot[1], 4, 'Y') @ Matrix.Rotation(rot[0], 4, 'X')
-    if loc:
-        M = Matrix.Translation(loc) @ M
-    me.transform(M)
-    bpy.context.scene.collection.objects.link(o)
-    objs.append(o)
-    return o
-
-
-def box_uv(bm, mats, grain):
-    """World-size texture coordinates by the side each face looks to; the grain runs down the texture."""
-    lay = bm.loops.layers.uv.get('UVMap') or bm.loops.layers.uv.new('UVMap')
-    g = {'x': 0, 'y': 1, 'z': 2}[grain]
-    off = (rnd.random() * 7, rnd.random() * 7)
-    for f in bm.faces:
-        tw, th = MATERIALS[mats[min(f.material_index, len(mats) - 1)]].get('tile', (1, 1))
-        n = f.normal if f.normal.length > 0.5 else Vector((0, 0, 1))
-        k = max(range(3), key=lambda i: abs(n[i]))
-        axes = [i for i in range(3) if i != k]
-        v = g if g in axes else axes[1]
-        u = axes[0] if axes[1] == v else axes[1]
-        for l in f.loops:
-            c = l.vert.co
-            l[lay].uv = (c[u] / tw + off[0], c[v] / th + off[1])
-
-
-def box(name, size, at, mat, atlas='shell', bevel=0.003, seg=1, grain='z', rot=None, smooth=None):
-    bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=1.0)
-    bmesh.ops.scale(bm, vec=size, verts=bm.verts)
-    if bevel:
-        bmesh.ops.bevel(bm, geom=bm.edges[:], offset=min(bevel, min(size) * 0.45), segments=seg, profile=0.5, affect='EDGES')
-    return finish(bm, name, mat, atlas, smooth, grain, loc=at, rot=rot)
-
-
-def boxes(name, items, mat, atlas='shell', bevel=0.003, grain='z'):
-    """Many boxes as one object: items of (size, at)."""
-    bm = bmesh.new()
-    lay = bm.loops.layers.uv.new('UVMap')
-    tw, th = MATERIALS[mat].get('tile', (1, 1))
-    g = {'x': 0, 'y': 1, 'z': 2}[grain]
-    for size, at in items:
-        b2 = bmesh.new()
-        bmesh.ops.create_cube(b2, size=1.0)
-        bmesh.ops.scale(b2, vec=size, verts=b2.verts)
-        if bevel:
-            bmesh.ops.bevel(b2, geom=b2.edges[:], offset=min(bevel, min(size) * 0.4), segments=1, profile=0.5, affect='EDGES')
-        b2.normal_update()
-        off = (rnd.random() * 7, rnd.random() * 7)
-        vs = {v: bm.verts.new(v.co + Vector(at)) for v in b2.verts}
-        for f in b2.faces:
-            nf = bm.faces.new([vs[v] for v in f.verts])
-            k = max(range(3), key=lambda i: abs(f.normal[i]))
-            axes = [i for i in range(3) if i != k]
-            v = g if g in axes else axes[1]
-            u = axes[0] if axes[1] == v else axes[1]
-            for l in nf.loops:
-                l[lay].uv = (l.vert.co[u] / tw + off[0], l.vert.co[v] / th + off[1])
-        b2.free()
-    return finish(bm, name, mat, atlas, uv=False)
-
-
-def lathe(name, profile, mats, at=(0, 0, 0), seg=128, atlas='shell', smooth=35, close=False, a0=0.0, a1=TAU, matof=None, rot=None, up=False):
-    """A profile of (r, z) turned round Z. matof(i): the material index of the ring from point i to i+1."""
-    bm = bmesh.new()
-    lay = bm.loops.layers.uv.new('UVMap')
-    if isinstance(mats, str):
-        mats = [mats]
-    full = abs(a1 - a0 - TAU) < 1e-6
-    n = seg if full else seg + 1
-    rings = []
-    for r, z in profile:
-        if r < 1e-6:
-            rings.append([bm.verts.new((0, 0, z))] * n)
-        else:
-            rings.append([bm.verts.new((r * math.cos(a0 + (a1 - a0) * k / seg), r * math.sin(a0 + (a1 - a0) * k / seg), z)) for k in range(n)])
-    run = 0.0
-    m = len(profile)
-    for i in range(m if close else m - 1):
-        j = (i + 1) % m
-        (r0, z0), (r1, z1) = profile[i], profile[j]
-        length = math.hypot(r1 - r0, z1 - z0)
-        mi = matof(i) if matof else 0
-        tw, th = MATERIALS[mats[mi]].get('tile', (1, 1))
-        flat = abs(z1 - z0) < abs(r1 - r0)
-        for k in range(seg):
-            k1 = (k + 1) % n
-            a, b, c, d = rings[i][k], rings[i][k1], rings[j][k1], rings[j][k]
-            vs = [a, b, c, d]
-            uvs = [(k, run), (k + 1, run), (k + 1, run + length), (k, run + length)]
-            if a is b:
-                vs, uvs = [a, c, d], [uvs[0], uvs[2], uvs[3]]
-            elif c is d:
-                vs, uvs = [a, b, c], uvs[:3]
-            f = bm.faces.new(vs)
-            f.material_index = mi
-            rm = max(r0, r1, 0.02)
-            for l, (uu, vv) in zip(f.loops, uvs):
-                if flat:
-                    l[lay].uv = (l.vert.co.x / tw, l.vert.co.y / th)
-                else:
-                    l[lay].uv = (uu / seg * (a1 - a0) * rm / tw, vv / th)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    # An open shell has no outside of its own: a flat ring looks up, as does one asked to (the well). The app draws front faces only.
-    zs = [z for _, z in profile]
-    if (up or max(zs) - min(zs) < 0.003) and sum(f.normal.z * f.calc_area() for f in bm.faces) < 0:
-        bmesh.ops.reverse_faces(bm, faces=bm.faces)
-    return finish(bm, name, mats, atlas, smooth, uv=False, loc=at, rot=rot)
-
-
-def tube(name, pts, r, mat, atlas='detail', seg=12, caps=True):
-    """A round bar through pts."""
-    bm = bmesh.new()
-    pts = [Vector(p) for p in pts]
-    rings = []
-    up = Vector((0, 0, 1))
-    for i, p in enumerate(pts):
-        t = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)]).normalized()
-        u = t.cross(up if abs(t.z) < 0.95 else Vector((1, 0, 0))).normalized()
-        v = t.cross(u)
-        rr = r[i] if isinstance(r, (list, tuple)) else r
-        rings.append([bm.verts.new(p + (u * math.cos(TAU * k / seg) + v * math.sin(TAU * k / seg)) * rr) for k in range(seg)])
-    for a, b in zip(rings, rings[1:]):
-        for k in range(seg):
-            bm.faces.new((a[k], a[(k + 1) % seg], b[(k + 1) % seg], b[k]))
-    if caps:
-        bm.faces.new(rings[0][::-1])
-        bm.faces.new(rings[-1])
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    return finish(bm, name, mat, atlas, 50)
-
-
-def soft(name, size, at, mat, crown=0.12, atlas='detail', rot=None, cuts=2, inset=0.16):
-    """A cushion: a rounded box, puffed a little."""
-    bm = bmesh.new()
-    bmesh.ops.create_cube(bm, size=1.0)
-    bmesh.ops.scale(bm, vec=size, verts=bm.verts)
-    r = min(size) * 0.42
-    bmesh.ops.bevel(bm, geom=bm.edges[:], offset=r, segments=5, profile=0.55, affect='EDGES')
-    big = [e for e in bm.edges if e.calc_length() > max(size) * 0.25]
-    bmesh.ops.subdivide_edges(bm, edges=big, cuts=6, use_grid_fill=True)
-    sx, sy, sz = (s / 2 for s in size)
-    for v in bm.verts:
-        u, w = v.co.x / sx, v.co.y / sy
-        k = max(0, (1 - u * u)) * max(0, (1 - w * w))
-        v.co.z += math.copysign(1, v.co.z) * crown * sz * k if abs(v.co.z) > sz * 0.5 else 0
-    return finish(bm, name, mat, atlas, 80, loc=at, rot=rot)
-
-
-def drop(o, *dirs):
-    """Take away the faces that look one of these ways: never seen, they'd only take room in the light map."""
-    if isinstance(o, str):
-        o = bpy.data.objects[o]
-    bm = bmesh.new()
-    bm.from_mesh(o.data)
-    ds = [Vector(d) for d in dirs]
-    bmesh.ops.delete(bm, geom=[f for f in bm.faces if any(f.normal.dot(d) > 0.99 for d in ds)], context='FACES')
-    bm.to_mesh(o.data)
-    bm.free()
-    return o
-
-
-def quad(name, pts, mat, atlas=None):
-    bm = bmesh.new()
-    bm.faces.new([bm.verts.new(p) for p in pts])
-    return finish(bm, name, mat, atlas or 'none')
-
-
-def strip(name, a, b, w, normal, mat):
-    """A lit strip from a to b, w wide, facing `normal`."""
-    a, b, n = Vector(a), Vector(b), Vector(normal).normalized()
-    s = (b - a).normalized().cross(n) * (w / 2)
-    o = quad(name, [a - s, b - s, b + s, a + s], mat)
-    if o.data.polygons[0].normal.dot(n) < 0:
-        o.data.flip_normals()
-    return o
 
 
 # ---- the building -----------------------------------------------------------
@@ -273,7 +63,7 @@ def well():
         inner = STEPS[i + 1][0] if i + 1 < len(STEPS) else 0.0
         # Nosing, a shadow gap under it with the light in it, the riser, the next tread.
         prof += [(r, z), (r - 0.004, z - 0.004), (r - 0.004, z - lip), (r + 0.05, z - lip - 0.002), (r + 0.05, below)]
-        lathe(f'glow-step-{i}', [(r + 0.012, z - lip - 0.004), (r + 0.030, z - lip - 0.004)], 'led', (0, CY, 0), 128, 'none')
+        lathe(f'glow-step-{i}', [(r + 0.014, z - lip - 0.0012), (r + 0.034, z - lip - 0.0012)], 'led', (0, CY, 0), 128, 'none')
         if i + 1 == len(STEPS):
             prof.append((0.0, below))
     n = len(prof)
@@ -322,6 +112,7 @@ def walls():
     fy0, fy1, fz0, fz1 = -0.55, 1.75, 0.62, 1.14
     for k, (a, b, z0, z1) in enumerate(((YB, fy0, 0, H), (fy1, YS, 0, H), (fy0, fy1, 0, fz0), (fy0, fy1, fz1, H))):
         drop(box(f'wall-right-{k}', (t, b - a, z1 - z0), (HX + t / 2 + 0.03, (a + b) / 2, (z0 + z1) / 2), 'plaster_dark', bevel=0), (1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0), (-1, 0, 0))
+        z0 = z0 or -0.02
         quad(f'wall-right-back-{k}', [(HX + 0.031, a, z0), (HX + 0.031, b, z0), (HX + 0.031, b, z1), (HX + 0.031, a, z1)], 'soot', 'none')
     box('stone-pelmet', (0.02, YS - YB, 0.16), (HX - 0.22, (YS + YB) / 2, H - 0.50), 'bronze_dark', 'detail', 0.002)
     strip('glow-right', (HX - 0.17, YB + 0.05, H - 0.44), (HX - 0.17, YS - 0.05, H - 0.44), 0.03, (0.35, 0, -1), 'led_wash')
@@ -338,6 +129,9 @@ def walls():
                 if b1 - a1 > 0.02:
                     items.append(((0.03, b1 - a1 - 0.004, z1 - z0 - 0.004), (HX + 0.015, (a1 + b1) / 2, (z0 + z1) / 2)))
     drop(boxes('stone', items, 'travertine', 'shell', 0.002, grain='z'), (1, 0, 0))
+    # (The floor carried on under the stone's bottom joint.)
+    quad('stone-foot', [(HX - 0.02, YB - 0.05, -0.003), (HX + 0.05, YB - 0.05, -0.003), (HX + 0.05, YS, -0.003), (HX - 0.02, YS, -0.003)], 'soot')
+    quad('back-foot', [(-HX - 0.05, YB - 0.05, -0.003), (HX + 0.05, YB - 0.05, -0.003), (HX + 0.05, YB + 0.02, -0.003), (-HX - 0.05, YB + 0.02, -0.003)], 'soot')
     # (the fire's box: soot-black steel, its back, sides, top and floor)
     d = 0.42
     for nm, s, at in (
@@ -367,7 +161,7 @@ def walls():
     drop(box('hearth-foot', (0.30, 6.0, 0.31), (HX - 0.15, 0.6, 0.155), 'plaster_dark', bevel=0), (1, 0, 0), (0, 0, 1), (0, 0, -1))
     strip('glow-hearth', (HX - 0.40, -2.4, 0.306), (HX - 0.40, 3.6, 0.306), 0.018, (0, 0, -1), 'led')
     # Back: plaster, a walnut library in the middle, a door to its right.
-    drop(box('wall-back', (2 * HX + 2 * t, t, H), (0, YB - t / 2, H / 2), 'plaster', bevel=0), (0, -1, 0), (0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0))
+    drop(box('wall-back', (2 * HX + 2 * t, t, H + 0.03), (0, YB - t / 2, (H + 0.03) / 2), 'plaster', bevel=0), (0, -1, 0), (0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0))
 
 
 def library():
@@ -394,7 +188,7 @@ def library():
 
     def book(cx, z, th, h, dep, lean=0.0, flat=False):
         c = rnd.randrange(64)
-        u0, v0 = (c % 8) / 8, 1 - (c // 8 + 1) / 8
+        u0, v0 = (c % 16) / 16, 1 - (c // 16 + 1) / 4
         e = 0.0025
         X, Y, Z = th / 2, dep / 2, h / 2
         M = Matrix.Translation((cx, y + 0.03 + Y + rnd.uniform(0, 0.02), z + (th / 2 if flat else Z))) @ Matrix.Rotation(lean, 4, 'Y')
@@ -407,7 +201,7 @@ def library():
             f.material_index = 0 if kind != 'p' else 1
             uv = {'s': ((1, 0), (1, 1), (0, 1), (0, 0)), 'c': ((0.02, 0.05), (0.02, 0.1), (0.05, 0.1), (0.05, 0.05)), 'p': ((0, 0), (1, 0), (1, 1), (0, 1))}[kind]
             for l, (a, b) in zip(f.loops, uv):
-                l[lay].uv = (u0 + (0.04 + 0.92 * a) / 8, v0 + (0.02 + 0.96 * b) / 8) if kind != 'p' else (a * 0.2, b * 0.2)
+                l[lay].uv = (u0 + (0.04 + 0.92 * a) / 16, v0 + (0.02 + 0.96 * b) / 4) if kind != 'p' else (a * 0.2, b * 0.2)
 
     gaps = []
     for i in range(nb):
@@ -441,7 +235,10 @@ def library():
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     finish(bm, 'books', ['books', 'paper'], 'detail', uv=False)
     for k, (cx, z, top) in enumerate(gaps):
-        vase((cx, y + 0.17, z), min(0.30, top * rnd.uniform(0.55, 0.85)), k, 'detail')
+        if k in (4, 9):
+            plants.trailing(f'shelf-{k}', (cx, y + 0.23, z), 20 + k)
+        else:
+            vase((cx, y + 0.17, z), min(0.30, top * rnd.uniform(0.55, 0.85)), k, 'detail')
     # The door.
     dx = 4.6
     box('door', (1.05, 0.045, 2.55), (dx, YB + 0.02, 1.275), 'walnut', bevel=0.003)
@@ -459,17 +256,18 @@ VASES = [
 
 def vase(at, h, k, atlas='detail'):
     p = [(r * h * 0.5, z * h) for r, z in VASES[k % len(VASES)]]
-    lathe(f'vase-{k}', p, ['ceramic', 'ceramic_dark', 'ceramic', 'brass'][k % 4] if k % 4 != 3 else 'ceramic_blue', at, 40, atlas, 60)
+    p = [p[0], *turned(p[1:], 3 if h > 0.32 else 2)]
+    lathe(f'vase-{k}', p, ['ceramic', 'ceramic_dark', 'ceramic', 'brass'][k % 4] if k % 4 != 3 else 'ceramic_blue', at, 56 if h > 0.32 else 36, atlas, 60)
 
 
 def ceiling():
     # Oak boards across, glulam beams along, both running out over the terrace.
     items = []
-    y = YB
+    y = YB - 0.1
     while y < YF + 1.7:
-        items.append(((2 * HX + 0.6, 0.196, 0.02), (0, y + 0.1, H + 0.01)))
+        items.append(((2 * HX + 0.6, 0.2, 0.02), (0, y + 0.1, H + 0.01)))
         y += 0.2
-    drop(boxes('boards', items, 'oak', 'shell', 0.005, 'x'), (0, 0, 1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))
+    drop(boxes('boards', items, 'oak', 'shell', 0.007, 'x'), (0, 0, 1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))
     items = [((0.16, YF + 1.75 - YB, 0.40), (i * BAY, (YB + YF + 1.75) / 2, H - 0.20)) for i in range(-3, 4)]
     items += [((0.10, YF + 1.75 - YB, 0.40), (s * (HX - 0.05), (YB + YF + 1.75) / 2, H - 0.20)) for s in (-1, 1)]
     drop(boxes('beams', items, 'oak_dark', 'shell', 0.006, 'y'), (0, 0, 1), (0, -1, 0))
@@ -477,7 +275,8 @@ def ceiling():
     # The ring of light over the well.
     z, r = 3.55, 2.05
     lathe('ring', [(r, z), (r, z + 0.085), (r + 0.045, z + 0.085), (r + 0.045, z), (r + 0.041, z), (r + 0.041, z + 0.008), (r + 0.004, z + 0.008), (r + 0.004, z)], 'bronze_dark', (0, CY, 0), 192, 'detail', 25, close=True)
-    lathe('glow-ring', [(r + 0.005, z + 0.007), (r + 0.040, z + 0.007)], 'ring_light', (0, CY, 0), 192, 'none')
+    # (Its diffuser stands a little proud, so from across the hall it is one unbroken line.)
+    lathe('glow-ring', [(r + 0.0045, z + 0.004), (r + 0.0045, z - 0.007), (r + 0.010, z - 0.013), (r + 0.035, z - 0.013), (r + 0.0405, z - 0.007), (r + 0.0405, z + 0.004)], 'ring_light', (0, CY, 0), 192, 'none')
     lathe('glow-ring-up', [(r + 0.040, z + 0.0855), (r + 0.005, z + 0.0855)], 'ring_up', (0, CY, 0), 192, 'none')
     for k in range(4):
         a = TAU * (k + 0.5) / 4
@@ -497,12 +296,13 @@ def glazing():
         items += [((0.13, YF - YS, 0.07), (s * HX, (YS + YF) / 2, 0.035)), ((0.13, YF - YS, 0.10), (s * HX, (YS + YF) / 2, H - 0.05))]
     boxes('mullions', items, m, 'detail', 0.003)
     bm = bmesh.new()
-    g = 0.03
+    # (Each pane goes a little way into its frame.)
+    g = 0.02
     for i in range(n):
         a, b = -HX + i * BAY + g, -HX + (i + 1) * BAY - g
         bm.faces.new([bm.verts.new(p) for p in ((a, YF, 0.07), (b, YF, 0.07), (b, YF, H - 0.10), (a, YF, H - 0.10))])
     for s in (-1, 1):
-        for a, b in ((YS + 0.06, (YS + YF) / 2 - g), ((YS + YF) / 2 + g, YF - g)):
+        for a, b in ((YS + 0.05, (YS + YF) / 2 - g), ((YS + YF) / 2 + g, YF - g)):
             bm.faces.new([bm.verts.new(p) for p in ((s * HX, a, 0.07), (s * HX, b, 0.07), (s * HX, b, H - 0.10), (s * HX, a, H - 0.10))])
     finish(bm, 'glass', 'glass', 'none')
     # The heating grille along the glass.
@@ -519,7 +319,21 @@ def terrace():
     for s in (-1, 1):
         for k in range(4):
             items.append(((w - HX - 0.076, (YF + 0.06 - YS) / 4 - 0.006, 0.04), (s * (HX + 0.07 + w) / 2, YS + (k + 0.5) * (YF + 0.06 - YS) / 4, -0.035)))
-    drop(boxes('paving', items, 'basalt', 'detail', 0.003, 'x'), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))
+        # Back along the walls, to where one can't see from inside.
+        for k in range(5):
+            items.append(((w - HX - 0.336, 1.494, 0.04), (s * (HX + 0.33 + w) / 2, YS - 1.5 * (k + 0.5), -0.035)))
+    drop(boxes('paving', items, 'paving', 'detail', 0.003, 'x'), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0))
+    # What one sees in its joints.
+    # (Not under the hall: the well goes down there.)
+    for n, x0, x1, b0 in (('front', -w - 0.05, w + 0.05, YF - 0.1), ('left', -w - 0.05, -HX - 0.04, YS - 7.5), ('right', HX + 0.04, w + 0.05, YS - 7.5)):
+        quad('under-' + n, [(x0, b0, -0.056), (x1, b0, -0.056), (x1, y1, -0.056), (x0, y1, -0.056)], 'soot')
+    # A raised bed at either end, grasses and birches in it: the terrace ends in green, not in the air.
+    for s in (-1, 1):
+        x0, x1, b0, b1 = w, w + 1.75, YS - 7.5, y1 + 0.6
+        drop(boxes('bed-edge', [((0.10, b1 - b0, 0.42), (s * (x0 + 0.05), (b0 + b1) / 2, 0.155)), ((x1 - x0, 0.10, 0.42), (s * (x0 + x1) / 2, b1 - 0.05, 0.155)), ((0.10, b1 - b0, 0.42), (s * (x1 - 0.05), (b0 + b1) / 2, 0.155))], 'paving', 'detail', 0.004, 'y'), (0, 0, -1), (s, 0, 0), (0, -1, 0))
+        quad('bed-soil', [(s * (x0 + 0.1), b0, 0.30), (s * (x1 - 0.1), b0, 0.30), (s * (x1 - 0.1), b1 - 0.1, 0.30), (s * (x0 + 0.1), b1 - 0.1, 0.30)][::s], 'soil', 'detail')
+        strip('glow-bed', (s * (x0 - 0.004), b0, -0.006), (s * (x0 - 0.004), y1, -0.006), 0.010, (-s, 0, 0.25), 'led_out')
+        plants.border('bedR' if s > 0 else 'bedL', s, x0 + 0.1, x1 - 0.1, b0, b1 - 0.1, 0.30, 4 if s > 0 else 11)
     quad('water', [(-w, y1, -0.075), (w, y1, -0.075), (w, y2, -0.075), (-w, y2, -0.075)], 'water')
     box('pool-edge', (2 * w, 0.05, 0.10), (0, y1 - 0.0, -0.07), 'bronze_dark', 'detail', 0.004)
     strip('glow-pool', (-w, y1 + 0.027, -0.05), (w, y1 + 0.027, -0.05), 0.014, (0, 1, 0), 'led_out')
@@ -532,12 +346,16 @@ def terrace():
 def tub_chair(at, turn):
     """A bouclé tub chair: a padded arc for the back, a round seat, a dark plinth."""
     bm = bmesh.new()
-    n, m = 44, 20
+    m = 20
+    # (Closer together where the arms round off at their ends.)
+    turn_ = [0.05 * (1 - math.cos(math.pi / 2 * k / 7)) for k in range(7)]
+    along = [*turn_, *[0.05 + 0.9 * k / 36 for k in range(37)], *[1 - f for f in turn_[::-1]]]
+    n = len(along) - 1
     a0, a1 = math.radians(-28), math.radians(208)
     R, T, z0, z1 = 0.375, 0.085, 0.10, 0.70
     rings = []
     for i in range(n + 1):
-        f = i / n
+        f = along[i]
         a = a0 + (a1 - a0) * f
         # The arms are lower than the back, and round off at their ends.
         side = abs(f - 0.5) * 2
@@ -549,15 +367,21 @@ def tub_chair(at, turn):
             b = TAU * j / m
             c, s = math.cos(b), math.sin(b)
             p = 2 / 3.6
-            x = T * math.copysign(abs(c) ** p, c) * (0.25 + 0.75 * k)
+            x = T * math.copysign(abs(c) ** p, c) * (0.10 + 0.90 * k)
             zc, zh = (z0 + top) / 2, (top - z0) / 2
-            z = zc + zh * math.copysign(abs(s) ** p, s) * (0.80 + 0.20 * k)
+            z = zc + zh * math.copysign(abs(s) ** p, s) * (0.76 + 0.24 * k)
             r = R + x + 0.03 * ((z - z0) / (z1 - z0))
             ring.append(bm.verts.new((r * math.cos(a), r * math.sin(a), z)))
         rings.append(ring)
-    for p, q in zip(rings, rings[1:]):
+    # Its light map chart: the padding slit along the bottom and laid flat.
+    chart = bm.loops.layers.uv.new('Light')
+    low = m * 3 // 4
+    for i, (p, q) in enumerate(zip(rings, rings[1:])):
         for j in range(m):
-            bm.faces.new((p[j], q[j], q[(j + 1) % m], p[(j + 1) % m]))
+            f = bm.faces.new((p[j], q[j], q[(j + 1) % m], p[(j + 1) % m]))
+            v = (j - low) % m
+            for l, (a, b) in zip(f.loops, ((i, v), (i + 1, v), (i + 1, v + 1), (i, v + 1))):
+                l[chart].uv = (along[a] * R * (a1 - a0), b * 1.32 / m)
     bm.faces.new(rings[0])
     bm.faces.new(rings[-1][::-1])
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
@@ -569,21 +393,34 @@ def tub_chair(at, turn):
 
 
 def furniture():
-    # By the fire: two chairs, a stone-topped table, a rug.
-    lathe('rug', [(1.55, 0.0), (1.55, 0.010), (1.535, 0.016), (0.0, 0.016)], 'carpet', (5.05, 0.75, 0.001), 96, 'detail', 40)
-    tub_chair((5.35, 1.72, 0.016), math.radians(158))
-    tub_chair((5.20, -0.30, 0.016), math.radians(28))
-    lathe('side-table', [(0.0, 0.0), (0.17, 0.0), (0.175, 0.012), (0.03, 0.022), (0.024, 0.06), (0.024, 0.44), (0.05, 0.462), (0.255, 0.462), (0.265, 0.468), (0.268, 0.480), (0.262, 0.490), (0.0, 0.490)], ['bronze_dark', 'travertine'], (5.62, 0.72, 0.016), 72, 'detail', 30, matof=lambda i: 1 if i >= 6 else 0)
-    mug((5.70, 0.80, 0.506))
-    pile((5.55, 0.63, 0.506), 0.35)
-    # Left: a leather bench, a walnut sideboard under the framed print, a lamp on it.
-    box('bench-frame', (0.52, 1.90, 0.045), (-5.05, 1.35, 0.30), 'walnut', 'detail', 0.006, grain='y')
+    # By the fire: two chairs, a stone-topped table, a rug with a bound edge and a darker border.
+    lathe('rug', [(1.40, 0.017), (0.0, 0.017)], 'carpet', (5.05, 0.75, 0.001), 128, 'detail', 40)
+    lathe('rug-border', [(1.545, 0.0), (1.552, 0.006), (1.550, 0.012), (1.540, 0.0165), (1.52, 0.0172), (1.398, 0.0172)], 'carpet_edge', (5.05, 0.75, 0.001), 128, 'detail', 60, unroll='plan')
+    # The chairs look to the fire, a little to each other; the table between them.
+    tub_chair((4.74, 1.70, 0.016), math.radians(62))
+    tub_chair((4.74, -0.22, 0.016), math.radians(117))
+    c, d = math.radians(117), 0.135
+    pillow('cushion', (0.42, 0.40, 0.15), (4.74 - d * math.sin(c), -0.22 + d * math.cos(c), 0.645), 'wool_blue', (math.radians(-17), math.radians(5), c))
+    lathe('side-table', [(0.0, 0.0), (0.17, 0.0), (0.175, 0.012), (0.03, 0.022), (0.024, 0.06), (0.024, 0.44), (0.05, 0.462), (0.255, 0.462), (0.265, 0.468), (0.268, 0.480), (0.262, 0.490), (0.0, 0.490)], ['bronze_dark', 'travertine'], (5.00, 0.74, 0.016), 72, 'detail', 30, matof=lambda i: 1 if i >= 6 else 0)
+    mug((5.08, 0.87, 0.506))
+    pile((4.92, 0.66, 0.506), 0.35)
+    lathe('dish', turned([(0.0, 0.006), (0.030, 0.006), (0.046, 0.016), (0.052, 0.022), (0.055, 0.022), (0.050, 0.010), (0.032, 0.0)], 3), 'brass', (5.145, 0.67, 0.506), 40, 'detail', 60)
+    # On the hearth: two jars at one end, books and a bowl at the other.
+    vase((HX - 0.24, 3.28, 0.41), 0.40, 0)
+    vase((HX - 0.30, 2.94, 0.41), 0.24, 3)
+    vase((HX - 0.27, -1.92, 0.41), 0.20, 2)
+    pile((HX - 0.27, -1.50, 0.41), 1.4)
+    # Left: a leather bench with a throw over its end, a walnut sideboard under the framed print, a lamp on it.
+    under = [box('bench-frame', (0.52, 1.90, 0.045), (-5.05, 1.35, 0.30), 'walnut', 'detail', 0.006, grain='y')]
     for sy in (-0.78, 0.78):
         for sx in (-0.20, 0.20):
             tube('bench-leg', [(-5.05 + sx, 1.35 + sy, 0.28), (-5.05 + sx * 1.12, 1.35 + sy * 1.04, 0.0)], 0.012, 'bronze_dark', seg=10)
     for k in range(3):
-        soft('bench-pad', (0.53, 0.625, 0.105), (-5.05, 1.35 + (k - 1) * 0.632, 0.374), 'leather', 0.18)
+        under.append(soft('bench-pad', (0.53, 0.625, 0.105), (-5.05, 1.35 + (k - 1) * 0.632, 0.374), 'leather', 0.18))
     soft('bench-bolster', (0.40, 0.20, 0.15), (-5.03, 0.62, 0.495), 'linen_dark', 0.2)
+    drape('throw', (1.12, 0.50), (-5.02, 1.98, 0.50), 'wool', math.radians(7), over=under)
+    page('sketchbook', (-5.07, 1.27, 0.437), math.radians(68), 0.15, 0.21)
+    tube('pencil', [(-4.96, 1.40, 0.4395), (-4.93, 1.56, 0.4395)], 0.0036, 'cover_c', seg=8)
     sy0, sy1 = -2.6, 0.2
     sx = -HX + 0.06 + 0.225
     box('sideboard', (0.45, sy1 - sy0, 0.50), (sx, (sy0 + sy1) / 2, 0.45), 'walnut', 'detail', 0.004, grain='y')
@@ -599,17 +436,55 @@ def furniture():
         o.data.flip_normals()
     globe_lamp((sx, sy1 - 0.42, 0.70), 0.115)
     vase((sx + 0.02, sy0 + 0.36, 0.70), 0.42, 1)
-    vase((sx - 0.02, sy0 + 0.62, 0.70), 0.26, 0)
+    plants.spray('spray', (sx + 0.02, sy0 + 0.36, 0.86), 9, 0.62, 31)
+    vase((sx - 0.02, sy0 + 0.68, 0.70), 0.26, 0)
     pile((sx, -0.95, 0.70), 0.1)
+    # A brass tray with a jug and two cups.
+    ty = -1.42
+    lathe('tray', turned([(0.0, 0.004), (0.150, 0.004), (0.160, 0.010), (0.163, 0.018), (0.166, 0.018), (0.163, 0.006), (0.152, 0.0)], 3), 'brass', (sx + 0.02, ty, 0.70), 64, 'detail', 50)
+    lathe('jug', turned([(0.0, 0.0), (0.040, 0.0), (0.050, 0.010), (0.053, 0.05), (0.040, 0.12), (0.026, 0.165), (0.027, 0.195), (0.034, 0.205), (0.031, 0.205), (0.022, 0.19), (0.020, 0.16)], 4), 'ceramic', (sx - 0.02, ty + 0.05, 0.7045), 44, 'detail', 60)
+    for cx, cy in ((0.05, -0.05), (0.075, 0.045)):
+        lathe('cup', turned([(0.0, 0.0), (0.022, 0.0), (0.030, 0.012), (0.034, 0.055), (0.035, 0.068), (0.032, 0.068), (0.030, 0.050), (0.026, 0.014), (0.0, 0.010)], 3), 'ceramic', (sx + cx, ty + cy, 0.7045), 32, 'detail', 60)
     floor_lamp((6.55, 2.75, 0))
-    # By the glass: a telescope, two olive trees.
+    plants.fig('fig', (-6.72, -3.72, 0), 1.75, 8)
+    # By the glass: a telescope, two olive trees; curtains drawn back at either end.
     telescope((-3.45, 7.35, 0), math.radians(24))
-    tree((6.45, 7.35, 0), 2.35, 3)
-    tree((-6.45, 7.45, 0), 2.75, 9)
+    plants.olive('oliveR', (6.62, 7.55, 0), 2.45, 3)
+    plants.olive('oliveL', (-6.62, 7.58, 0), 2.75, 9)
+    curtain(-1, 21)
+    curtain(1, 22)
+
+
+def curtain(side, seed):
+    """Heavy linen, drawn back: deep pleats, even at the track, looser towards the floor."""
+    r = np.random.default_rng(seed)
+    pleats, per, rows = 9, 10, 16
+    n = pleats * per + 1
+    depth = r.uniform(0.65, 1.3, pleats + 1)
+    shift = r.normal(0, 0.016, pleats + 1)
+    x, y0, long, top = side * (HX - 0.235), YS + 0.10, 0.98, H - 0.03
+    grid = []
+    for i in range(rows):
+        t = i / (rows - 1)
+        z = top + (0.022 - top) * t
+        row = []
+        for j in range(n):
+            f = j / per
+            k = min(pleats, int(f))
+            q = f - k
+            a = 0.062 * ((1 - t) + t * np.interp(f, range(pleats + 1), depth)) * (0.86 + 0.14 * math.cos(t * 5 + k))
+            s = math.sin(f * TAU)
+            wave = s * (0.80 + 0.20 * s * s) * a
+            y = y0 + long * (f / pleats) + (0.35 + 0.65 * t) * np.interp(f, range(pleats + 1), shift) - 0.013 * math.sin(f * TAU * 2) * (0.5 + 0.5 * t)
+            row.append((x + side * wave + 0.010 * t * math.sin(t * 3 + f * 0.9), y, z))
+        grid.append(row)
+    sheet('curtain', grid, 'voile', thick=0.004, smooth=85)
+    box('curtain-track', (0.030, long + 0.35, 0.022), (x, y0 + long / 2 + 0.12, H - 0.014), 'bronze_dark', 'detail', 0.002)
 
 
 def mug(at):
-    lathe('mug', [(0.0, 0.0), (0.036, 0.0), (0.040, 0.004), (0.041, 0.088), (0.039, 0.091), (0.037, 0.088), (0.036, 0.012), (0.0, 0.012)], 'ceramic_dark', at, 32, 'detail', 50)
+    lathe('mug', [(0.0, 0.0), (0.036, 0.0), (0.040, 0.004), (0.041, 0.088), (0.039, 0.091), (0.037, 0.088), (0.036, 0.012), (0.0, 0.012)], 'ceramic_dark', at, 40, 'detail', 50)
+    lathe('coffee', [(0.0365, 0.070), (0.0, 0.070)], 'coffee', at, 32, 'detail')
     pts = [(at[0] + 0.040 + 0.026 * math.sin(math.pi * k / 10), at[1], at[2] + 0.018 + 0.052 * k / 10) for k in range(11)]
     tube('mug-ear', pts, 0.0048, 'ceramic_dark', seg=8)
 
@@ -657,53 +532,6 @@ def telescope(at, turn):
     tube('scope-eye', [p(-0.62), p(-0.60), p(-0.585), p(-0.58), p(-0.43)], [0.017, 0.022, 0.022, 0.015, 0.015], 'ceramic_dark', seg=24)
     tube('scope-band', [p(-0.05), p(0.05)], 0.0385, 'ceramic_dark', seg=40)
     tube('scope-finder', [p(-0.30) + Vector((0, 0, 0.062)), p(-0.02) + Vector((0, 0, 0.062))], 0.011, 'brass', seg=16)
-
-
-def tree(at, h, seed):
-    """An olive in a stone pot: a bent stem, forking twigs, narrow leaves (lit by the app, not baked)."""
-    r = random.Random(seed)
-    x, y, z = at
-    lathe('pot', [(0.0, 0.0), (0.185, 0.0), (0.20, 0.012), (0.255, 0.44), (0.262, 0.47), (0.255, 0.48), (0.232, 0.48), (0.225, 0.42)], 'ceramic', at, 56, 'detail', 45)
-    lathe('pot-soil', [(0.229, 0.43), (0.0, 0.445)], 'soil', at, 32, 'detail', 60)
-    twigs = []
-
-    def grow(p, d, length, rad, depth):
-        pts, n = [p.copy()], 6
-        for k in range(n):
-            d = (d + Vector((r.gauss(0, 0.13), r.gauss(0, 0.13), 0.05 + r.gauss(0, 0.05)))).normalized()
-            p = p + d * length / n
-            pts.append(p.copy())
-        tube('branch', pts, [rad * (1 - 0.45 * k / n) for k in range(n + 1)], 'bark', 'detail' if depth < 2 else 'none', 8 if depth < 2 else 5, depth == 0)
-        if depth >= 2:
-            twigs.append(pts)
-        if depth < 3:
-            for _ in range(3 if depth < 2 else 3):
-                k = r.randint(3, n)
-                a = r.uniform(0, TAU)
-                side = Vector((math.cos(a), math.sin(a), r.uniform(0.1, 0.7))).normalized()
-                grow(pts[k], (d * 0.55 + side * 0.8).normalized(), length * r.uniform(0.55, 0.75), rad * 0.52, depth + 1)
-
-    grow(Vector((x, y, z + 0.43)), Vector((0.10, -0.05, 1)).normalized(), h * 0.42, 0.024, 0)
-    bm = bmesh.new()
-    lay = bm.loops.layers.uv.new('UVMap')
-    for pts in twigs:
-        for a, b in zip(pts, pts[1:]):
-            for _ in range(4):
-                p = a.lerp(b, r.random())
-                t = (b - a).normalized()
-                q = r.uniform(0, TAU)
-                u = t.cross(Vector((0.3, 0.2, 1))).normalized()
-                v = t.cross(u)
-                d = (t * 0.7 + u * math.cos(q) + v * math.sin(q)).normalized()
-                s = d.cross(Vector((r.gauss(0, 1), r.gauss(0, 1), r.gauss(0, 1)))).normalized()
-                L, W = r.uniform(0.040, 0.066), r.uniform(0.0055, 0.0085)
-                nrm = d.cross(s)
-                c = [p, p + d * L * 0.45 + s * W + nrm * 0.002, p + d * L, p + d * L * 0.45 - s * W + nrm * 0.002]
-                f = bm.faces.new([bm.verts.new(k) for k in c])
-                shade = r.random()
-                for l, uv in zip(f.loops, ((0.5, 0), (1, 0.5), (0.5, 1), (0, 0.5))):
-                    l[lay].uv = (uv[0] * 0.1 + shade * 0.9, uv[1])
-    finish(bm, 'leaves', 'leaf', 'none', uv=False)
 
 
 def build():

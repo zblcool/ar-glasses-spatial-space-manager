@@ -57,6 +57,54 @@ const clear = (page) => page.evaluate(() => {
   return +(((left - disc) * 180) / Math.PI).toFixed(1);
 });
 
+/**
+ * Look for places where one sees out through the building: from its corners and its middle, in every
+ * direction, all that is solid drawn black and what lies behind it magenta. (The glass counts as solid.)
+ */
+const holes = (page) => page.evaluate(async () => {
+  const T = await import('/@id/three');
+  const { holo, renderer: gl } = window.__vow;
+  const scene = holo.room.scene;
+  const black = [new T.MeshBasicMaterial({ color: 0, side: T.FrontSide }), new T.MeshBasicMaterial({ color: 0, side: T.DoubleSide })];
+  const was = [];
+  const wasClear = gl.getClearColor(new T.Color()).clone();
+  const wasAlpha = gl.getClearAlpha();
+  scene.traverse((m) => {
+    if (!m.isMesh) return;
+    was.push([m, m.material, m.visible]);
+    const outside = m.geometry.type === 'SphereGeometry';
+    if (outside || (m.material.blending === T.AdditiveBlending && m.material.name !== 'glass')) m.visible = false;
+    else m.material = black[m.material.side === T.DoubleSide ? 1 : 0];
+  });
+  const N = 480;
+  const t = new T.WebGLRenderTarget(N, N, { minFilter: T.NearestFilter, magFilter: T.NearestFilter });
+  const cam = new T.PerspectiveCamera(90, 1, 0.05, 200);
+  const px = new Uint8Array(N * N * 4);
+  const out = {};
+  let pictures = 0;
+  gl.setClearColor(0xff00ff, 1);
+  for (const [x, z] of [[-6.2, -6.2], [6.2, -6.2], [-6.2, 2.7], [6.2, 3.8], [0, 0]]) {
+    for (const d of [[0, 0, -1], [0, 0, 1], [1, 0, 0], [-1, 0, 0], [0, 1, 0.001], [0, -1, 0.001]]) {
+      cam.position.set(x, 1.65, z);
+      cam.lookAt(x + d[0], 1.65 + d[1], z + d[2]);
+      cam.updateMatrixWorld();
+      gl.setRenderTarget(t);
+      gl.clear();
+      gl.render(scene, cam);
+      gl.readRenderTargetPixels(t, 0, 0, N, N, px);
+      pictures++;
+      let n = 0;
+      for (let i = 0; i < px.length; i += 4) if (px[i] > 100) n++;
+      if (n) out[`${x},${z} to ${d.map(Math.round)}`] = n;
+    }
+  }
+  gl.setRenderTarget(null);
+  gl.setClearColor(wasClear, wasAlpha);
+  t.dispose();
+  for (const [m, mat, v] of was) [m.material, m.visible] = [mat, v];
+  return { pictures, out };
+});
+
 export async function room(page, r) {
   await pressUntil(page, 'b', () => !window.__vow.mine.view.external && window.__vow.holo === null, 20000);
   await page.keyboard.press('y');
@@ -409,6 +457,80 @@ export async function room(page, r) {
   await page.keyboard.up('w');
   s = await page.evaluate(() => ({ x: window.__vow.holo.stand.x, z: window.__vow.holo.stand.z }));
   r.check(Math.hypot(s.x, s.z + 3.5) > 3.15, 'W walks to the well and no further', J(s));
+
+  // What stands about the hall is walked round, not through.
+  await page.evaluate(() => window.__vow.holo.want.set(4.74, window.__vow.holo.want.y, 2.4));
+  await frames(page, 40);
+  await holdUntil(page, 'w', () => window.__vow.holo.stand.z < 1.15, 20000);
+  await page.keyboard.down('w');
+  await frames(page, 25);
+  await page.keyboard.up('w');
+  s = await page.evaluate(async () => {
+    const { STANDING } = await import('/src/scene/room/HoloRoom.ts');
+    const { x, z } = window.__vow.holo.stand;
+    return { x, z, near: Math.min(...STANDING.map(([a, b, rx, rz]) => Math.hypot((x - a) / rx, (z - b) / rz))) };
+  });
+  r.check(s.near > 0.97, 'the armchair is walked round, not through', J(s));
+
+  // The fire: its light on the stone before it comes and goes with the flames, warm.
+  await page.evaluate(() => window.__vow.holo.want.set(5.9, window.__vow.holo.want.y, 1.9));
+  await lookAt(page, -62, -28);
+  await frames(page, 40);
+  const fire = await page.evaluate(async () => {
+    const { holo } = window.__vow;
+    const u = holo.room.uniforms;
+    const seen = [];
+    for (let i = 0; i < 40; i++) {
+      await new Promise((ok) => requestAnimationFrame(ok));
+      seen.push(u.uFlicker.value.x);
+    }
+    const c = u.uMixFire.value;
+    return { low: Math.min(...seen), high: Math.max(...seen), warm: c.x / c.z };
+  });
+  const lit = async (k) => {
+    await page.evaluate((v) => {
+      const { room } = window.__vow.holo;
+      room.mixWas ??= room.mix;
+      room.mix = function () {
+        this.mixWas();
+        this.uniforms.uFlicker.value.setScalar(v);
+      };
+      room.update(0);
+    }, k);
+    return look(page, [0.3, 0.1, 0.7, 0.4]);
+  };
+  const [dim, high] = [await lit(0.5), await lit(1.5)];
+  await page.evaluate(() => {
+    const { room } = window.__vow.holo;
+    delete room.mix;
+    delete room.mixWas;
+  });
+  r.check(fire.high - fire.low > 0.02 && fire.low > 0.4 && fire.high < 1.6 && fire.warm > 5, 'the fire burns up and down', J(fire));
+  r.check(high.r > dim.r + 2 && high.r - dim.r > high.b - dim.b && !high.err, 'and the stone before it with it', J([dim, high]));
+
+  // The plants have the light of where they stand.
+  s = await page.evaluate(() => {
+    const { plants } = window.__vow.holo.room;
+    const at = (n) => plants.get(n)?.now.value[0].toArray().map((v) => +v.toFixed(4));
+    return { names: [...plants.keys()], in: at('spray'), out: at('bedL-grass') };
+  });
+  r.check(s.names.length >= 8 && s.in[0] > s.in[2] && s.out[2] > s.out[0] * 0.8 && s.in[0] > s.out[0] * 3, 'the plants: warm lamplight in the hall, the dusk on the terrace', J(s));
+
+  // No gaps in the building, and nothing over the table that shouldn't be.
+  s = await page.evaluate(async () => {
+    const T = await import('/@id/three');
+    const { TABLE } = await import('/src/scene/room/HoloRoom.ts');
+    const solid = [];
+    window.__vow.holo.room.scene.traverse((m) => m.isMesh && m.material.blending !== T.AdditiveBlending && m.geometry.type !== 'SphereGeometry' && solid.push(m));
+    const down = (x, z) => +(new T.Raycaster(new T.Vector3(x, 1.65, z), new T.Vector3(0, -1, 0)).intersectObjects(solid, false)[0]?.point.y ?? -99).toFixed(2);
+    return { top: TABLE.y, table: down(TABLE.x + 0.3, TABLE.z), well: down(TABLE.x + 1.9, TABLE.z), floor: down(0, 2) };
+  });
+  r.check(Math.abs(s.table - s.top) < 0.03 && s.well < -0.3 && Math.abs(s.floor) < 0.01, 'the well is open, the table stands in it', J(s));
+  s = await holes(page);
+  r.check(s.pictures === 30 && Object.keys(s.out).length === 0, 'from every corner, no gap in the walls, the floor or the roof', J(s));
+  await lookAt(page, 0, 2);
+  await page.evaluate(() => window.__vow.holo.want.set(0, window.__vow.holo.want.y, 0));
+  await frames(page, 40);
 
   // 3D models over the table, and back where they were.
   const home = await page.evaluate(async () => {

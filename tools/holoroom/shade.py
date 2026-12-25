@@ -139,7 +139,7 @@ def holo_light(power):
     o.visible_camera = o.visible_glossy = False
 
 
-def setup(sky='dusk', sky_strength=1.0, lamps=1.0, holo=1.0, bake=False):
+def setup(sky='dusk', sky_strength=1.0, lamps=1.0, holo=1.0, fire=1.0, bake=False):
     s = bpy.context.scene
     s.render.engine = 'CYCLES'
     s.cycles.device = 'CPU'
@@ -153,6 +153,6 @@ def setup(sky='dusk', sky_strength=1.0, lamps=1.0, holo=1.0, bake=False):
     s.view_settings.view_transform = 'AgX'
     s.view_settings.look = 'AgX - Medium High Contrast'
     s.render.use_persistent_data = True
-    materials({'lamps': lamps, 'holo': holo}, bake)
+    materials({'lamps': lamps, 'holo': holo, 'fire': fire}, bake)
     world(sky, sky_strength)
     holo_light(holo * 1.6)

@@ -6,29 +6,37 @@ import {
   LinearMipmapLinearFilter,
   Mesh,
   type MeshStandardMaterial,
+  NoBlending,
   NoColorSpace,
   PMREMGenerator,
   RepeatWrapping,
+  RGFormat,
+  RingGeometry,
   Scene,
+  ShaderMaterial,
   SphereGeometry,
   SRGBColorSpace,
   Texture,
   TextureLoader,
   Vector3,
+  Vector4,
   type WebGLRenderer,
-  type WebGLRenderTarget,
+  WebGLRenderTarget,
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { mineHost } from '../mine/host';
 import {
   type Atlas,
   bakedMaterial,
   flameMaterial,
   glassMaterial,
+  haloMaterial,
   lightMaterial,
   type LightMaps,
   type MaterialDef,
   plainMaterial,
+  plantMaterial,
   type RoomUniforms,
   shadeMaterial,
   viewMaterial,
@@ -38,8 +46,9 @@ import {
 /**
  * The holo room: a hall on an alpine terrace with a projector table sunk in its floor. Its geometry is
  * made and its light baked offline (tools/holoroom, Blender's Cycles); here the baked light is mixed
- * from its groups (the sky by dusk or day, the lamps and the fire, the projection), so the room dims
- * when the hologram comes up and glows with it. Reflections are taken from the room itself.
+ * from its groups (the sky by dusk or day, the lamps, the fire, the projection), so the room dims when
+ * the hologram comes up and glows with it, and the fire's light moves with its flames. Reflections are
+ * taken from the room itself.
  *
  * Room frame: metres, Y up, the floor at 0, the start point at the origin looking to -Z (the glass).
  */
@@ -49,21 +58,39 @@ export const TABLE = { x: 0, z: -3.5, y: -0.5, r: 1.38 };
 export const WELL_R = 3.0;
 /** Where the reflections are taken from. */
 const PROBE = new Vector3(0, 1.75, -1.6);
+/** What stands about the hall, for the viewer to walk round and not through: its middle, how far one keeps from it (x, z; m). */
+export const STANDING: [x: number, z: number, rx: number, rz: number][] = [
+  [6.62, -7.55, 1.15, 1.15],
+  [-6.62, -7.58, 1.15, 1.15],
+  [-3.45, -7.35, 0.7, 0.7],
+  [4.74, -1.7, 0.75, 0.75],
+  [4.74, 0.22, 0.75, 0.75],
+  [5.0, -0.74, 0.6, 0.6],
+  [6.55, -2.75, 0.4, 0.4],
+  [-5.05, -1.35, 0.65, 1.35],
+  [-6.72, 3.72, 0.85, 0.85],
+];
 /** Eye height over the floor, standing. */
 export const EYE_H = 1.65;
 
 export type DayTime = 'dusk' | 'day';
+/** The lights that were baked apart. */
+type LightGroup = DayTime | 'lamps' | 'fire' | 'holo';
 
 interface RoomFile {
   light: Record<string, number>;
   materials: Record<string, MaterialDef>;
+  /** The light round each plant, by group: its mean, and how much more comes from +x, +y, +z (bake.py). */
+  plants: Record<string, Record<LightGroup, number[][]>>;
 }
 
-/** How bright each light is, by time of day: the sky's light in the hall, the picture outside, the lamps. */
-const LOOK: Record<DayTime, { sky: number; view: number; lamps: number }> = {
-  dusk: { sky: 3.0, view: 1.1, lamps: 1.7 },
-  day: { sky: 2.4, view: 0.9, lamps: 0.5 },
+/** How bright each light is, by time of day: the sky's light in the hall, the picture outside, the lamps, the fire. */
+const LOOK: Record<DayTime, { sky: number; view: number; lamps: number; fire: number }> = {
+  dusk: { sky: 3.0, view: 1.1, lamps: 1.7, fire: 1.9 },
+  day: { sky: 2.4, view: 0.9, lamps: 0.5, fire: 0.8 },
 };
+/** The fire's colour (tools/holoroom/materials.py), against how much of it there is. */
+const FIRE = new Vector3(1.0, 0.36, 0.09).divideScalar(0.25 * 1.0 + 0.55 * 0.36 + 0.2 * 0.09);
 /** The projection's light, against the strength it was baked with. */
 const HOLO_GAIN = 5;
 
@@ -81,6 +108,10 @@ export class HoloRoom {
   private probe: WebGLRenderTarget | null = null;
   private readonly envUsers: MeshStandardMaterial[] = [];
   private readonly glass: Mesh[] = [];
+  /** The ring over the well as the reflections see it: wide and soft, as the picture they are taken with is too coarse for its line. */
+  private halo: Mesh | null = null;
+  private ring: Mesh | null = null;
+  private readonly plants = new Map<string, { by: Record<LightGroup, Vector3[]>; now: { value: Vector3[] } }>();
   private readonly maps = {} as Record<Atlas, LightMaps>;
   private readonly sky: Record<Atlas, Partial<Record<DayTime, Texture>>> = { shell: {}, detail: {} };
   private readonly views: Partial<Record<DayTime, Texture>> = {};
@@ -91,6 +122,7 @@ export class HoloRoom {
   private probeWait = 0;
   private lastMix = '';
   private t = 0;
+  private readonly v = new Vector3();
 
   private constructor(private readonly renderer: WebGLRenderer) {
     this.pmrem = new PMREMGenerator(renderer);
@@ -98,11 +130,14 @@ export class HoloRoom {
       uMixSky: { value: new Vector3(1, 1, 1) },
       uMixLamps: { value: new Vector3(1, 1, 1) },
       uMixHolo: { value: new Vector3() },
+      uMixFire: { value: new Vector3() },
+      uFlicker: { value: new Vector3(1, 1, 1) },
       uProbe: { value: PROBE },
       uSpecRef: { value: 0.2 },
       uTime: { value: 0 },
       tView: { value: null },
       uViewGain: { value: 1 },
+      uNight: { value: 1 },
     };
   }
 
@@ -149,6 +184,7 @@ export class HoloRoom {
     const tex: Record<string, Texture> = {};
     const lamps = {} as Record<Atlas, Texture>;
     const holo = {} as Record<Atlas, Texture>;
+    const fire = {} as Record<Atlas, Texture>;
     const [gltf] = await Promise.all([
       new GLTFLoader().loadAsync(this.url('room.glb')),
       this.skyFor(this.dayTime),
@@ -157,7 +193,11 @@ export class HoloRoom {
         this.texture(`${n}_normal.webp`, 'data').then((t) => (tex[`${n}_normal`] = t)),
         this.texture(`${n}_orm.webp`, 'data').then((t) => (tex[`${n}_orm`] = t)),
       ]),
-      ...(['shell', 'detail'] as const).flatMap((a) => [this.texture(`light-${a}-lamps.webp`, 'light').then((t) => (lamps[a] = t)), this.texture(`light-${a}-holo.webp`, 'light').then((t) => (holo[a] = t))]),
+      ...(['shell', 'detail'] as const).flatMap((a) => [
+        this.texture(`light-${a}-lamps.webp`, 'light').then((t) => (lamps[a] = t)),
+        this.texture(`light-${a}-holo.webp`, 'light').then((t) => (holo[a] = t)),
+        this.texture(`light-${a}-fire.webp`, 'light').then((t) => (fire[a] = t)),
+      ]),
     ]);
 
     const u = this.uniforms;
@@ -172,10 +212,10 @@ export class HoloRoom {
     gltf.scene.updateMatrixWorld(true);
     const meshes: Mesh[] = [];
     gltf.scene.traverse((o) => (o as Mesh).isMesh && meshes.push(o as Mesh));
-    const group = (d: MaterialDef) => (d.group === 'holo' ? u.uMixHolo : u.uMixLamps);
+    const group = (d: MaterialDef) => (d.group === 'holo' ? u.uMixHolo : d.group === 'fire' ? u.uMixFire : u.uMixLamps);
     for (const a of ['shell', 'detail'] as const) {
       const r = file.light;
-      this.maps[a] = { sky: { value: this.sky[a][this.dayTime]! }, lamps: { value: lamps[a] }, holo: { value: holo[a] }, range: { value: new Vector3(r[`${a}-${this.dayTime}`], r[`${a}-lamps`], r[`${a}-holo`]) } };
+      this.maps[a] = { sky: { value: this.sky[a][this.dayTime]! }, lamps: { value: lamps[a] }, glow: { value: pair(this.renderer, holo[a], fire[a]) }, range: { value: new Vector4(r[`${a}-${this.dayTime}`], r[`${a}-lamps`], r[`${a}-holo`], r[`${a}-fire`]) } };
     }
     const reflecting = (m: MeshStandardMaterial) => {
       this.envUsers.push(m);
@@ -187,17 +227,27 @@ export class HoloRoom {
       if (!def) throw new Error(`the room's model has a material the table lacks: ${name}`);
       const atlas: Atlas | null = m.geometry.attributes.uv1 ? (/^detail/.test(m.parent?.name ?? '') || /^detail/.test(m.name) ? 'detail' : 'shell') : null;
       m.matrixAutoUpdate = false;
-      if (name === 'glass') {
+      if (name === 'ring_light') this.ring = m;
+      const plant = /^plant-(.+?)(_\d+)?$/.exec(m.parent?.name.startsWith('plant-') ? m.parent.name : m.name)?.[1];
+      if (plant) {
+        m.material = reflecting(plantMaterial(name, def, u, this.plantLight(plant), env, plant.startsWith('bed')));
+        // (Stirred by the air, it leaves the box it was made in.)
+        m.geometry.computeBoundingSphere();
+        m.geometry.boundingSphere!.radius += 0.2 / m.matrixWorld.getMaxScaleOnAxis();
+      } else if (name === 'glass') {
         m.material = reflecting(glassMaterial(u, env));
         m.renderOrder = 20;
         this.glass.push(m);
       } else if (name === 'water') m.material = waterMaterial(u);
       else if (name === 'shade' || name === 'shade_linen') m.material = shadeMaterial(def, group(def), name === 'shade' ? 5 : 3.2);
-      else if (def.light) m.material = lightMaterial(def, group(def), name.startsWith('ring') ? 4.5 : name === 'fire' ? 3 : def.group === 'holo' ? 3 / HOLO_GAIN : 5);
+      else if (def.light) m.material = lightMaterial(def, group(def), name.startsWith('ring') ? 4.5 : name === 'fire' ? 0.8 : def.group === 'holo' ? 3 / HOLO_GAIN : 5);
       else if (atlas) m.material = reflecting(bakedMaterial(name, def, tex, this.maps[atlas], u, env));
       else m.material = reflecting(plainMaterial(name, def, tex, u, env));
     }
 
+    this.halo = new Mesh(new RingGeometry(1.87, 2.275, 96, 2).rotateX(Math.PI / 2).translate(0, 3.54, TABLE.z), haloMaterial(file.materials.ring_light, u, 2.0725, 0.07, 1.5));
+    this.halo.visible = false;
+    this.scene.add(this.halo);
     const view = new Mesh(new SphereGeometry(1, 48, 32), viewMaterial(u));
     view.frustumCulled = false;
     view.renderOrder = 10;
@@ -206,6 +256,20 @@ export class HoloRoom {
     flames.renderOrder = 30;
     this.scene.add(flames);
     this.mix();
+  }
+
+  /** The light round a plant, mixed anew each frame. */
+  private plantLight(name: string): { value: Vector3[] } {
+    const known = this.plants.get(name);
+    if (known) return known.now;
+    const at = this.file.plants[name];
+    if (!at) throw new Error(`the room's table lacks the light round a plant: ${name}`);
+    const by = Object.fromEntries(Object.entries(at).map(([g, v]) => [g, v.map((c) => new Vector3(...(c as [number, number, number])))])) as Record<LightGroup, Vector3[]>;
+    // The projection and the fire have one colour each, which the mix brings: how much of it is what counts.
+    for (const g of ['holo', 'fire'] as const) for (const v of by[g]) v.setScalar(v.dot(MUCH));
+    const now = { value: [0, 1, 2, 3].map(() => new Vector3()) };
+    this.plants.set(name, { by, now });
+    return now;
   }
 
   /** Another time of day (its maps are loaded first; the room stays as it was till then). */
@@ -228,6 +292,19 @@ export class HoloRoom {
     u.uMixSky.value.setScalar(l.sky);
     u.uMixLamps.value.setScalar(lamps);
     u.uMixHolo.value.copy(this.holoTint).multiplyScalar(h * HOLO_GAIN);
+    // The fire doesn't dim with the lamps, but the eye opens to the hologram less than to it.
+    u.uMixFire.value.copy(FIRE).multiplyScalar(l.fire * (1 - 0.25 * h));
+    u.uFlicker.value.set(burn(this.t, 0), burn(this.t, 1), burn(this.t, 2));
+    u.uNight.value = this.dayTime === 'dusk' ? 1 : 0;
+    const lick = (u.uFlicker.value.x + u.uFlicker.value.y + u.uFlicker.value.z) / 3;
+    for (const p of this.plants.values()) {
+      for (const [i, v] of p.now.value.entries()) {
+        v.copy(p.by[this.dayTime][i]).multiplyScalar(l.sky);
+        v.addScaledVector(p.by.lamps[i], lamps);
+        v.addScaledVector(this.v.copy(p.by.holo[i]).multiply(u.uMixHolo.value), 1);
+        v.addScaledVector(this.v.copy(p.by.fire[i]).multiply(u.uMixFire.value), lick);
+      }
+    }
     u.uViewGain.value = l.view;
     u.uSpecRef.value = 0.10 + 0.22 * lamps + (this.dayTime === 'day' ? 0.4 : 0);
     this.lastMix = `${this.dayTime} ${lamps.toFixed(2)} ${h.toFixed(1)}`;
@@ -246,9 +323,14 @@ export class HoloRoom {
   private reflect(): void {
     this.probedAt = this.lastMix;
     this.probeWait = 0.35;
-    for (const g of this.glass) g.visible = false;
+    const swap = (on: boolean) => {
+      for (const g of this.glass) g.visible = !on;
+      if (this.ring) this.ring.visible = !on;
+      if (this.halo) this.halo.visible = on;
+    };
+    swap(true);
     const next = this.pmrem.fromScene(this.scene, 0, 0.05, 200, { size: 256, position: PROBE });
-    for (const g of this.glass) g.visible = true;
+    swap(false);
     const old = this.probe;
     this.probe = next;
     for (const m of this.envUsers) m.envMap = next.texture;
@@ -259,6 +341,48 @@ export class HoloRoom {
   get environment(): Texture | null {
     return this.probe?.texture ?? null;
   }
+}
+
+/** How much light a colour is. */
+const MUCH = new Vector3(0.25, 0.55, 0.2);
+
+/** How high one part of the fire burns at a time: a slow swell, and the lick of the flames over it. */
+function burn(t: number, part: number): number {
+  const n = (x: number) => {
+    const i = Math.floor(x);
+    const f = x - i;
+    const h = (k: number) => {
+      const s = Math.sin((k + part * 57.3) * 127.1) * 43758.5453;
+      return s - Math.floor(s) - 0.5;
+    };
+    return h(i) + (h(i + 1) - h(i)) * f * f * (3 - 2 * f);
+  };
+  return 1 + 0.3 * n(t * 0.9) + 0.34 * n(t * 3.1 + 9) + 0.16 * n(t * 7.3 + 31);
+}
+
+/** Two light maps of one colour each in one texture: the first in its red, the second in its green. */
+function pair(renderer: WebGLRenderer, a: Texture, b: Texture): Texture {
+  const im = a.image as { width: number; height: number };
+  const to = new WebGLRenderTarget(im.width, im.height, { format: RGFormat, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter });
+  const quad = new FullScreenQuad(
+    new ShaderMaterial({
+      uniforms: { a: { value: a }, b: { value: b } },
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: 'varying vec2 vUv; uniform sampler2D a; uniform sampler2D b; void main() { gl_FragColor = vec4(texture2D(a, vUv).g, texture2D(b, vUv).g, 0.0, 1.0); }',
+      depthTest: false,
+      depthWrite: false,
+      blending: NoBlending,
+    }),
+  );
+  const was = renderer.getRenderTarget();
+  renderer.setRenderTarget(to);
+  quad.render(renderer);
+  renderer.setRenderTarget(was);
+  (quad.material as ShaderMaterial).dispose();
+  quad.dispose();
+  a.dispose();
+  b.dispose();
+  return to.texture;
 }
 
 /** Half the picture's size, for a phone-class GPU. */
