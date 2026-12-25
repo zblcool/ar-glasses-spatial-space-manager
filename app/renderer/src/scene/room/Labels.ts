@@ -5,10 +5,16 @@ import { type HoloTable, KINDS } from './HoloTable';
 
 /** The machines' name tags over the hologram, each on a thin line down to its machine; the same size to the eye at any distance. */
 
-const W = 336;
+const W = 352;
 const H = 96;
+/** A tag of one line: a machine standing still while the whole pit is shown. */
+const H1 = 54;
 /** A tag's height to the eye (radians), and how far over its machine it floats (m of the room). */
 const TALL = 0.029;
+/** Half the room kept clear round each machine, so no tag covers it (radians). */
+const CLEAR = 0.008;
+/** From this scale on (mine metres to one of the room) idle machines have the small tags. */
+const SMALL_FROM = 110;
 const FLOAT = 0.10;
 const MAX = 14;
 
@@ -19,8 +25,15 @@ interface Tag {
   at: Vector3;
   x: number;
   y: number;
+  /** Its place over its machine, before it makes room for others (radians), and the side it is put to: -1, 0 or 1. */
+  x0: number;
+  y0: number;
+  side: number;
   d: number;
   id: string;
+  /** One line, and its height to the eye (radians). */
+  small: boolean;
+  tall: number;
 }
 
 const turn = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -33,6 +46,13 @@ export class Labels {
   private readonly pos = new Float32Array(MAX * 6);
   private readonly order: Tag[] = [];
   private hot: string | null = null;
+  /** How large they are to the eye (1: as on a monitor). */
+  size = 1;
+  /** How far off the tag is that pick() found, or 0: it found the machine itself. */
+  tagAt = 0;
+  /** How far each tag is moved aside and up now (radians), and the side it was put on, by machine: it glides there rather than jumps. */
+  private readonly moved = new Map<string, { x: number; y: number; side: number }>();
+  private readonly spots: Array<{ x: number; y: number }> = [];
   private readonly v = new Vector3();
   private readonly foot = new Vector3();
 
@@ -56,17 +76,22 @@ export class Labels {
       sprite.renderOrder = 2;
       sprite.center.set(0.5, 0);
       this.group.add(sprite);
-      t = this.tags[i] = { sprite, key: '', at: new Vector3(), x: 0, y: 0, d: 1, id: '' };
+      t = this.tags[i] = { sprite, key: '', at: new Vector3(), x: 0, y: 0, x0: 0, y0: 0, side: 0, d: 1, id: '', small: false, tall: TALL };
     }
     return t;
   }
 
   /** Once a frame: a tag for each machine on the disc. `eye`: the viewer (room frame). */
-  update(table: HoloTable, eye: Vector3): void {
+  update(dt: number, table: HoloTable, eye: Vector3): void {
     const up = table.on && table.show > 0.92;
     this.group.visible = up;
-    if (!up) return;
+    if (!up) {
+      this.moved.clear();
+      return;
+    }
     let n = 0;
+    const tallest = TALL * this.size;
+    this.spots.length = 0;
     for (let i = 0; i < table.unitCount && n < MAX; i++) {
       const u = table.units[i];
       if (!table.covers(u.x, u.z)) continue;
@@ -75,33 +100,55 @@ export class Labels {
       t.at.copy(this.foot);
       t.at.y += FLOAT;
       t.id = u.id;
+      this.v.copy(this.foot).sub(eye);
+      this.spots.push({ x: Math.atan2(this.v.x, -this.v.z), y: Math.asin(this.v.y / this.v.length()) });
+      const held = table.followed === u.id;
+      t.small = table.scale > SMALL_FROM && !held && this.hot !== u.id && u.speed < 0.2 && /parked|standing by|idl/.test(u.state);
+      t.tall = tallest * (t.small ? H1 / H : 1);
       this.v.copy(t.at).sub(eye);
       t.d = this.v.length();
       t.x = Math.atan2(this.v.x, -this.v.z);
       t.y = Math.asin(this.v.y / t.d);
-      this.draw(t, u, table.followed === u.id);
+      this.draw(t, u, held);
       this.pos.set([this.foot.x, this.foot.y, this.foot.z], n * 6);
       n++;
     }
-    // Tags that would cover each other are moved up, the lower ones staying where they are.
+    // Tags that would cover each other, or a machine, are put to one side of their line or moved up, whichever is less; the lower ones first.
     this.order.length = 0;
     for (let i = 0; i < n; i++) this.order.push(this.tags[i]);
     this.order.sort((a, b) => a.y - b.y);
-    const [wide, tall] = [(TALL * W) / H, TALL * 1.08];
+    const wide = (tallest * W) / H;
+    const gap = tallest * 0.08;
     for (const [i, t] of this.order.entries()) {
-      for (let again = 0; again < n; again++) {
-        const o = this.order.find((o, j) => j < i && Math.abs(turn(o.x - t.x)) * Math.cos(t.y) < wide * 1.02 && Math.abs(o.y - t.y) < tall - 1e-4);
-        if (!o) break;
-        t.y = o.y + tall;
+      [t.x0, t.y0] = [t.x, t.y];
+      const was = this.moved.get(t.id)?.side ?? 0;
+      let least = Infinity;
+      for (const side of [0, -1, 1]) {
+        const x = t.x0 + (side * wide * 0.44) / Math.cos(t.y0);
+        const y = this.clear(i, x, t.y0, t.tall, wide, gap);
+        // (It keeps the side it is on unless another is clearly better, so it doesn't go to and fro.)
+        const cost = y - t.y0 + Math.abs(side) * tallest * 0.3 - (side === was ? tallest * 0.35 : 0);
+        if (cost < least) {
+          least = cost;
+          [t.x, t.y, t.side] = [x, y, side];
+        }
       }
     }
     for (let i = 0; i < n; i++) {
       const t = this.tags[i];
+      const k = 1 - Math.exp(-dt * 7);
+      const [dx, dy] = [t.x - t.x0, t.y - t.y0];
+      let w = this.moved.get(t.id);
+      if (!w) this.moved.set(t.id, (w = { x: dx, y: dy, side: t.side }));
+      w.x += (dx - w.x) * k;
+      w.y += (dy - w.y) * k;
+      w.side = t.side;
+      [t.x, t.y] = [t.x0 + w.x, t.y0 + w.y];
       const lit = this.hot === t.id || table.followed === t.id;
-      const h = TALL * t.d * (lit ? 1.12 : 1);
+      const h = t.tall * t.d * (lit ? 1.12 : 1);
       t.at.set(Math.sin(t.x) * Math.cos(t.y), Math.sin(t.y), -Math.cos(t.x) * Math.cos(t.y)).multiplyScalar(t.d).add(eye);
       t.sprite.position.copy(t.at);
-      t.sprite.scale.set((h * W) / H, h, 1);
+      t.sprite.scale.set((h * W) / (t.small ? H1 : H), h, 1);
       t.sprite.visible = true;
       t.sprite.material.opacity = lit ? 1 : 0.88;
       this.pos.set([t.at.x, t.at.y, t.at.z], i * 6 + 3);
@@ -111,62 +158,93 @@ export class Labels {
     this.lines.geometry.attributes.position.needsUpdate = true;
   }
 
+  /** The lowest place from y up where a tag at x covers neither the tags already placed (the first `placed` of the order) nor a machine. */
+  private clear(placed: number, x: number, y: number, tall: number, wide: number, gap: number): number {
+    const beside = (at: number, w: number) => Math.abs(turn(at - x)) * Math.cos(y) >= w;
+    for (let again = 0; again < MAX * 2; again++) {
+      const o = this.order.find((o, j) => j < placed && !beside(o.x, wide * 1.02) && y < o.y + o.tall + gap - 1e-4 && o.y < y + tall + gap - 1e-4);
+      const m = o ? null : this.spots.find((m) => !beside(m.x, wide / 2 + CLEAR) && y < m.y + CLEAR - 1e-4 && m.y - CLEAR < y + tall - 1e-4);
+      if (o) y = o.y + o.tall + gap;
+      else if (m) y = m.y + CLEAR;
+      else break;
+    }
+    return y;
+  }
+
   private draw(t: Tag, u: FleetUnit, held: boolean): void {
     const state = u.speed > 0.2 ? `${u.state} · ${Math.round(u.speed * 3.6)} km/h` : u.state;
     const load = Math.round(u.load * 20);
-    const key = `${u.name}|${state}|${load}|${held}`;
+    const key = `${u.name}|${state}|${load}|${held}|${t.small}`;
     if (t.key === key) return;
     t.key = key;
     const map = t.sprite.material.map as CanvasTexture;
     const g = (map.image as HTMLCanvasElement).getContext('2d')!;
+    const h = t.small ? H1 : H;
+    // (The small one is drawn in the picture's upper part, and only that is shown.)
+    map.repeat.set(1, h / H);
+    map.offset.set(0, 1 - h / H);
     g.clearRect(0, 0, W, H);
-    roundRect(g, 3, 3, W - 6, H - 6, 18);
+    roundRect(g, 3, 3, W - 6, h - 6, t.small ? 14 : 18);
     g.fillStyle = held ? 'rgba(10,52,66,0.90)' : 'rgba(6,18,26,0.78)';
     g.fill();
     g.lineWidth = held ? 4 : 2;
-    g.strokeStyle = held ? '#8ff0ff' : 'rgba(127,230,255,0.45)';
+    g.strokeStyle = held ? '#8ff0ff' : `rgba(127,230,255,${t.small ? 0.3 : 0.45})`;
     g.stroke();
     g.fillStyle = KINDS[u.kind].colour;
-    roundRect(g, 16, 18, 8, H - 36, 4);
+    roundRect(g, 15, t.small ? 14 : 18, 8, h - (t.small ? 28 : 36), 4);
     g.fill();
     g.textBaseline = 'alphabetic';
-    g.fillStyle = '#f2fbff';
-    g.font = `600 32px ${UI_FONT}`;
-    g.fillText(u.name, 38, 43);
-    g.fillStyle = 'rgba(200,236,246,0.82)';
-    g.font = `400 25px ${UI_FONT}`;
-    g.fillText(state, 38, 75, u.kind === 'truck' ? 212 : 270);
-    if (u.kind === 'truck') {
-      // How full its body is.
-      g.fillStyle = 'rgba(255,255,255,0.16)';
-      roundRect(g, W - 72, 56, 50, 12, 6);
-      g.fill();
-      if (load > 0) {
-        g.fillStyle = '#ffb84d';
-        roundRect(g, W - 72, 56, Math.max(12, 2.5 * load), 12, 6);
+    if (t.small) {
+      g.fillStyle = 'rgba(242,251,255,0.92)';
+      g.font = `600 27px ${UI_FONT}`;
+      g.fillText(u.name, 36, 37);
+      const at = 36 + g.measureText(u.name).width + 12;
+      g.fillStyle = 'rgba(200,236,246,0.75)';
+      g.font = `400 25px ${UI_FONT}`;
+      g.fillText(state, at, 37, W - at - 16);
+    } else {
+      g.fillStyle = '#f2fbff';
+      g.font = `600 35px ${UI_FONT}`;
+      g.fillText(u.name, 36, 43, W - 36 - (u.kind === 'truck' ? 84 : 18));
+      g.fillStyle = 'rgba(206,240,250,0.92)';
+      g.font = `400 29px ${UI_FONT}`;
+      g.fillText(state, 36, 78, W - 54);
+      if (u.kind === 'truck') {
+        // How full its body is.
+        g.fillStyle = 'rgba(255,255,255,0.20)';
+        roundRect(g, W - 72, 25, 52, 13, 6.5);
         g.fill();
+        if (load > 0) {
+          g.fillStyle = '#ffb84d';
+          roundRect(g, W - 72, 25, Math.max(13, 2.6 * load), 13, 6.5);
+          g.fill();
+        }
       }
     }
     map.needsUpdate = true;
   }
 
-  /** The machine whose tag or body a ray (room frame) points at, or null. */
-  pick(ray: Ray): string | null {
+  /** The machine whose tag or body a ray (room frame) points at, or null. `coarse`: aimed by hand or head, so from a little further off. */
+  pick(ray: Ray, coarse = false): string | null {
+    this.tagAt = 0;
     if (!this.group.visible) return null;
     let best: string | null = null;
     let near = 1;
+    const loose = coarse ? 0.012 : 0;
     const rx = Math.atan2(ray.direction.x, -ray.direction.z);
     const ry = Math.asin(ray.direction.y);
     for (const [i, t] of this.tags.entries()) {
       if (!t.sprite.visible) continue;
-      const tag = Math.max((Math.abs(turn(t.x - rx)) * Math.cos(ry)) / (TALL * (W / H) * 0.52), Math.abs(ry - t.y - TALL / 2) / (TALL * 0.56));
+      const wide = TALL * this.size * (W / H);
+      const tag = Math.max((Math.abs(turn(t.x - rx)) * Math.cos(ry)) / (wide * 0.52 + loose), Math.abs(ry - t.y - t.tall / 2) / (t.tall * 0.56 + loose * 0.6));
       // The machine: a round spot at its line's foot.
       this.v.fromArray(this.pos, i * 6).sub(ray.origin);
-      const body = this.v.angleTo(ray.direction) / 0.014;
+      const body = this.v.angleTo(ray.direction) / (0.014 + loose);
       const s = Math.min(tag, body);
       if (s < near) {
         near = s;
         best = t.id;
+        this.tagAt = tag <= body ? t.d : 0;
       }
     }
     return best;

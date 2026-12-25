@@ -24,6 +24,20 @@ const STORE = 'vow.room';
 /** Walking pace (m/s), and how near the walls and the well one may go (m). */
 const PACE = 1.7;
 const WALLS = { x: 6.3, z0: -8.0, z1: 3.9 };
+/**
+ * How the hologram stands and how far back one starts, by how much the display shows at once.
+ * Glasses show 29 degrees of height: there it is lifted and leans more, and one starts further
+ * back, so that nearly all of it is in the picture with the head a little (some 10 degrees) down.
+ */
+const STANDS = {
+  wide: { tilt: 20, lift: 0.72, z: 0 },
+  narrow: { tilt: 25, lift: 1.1, z: 0.85 },
+};
+/** Vertical field of view (degrees) under which a display counts as narrow. */
+const NARROW_FOV = 40;
+/** Turning by hand: how far the hologram turns, tilts (degrees) and slides (m, at the disc) for a radian of the pointer's way as the eye sees it. */
+const TURN_GAIN = 3.2;
+const TILT_GAIN = 90;
 const HELD = new Set(['w', 'a', 's', 'd', 'i', 'k', 'j', 'l', 'z']);
 
 /**
@@ -39,11 +53,14 @@ export class RoomMode {
   /** Where the viewer's start point stands in the room (m; the head moves from there). */
   readonly stand = new Vector3(0, EYE_H, 0);
   private readonly want = new Vector3(0, EYE_H, 0);
+  private narrow = false;
+  private walked = false;
   private shown = false;
   private readonly held = new Set<string>();
   private shift = false;
   private readonly ray = new Ray();
   private readonly eye = new Vector3();
+  private readonly v = new Vector3();
   private readonly kept: Kept;
   private greeted = false;
   private attached: MineScene | null = null;
@@ -126,9 +143,27 @@ export class RoomMode {
     this.hooks.toast(s === 'laser' ? 'Hologram: laser lines, contours every 5 m' : 'Hologram: as it is');
   }
 
+  /** Is the display's view narrow (the glasses)? */
+  get onGlasses(): boolean {
+    return this.narrow;
+  }
+
+  /** Stand and hold the hologram as suits the display: where one has walked or set it oneself, that stays, unless `again`. */
+  private settle(again = false): void {
+    const s = this.narrow ? STANDS.narrow : STANDS.wide;
+    this.table.setHome(s.tilt, s.lift, again);
+    this.labels.size = this.narrow ? 1.1 : 1;
+    if (again) this.walked = false;
+    if (!this.walked) this.want.set(0, EYE_H, s.z);
+  }
+
   /** Once a frame, before the mine's update. */
   update(dt: number, head: PerspectiveCamera): void {
     if (!this.shown) return;
+    if (head.fov < NARROW_FOV !== this.narrow) {
+      this.narrow = !this.narrow;
+      this.settle();
+    }
     this.move(dt, head);
     const m = this.pass.roomFromHead.makeTranslation(this.stand.x, this.stand.y, this.stand.z);
     this.table.update(dt, head.position, m);
@@ -142,7 +177,7 @@ export class RoomMode {
     tint.z += ((real ? 0.7 : 1.3) - tint.z) * k;
     this.room.holo += (up - this.room.holo) * (1 - Math.exp(-dt * 2.4));
     this.room.update(dt);
-    this.labels.update(this.table, this.eye.copy(head.position).applyMatrix4(m));
+    this.labels.update(dt, this.table, this.eye.copy(head.position).applyMatrix4(m));
   }
 
   /** Held keys: walking (towards where one looks), and the table's. */
@@ -151,6 +186,7 @@ export class RoomMode {
     const fwd = on('w') - on('s');
     const side = on('d') - on('a');
     if (fwd || side) {
+      this.walked = true;
       const e = head.matrixWorld.elements;
       const l = Math.hypot(e[8], e[10]) || 1;
       const [fx, fz] = [-e[8] / l, -e[10] / l];
@@ -203,10 +239,12 @@ export class RoomMode {
     this.held.delete(e.key.toLowerCase());
   };
 
-  /** The whole pit again, and the viewer back where they came in. */
+  /** The whole pit again, and the viewer back where they came in; a second time, its height and tilt too. */
   whole(): void {
+    const again = this.table.isWhole;
     this.table.whole();
-    this.want.set(0, EYE_H, 0);
+    this.walked = false;
+    this.settle(again);
   }
 
   /** Go through the machines at work. */
@@ -230,24 +268,27 @@ export class RoomMode {
   }
 
   /** Is the pointer on what the table shows? The point (viewer's frame), for the cursor. */
-  over(ray: Ray): Vector3 | null {
+  over(ray: Ray, coarse: boolean): Vector3 | null {
     if (!this.shown || this.content !== 'mine') return null;
     const r = this.toRoom(ray);
-    const id = this.labels.pick(r);
+    const id = this.labels.pick(r, coarse);
     this.labels.hover(id);
+    // (On a tag, at the tag's own distance: else each eye sees the cursor beside it.)
+    if (id && this.labels.tagAt > 0) return r.at(this.labels.tagAt, new Vector3()).sub(this.stand);
     const at = this.table.hit(r);
     if (at) return at.applyMatrix4(this.table.roomFromDisc).sub(this.stand);
-    return id ? r.at(3, new Vector3()).sub(this.stand) : null;
+    return id ? r.at(this.eye.distanceTo(this.v.set(TABLE.x, TABLE.y + 1, TABLE.z)), new Vector3()).sub(this.stand) : null;
   }
 
-  /** Dragged by (dx, dy) pixels: it turns and tilts, or (`slide`) the ground moves under the disc. */
-  drag(dx: number, dy: number, slide: boolean): void {
+  /** Dragged so far to the right and down (radians, as the eye sees it): its near side goes along and it tilts, or (`slide`) the ground moves under the disc. */
+  drag(right: number, down: number, slide: boolean): void {
     if (slide) {
-      // Along what the viewer sees as right and near.
+      // Along what the viewer sees as right and near: the ground stays under the pointer (a step down the picture is a longer one over the ground).
       const a = Math.atan2(this.eye.x - TABLE.x, this.eye.z - TABLE.z);
-      const [x, z] = [dx * 0.0032, dy * 0.0032];
+      const far = Math.hypot(this.eye.x - TABLE.x, this.eye.z - TABLE.z);
+      const [x, z] = [right * far, down * far * 1.6];
       this.table.pan(Math.cos(a) * x + Math.sin(a) * z, -Math.sin(a) * x + Math.cos(a) * z);
-    } else this.table.turn(dx * 0.0052, dy * 0.12);
+    } else this.table.turn(-right * TURN_GAIN, down * TILT_GAIN);
   }
 
   zoom(k: number, ray: Ray | null): void {
@@ -255,8 +296,8 @@ export class RoomMode {
     this.table.zoom(k, at);
   }
 
-  click(ray: Ray): void {
-    const id = this.labels.pick(this.toRoom(ray));
+  click(ray: Ray, coarse: boolean): void {
+    const id = this.labels.pick(this.toRoom(ray), coarse);
     if (id) this.stay(id);
   }
 

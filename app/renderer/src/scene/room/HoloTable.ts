@@ -67,6 +67,9 @@ export class HoloTable {
   /** Where it is, and where it is going (it eases there). */
   private readonly now = { x: 0, z: PZ, yaw: 0.55, scale: WHOLE * 1.6, tilt: 20, lift: 0.4, y: -80 };
   private readonly want = { x: 0, z: PZ, yaw: 0.55, scale: WHOLE, tilt: 20, lift: 0.72 };
+  /** Has someone set its tilt, its height themselves? And since when it was last turned (s). */
+  private readonly own = { tilt: false, lift: false };
+  private sinceTurned = 9;
   /** Which way the tilt leans: towards the viewer. */
   private lean = 0;
   private wave = 0;
@@ -164,6 +167,18 @@ export class HoloTable {
     Object.assign(this.want, { x: 0, z: PZ, scale: WHOLE });
   }
 
+  /** Is the whole pit shown, as whole() leaves it? */
+  get isWhole(): boolean {
+    return !this.followed && this.want.scale === WHOLE && this.want.x === 0 && this.want.z === PZ;
+  }
+
+  /** The tilt (degrees) and height (m over the table) it stands at by itself. Where someone has set their own, that is kept, unless `again`. */
+  setHome(tilt: number, lift: number, again = false): void {
+    if (again) this.own.tilt = this.own.lift = false;
+    if (!this.own.tilt) this.want.tilt = tilt;
+    if (!this.own.lift) this.want.lift = lift;
+  }
+
   /** Bring a machine to the middle, close, and stay with it. */
   follow(id: string): FleetUnit | null {
     const u = this.unit(id);
@@ -178,13 +193,17 @@ export class HoloTable {
     return null;
   }
 
+  /** By so many radians (its near side goes to the left) and degrees (its near side goes down). */
   turn(yaw: number, tilt: number): void {
     this.idle = 0;
+    this.sinceTurned = 0;
+    if (tilt) this.own.tilt = true;
     this.want.yaw += yaw;
     this.want.tilt = clamp(this.want.tilt + tilt, TILTS[0], TILTS[1]);
   }
 
   raiseBy(m: number): void {
+    this.own.lift = true;
     this.want.lift = clamp(this.want.lift + m, LIFTS[0], LIFTS[1]);
   }
 
@@ -250,9 +269,12 @@ export class HoloTable {
     }
     n.x += (w.x - n.x) * k;
     n.z += (w.z - n.z) * k;
-    n.yaw += (w.yaw - n.yaw) * k;
+    // (In the hand it follows at once; let go, it comes to rest gently.)
+    this.sinceTurned += dt;
+    const kt = this.sinceTurned < 0.25 ? 1 - Math.exp(-dt * 16) : k;
+    n.yaw += (w.yaw - n.yaw) * kt;
     n.scale *= Math.pow(w.scale / n.scale, k);
-    n.tilt += (w.tilt - n.tilt) * k;
+    n.tilt += (w.tilt - n.tilt) * kt;
     n.lift += (w.lift - n.lift) * k;
     const mine = this.mine;
     if (mine) this.unitCount = mine.fleet(this.units);

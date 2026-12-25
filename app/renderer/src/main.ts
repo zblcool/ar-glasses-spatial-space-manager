@@ -746,6 +746,7 @@ async function boot() {
     const withRoom = roomShown();
     holo?.setShown(withRoom, withRoom ? mine : null);
     interaction.stage = withRoom ? holo : null;
+    hud.setDistance(withRoom ? 2.6 : null);
     // (On the room's table the mine runs by itself: its keys and pedals are the cab's.)
     const mineOnTable = withRoom && !!mine && holo!.wantsMine;
     mine?.setShown(withMine || mineOnTable, withMine);

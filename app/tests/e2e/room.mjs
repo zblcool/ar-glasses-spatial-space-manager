@@ -125,6 +125,145 @@ export async function room(page, r) {
   await press(page, 'g');
   await frames(page, 4);
 
+  // Dragged to the right, its near side goes to the right, with the pointer.
+  const near = () => page.evaluate(() => {
+    const { holo, camera } = window.__vow;
+    const t = holo.table;
+    const V = camera.position.clone();
+    // A point of the mine's ground at the disc's near side (kept from the first call on).
+    const p = (window.__near ??= V.clone().set(0, 0, 0.9).applyMatrix4(t.mineFromDisc));
+    return t.toRoom(p.x, p.y, p.z, V).sub(holo.stand).project(camera).x;
+  });
+  const x0 = await near();
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 40, at.y, { steps: 3 });
+  await frames(page, 2);
+  await page.mouse.up();
+  await frames(page, 3);
+  const x1 = await near();
+  r.check(x1 > x0 + 0.02, 'dragged to the right, its near side goes to the right', J({ x0, x1 }));
+
+  // On the glasses (29 degrees): lifted and further off, all of it in the picture; no tag over a machine or another tag.
+  await press(page, 'g');
+  await press(page, 'g');
+  const glasses = await page.evaluate(async () => {
+    const { holo, camera } = window.__vow;
+    const wait = (n) => new Promise((ok) => { const f = () => (n-- > 0 ? requestAnimationFrame(f) : ok()); f(); });
+    const t = holo.table;
+    const old = camera.fov;
+    camera.fov = 29;
+    camera.updateProjectionMatrix();
+    window.__vow.mock.pitch = -9;
+    await wait(2);
+    const home = { stand: holo.want.z, tilt: t.pose.tilt, lift: t.pose.lift, on: holo.onGlasses };
+    // (There at once, not in a second or two.)
+    for (const k of ['tilt', 'lift', 'scale', 'x', 'z', 'yaw']) t.now[k] = t.want[k];
+    holo.stand.copy(holo.want);
+    holo.labels.moved.clear();
+    await wait(3);
+    camera.updateMatrixWorld();
+    const V = camera.position.clone();
+    let out = 0;
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const [x, z] = [1.3 * Math.cos(a), 1.3 * Math.sin(a)];
+      V.set(x, t.heightAt(x, z), z).applyMatrix4(t.roomFromDisc).sub(holo.stand).project(camera);
+      if (Math.abs(V.x) > 1 || Math.abs(V.y) > 1) out++;
+    }
+    const L = holo.labels;
+    const tags = L.tags.filter((g) => g.sprite.visible).map((g) => ({ id: g.id, x: g.x0 + (g.side * 0.44 * 0.029 * L.size * 352) / 96, y: g.y, h: g.tall }));
+    const w = (0.029 * L.size * 352) / 96;
+    let over = 0;
+    for (const [i, g] of tags.entries()) {
+      for (const o of tags.slice(i + 1)) if (Math.abs(o.x - g.x) < w * 0.9 && g.y < o.y + o.h * 0.9 && o.y < g.y + g.h * 0.9) over++;
+      for (const m of L.spots) if (Math.abs(m.x - g.x) < w * 0.45 && m.y > g.y && m.y < g.y + g.h) over++;
+    }
+    return { ...home, out, over, tags: tags.length, old };
+  });
+  r.check(glasses.on && glasses.stand > 0.5 && glasses.lift > 0.9 && glasses.out === 0, 'on the glasses it stands higher and further off, all of it in view', J(glasses));
+  r.check(glasses.tags >= 6 && glasses.over === 0, 'no tag covers a machine or another tag', J(glasses));
+
+  // A hand: pinch it and move (it turns), pull (closer), push (further), pinch a machine (stay with it), with the fingertip and with the head aiming.
+  const byHand = await page.evaluate(async () => {
+    const { holo, camera, interaction: it } = window.__vow;
+    const wait = (n) => new Promise((ok) => { const f = () => (n-- > 0 ? requestAnimationFrame(f) : ok()); f(); });
+    const t = holo.table;
+    const V2 = it.ndc.constructor;
+    const pose = () => ({ yaw: t.pose.yaw, tilt: t.pose.tilt, scale: t.pose.scale });
+    const out = {};
+    const aim = it.handAim;
+    const spot = camera.position.clone().set(0.5, 0.1, 0.5).applyMatrix4(t.roomFromDisc).sub(holo.stand).project(camera);
+    for (const how of ['finger', 'gaze']) {
+      it.setHandAim(how);
+      if (how === 'gaze') window.__vow.mock.pitch = -14;
+      await wait(2);
+      const c = how === 'finger' ? new V2(spot.x, spot.y) : new V2(0.3, 0.3);
+      const at = (dx, dy, pinched, reach = 0) => {
+        it.handInput(new V2(c.x + dx, c.y + dy), pinched, reach, pinched ? 1 : 0);
+        it.gazeFrame(); // (every frame, with Hands on)
+      };
+      const p0 = pose();
+      at(0, 0, false);
+      at(0, 0, true);
+      for (let i = 1; i <= 5; i++) at(i * 0.04, 0, true);
+      const p1 = pose();
+      at(0.2, 0, true, -0.14);
+      const p2 = pose();
+      at(0.2, 0, true, 0.14);
+      const p3 = pose();
+      at(0.2, 0, false, 0.14);
+      out[how] = { turned: +(p1.yaw - p0.yaw).toFixed(3), pulled: +(p2.scale / p1.scale).toFixed(3), pushed: +(p3.scale / p2.scale).toFixed(3), followed: t.followed };
+    }
+    // A pinch a little beside a truck's tag still takes it.
+    it.setHandAim('finger');
+    window.__vow.mock.pitch = -9;
+    holo.whole();
+    for (const k of ['scale', 'x', 'z']) t.now[k] = t.want[k];
+    holo.labels.moved.clear();
+    await wait(4);
+    camera.updateMatrixWorld();
+    const L = holo.labels;
+    // (Just outside the end of the tag that has the most room there.)
+    const tags = L.tags.filter((g) => g.sprite.visible);
+    const w = (0.029 * L.size * 352) / 96;
+    let best = { room: -1 };
+    for (const g of tags) {
+      for (const side of [-1, 1]) {
+        const [x, y] = [g.x + side * (w / 2 + 0.007), g.y + g.tall / 2];
+        const away = [...L.spots.map((m) => Math.hypot(m.x - x, m.y - y)), ...tags.filter((o) => o !== g).map((o) => Math.hypot(Math.max(0, Math.abs(o.x - x) - w / 2), o.y + o.tall / 2 - y))];
+        const room = Math.min(...away);
+        if (room > best.room) best = { room, x, y, id: g.id };
+      }
+    }
+    const g = best;
+    const p = camera.position.clone().set(Math.sin(g.x) * Math.cos(g.y), Math.sin(g.y), -Math.cos(g.x) * Math.cos(g.y)).add(holo.eye).sub(holo.stand).project(camera);
+    const n = new V2(p.x, p.y);
+    it.handInput(n, false, 0, 0);
+    it.handInput(n, true, 0, 1);
+    it.handInput(n, false, 0, 0);
+    out.pinched = [g.id, t.followed];
+    it.handsOff();
+    it.setHandAim(aim);
+    return out;
+  });
+  // (A fifth of the half picture to the right: as far round at either aim; the near side to the right is yaw down.)
+  const turns = [byHand.finger.turned, byHand.gaze.turned];
+  r.check(turns.every((a) => a < -0.12 && a > -0.45) && !byHand.finger.followed && !byHand.gaze.followed, 'a pinch and a move turn it, by fingertip and by gaze', J(byHand));
+  r.check([byHand.finger, byHand.gaze].every((h) => h.pulled < 0.8 && h.pushed > 1.5), 'pulled it comes closer, pushed it goes back', J(byHand));
+  r.check(byHand.pinched[0] === byHand.pinched[1], 'a pinch just beside a tag takes that machine', J(byHand.pinched));
+  await page.evaluate((fov) => {
+    const { camera } = window.__vow;
+    camera.fov = fov;
+    camera.updateProjectionMatrix();
+  }, glasses.old);
+  await press(page, 'g');
+  await press(page, 'g');
+  await lookAt(page, 0, -14);
+  s = await page.evaluate(() => ({ stand: window.__vow.holo.want.z, tilt: window.__vow.holo.table.pose.tilt, lift: window.__vow.holo.table.pose.lift, f: window.__vow.holo.table.followed }));
+  r.check(s.stand === 0 && s.tilt === 20 && s.lift === 0.72 && !s.f, 'on a monitor again, and G twice: as it first stood', J(s));
+  await until(page, () => Math.abs(window.__vow.holo.stand.z) < 0.01 && Math.abs(window.__vow.holo.table.now.lift - 0.72) < 0.01, 30000);
+
   // As it is, and back in laser lines.
   await press(page, 'u');
   await frames(page, 12);

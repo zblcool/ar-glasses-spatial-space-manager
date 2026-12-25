@@ -21,6 +21,8 @@ export class Hud {
   readonly mesh: Mesh<PlaneGeometry, MeshBasicMaterial>;
   private readonly canvas = makeCanvas(W, H);
   private key = '';
+  /** How far in front of the eyes it floats (m). */
+  private dist = DIST;
 
   constructor(private readonly camera: PerspectiveCamera) {
     this.mesh = new Mesh(
@@ -37,9 +39,17 @@ export class Hud {
     this.mesh.visible = on;
   }
 
+  /** Float it as far off as what is looked at, so the eyes needn't change over to read it; the same size to them. */
+  setDistance(m: number | null): void {
+    if ((m ?? DIST) === this.dist) return;
+    this.dist = m ?? DIST;
+    this.mesh.position.z = -this.dist;
+    this.fit();
+  }
+
   /** Fit the plane inside ~85% of the (per-eye) view, whichever of width/height is tighter. */
   fit(): void {
-    const visH = 2 * DIST * Math.tan((this.camera.fov * Math.PI) / 360);
+    const visH = 2 * this.dist * Math.tan((this.camera.fov * Math.PI) / 360);
     const visW = visH * this.camera.aspect;
     const h = Math.min(visH, visW / (W / H)) * 0.85;
     this.mesh.scale.set(h * (W / H), h, 1);

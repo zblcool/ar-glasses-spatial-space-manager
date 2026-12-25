@@ -25,7 +25,7 @@ type Drag =
     }
   | { kind: 'panel'; x: number; y: number }
   /** What stands behind the workspace (the holo room's table): turn it, or slide it (Option). */
-  | { kind: 'stage'; x: number; y: number; reach: number }
+  | { kind: 'stage'; ndc: Vector2; reach: number }
   /** The 3D model: move it (like a screen), turn it on its ring, drag the explode slider, press a toolbar button. */
   | { kind: 'model-move'; model: ModelObject; dYaw: number; dPitch: number }
   | { kind: 'model-rotate'; model: ModelObject; x: number; y: number }
@@ -34,13 +34,13 @@ type Drag =
 
 /** Something behind the workspace that takes the pointer where nothing of the workspace is (the holo room's table). */
 export interface Stage {
-  /** The point the ray is on (for the cursor), or null: not on it. */
-  over(ray: Ray): Vector3 | null;
-  /** Dragged by so many pixels; `slide`: moved along rather than turned. */
-  drag(dx: number, dy: number, slide: boolean): void;
+  /** The point the ray is on (for the cursor), or null: not on it. `coarse`: aimed by hand or head, so small things take it from further off. */
+  over(ray: Ray, coarse: boolean): Vector3 | null;
+  /** Dragged so far to the right and down (radians, as the eye sees it: the same on any display); `slide`: moved along rather than turned. */
+  drag(right: number, down: number, slide: boolean): void;
   /** Made larger or smaller (k < 1: closer), about the point under the ray if there is one. */
   zoom(k: number, ray: Ray | null): void;
-  click(ray: Ray): void;
+  click(ray: Ray, coarse: boolean): void;
 }
 
 export interface InteractionHooks {
@@ -496,8 +496,8 @@ export class Interaction {
           ? { kind: 'press', screen, x, y, dYaw, dPitch }
           : { kind: 'move', screen, dYaw, dPitch };
       }
-    } else if (this.stage?.over(this.raycaster.ray)) {
-      this.drag = { kind: 'stage', x: s.x, y: s.y, reach: 0 };
+    } else if (this.stage?.over(this.raycaster.ray, src === 'hand')) {
+      this.drag = { kind: 'stage', ndc: s.ndc.clone(), reach: 0 };
     } else if (this.mock.enabled) {
       this.drag = { kind: 'look', x: s.x, y: s.y };
     }
@@ -513,7 +513,7 @@ export class Interaction {
     const d = this.drag;
     if (!d || d.kind === 'panel' || d.kind === 'model-button') {
       const hit = this.pick();
-      const under = hit?.point ?? this.stage?.over(this.raycaster.ray) ?? null;
+      const under = hit?.point ?? this.stage?.over(this.raycaster.ray, src === 'hand') ?? null;
       this.cursor.place(this.camera, under, this.raycaster.ray.direction);
       this.panel.hover(hit?.kind === 'panel' ? hit.uv : null);
       this.setHovered(hit?.kind === 'screen' ? hit.screen : null);
@@ -552,9 +552,11 @@ export class Interaction {
     if (d.kind === 'stage') {
       // Still a click until it has moved past the slop.
       if (this.downAt && Math.hypot(s.x - this.downAt.x, s.y - this.downAt.y) >= this.slop()) this.downAt = null;
-      if (!this.downAt) this.stage?.drag(s.x - d.x, s.y - d.y, s.alt);
-      d.x = s.x;
-      d.y = s.y;
+      if (!this.downAt) {
+        const e = this.camera.projectionMatrix.elements;
+        this.stage?.drag((s.ndc.x - d.ndc.x) / e[0], (d.ndc.y - s.ndc.y) / e[5], s.alt);
+      }
+      d.ndc.copy(s.ndc);
       if (this.pushing(src)) {
         // Pull the hand in: closer; push it away: further.
         const dr = this.reachNow - this.reach0 - Math.sign(this.reachNow - this.reach0) * PUSH_DEADZONE;
@@ -642,7 +644,7 @@ export class Interaction {
         this.hooks.toast(`Mouse is on ${d.screen.source.label} — click again to use it · ${KEY_RETURN} returns`);
       }
     } else if (d?.kind === 'stage') {
-      if (wasClick) this.stage?.click(this.raycaster.ray);
+      if (wasClick) this.stage?.click(this.raycaster.ray, this.active === 'hand');
     } else if (wasClick && (!d || d.kind === 'look')) {
       // Click on empty space: deselect and close the control center.
       if (!this.pick()) {
