@@ -56,6 +56,8 @@ import {
 /** The table: its centre, its top's height, its radius, and the well it stands in (tools/holoroom/model.py). */
 export const TABLE = { x: 0, z: -3.5, y: -0.5, r: 1.38 };
 export const WELL_R = 3.0;
+/** Lamps out of sight, under the well's steps and the hearth and on top of the ring: they did their work in the bake. Drawn, they glint through where two edges meet. */
+const HIDDEN = new Set(['led', 'ring_up']);
 /** Where the reflections are taken from. */
 const PROBE = new Vector3(0, 1.75, -1.6);
 /** What stands about the hall, for the viewer to walk round and not through: its middle, how far one keeps from it (x, z; m). */
@@ -228,6 +230,7 @@ export class HoloRoom {
       const atlas: Atlas | null = m.geometry.attributes.uv1 ? (/^detail/.test(m.parent?.name ?? '') || /^detail/.test(m.name) ? 'detail' : 'shell') : null;
       m.matrixAutoUpdate = false;
       if (name === 'ring_light') this.ring = m;
+      if (HIDDEN.has(name)) m.visible = false;
       const plant = /^plant-(.+?)(_\d+)?$/.exec(m.parent?.name.startsWith('plant-') ? m.parent.name : m.name)?.[1];
       if (plant) {
         m.material = reflecting(plantMaterial(name, def, u, this.plantLight(plant), env, plant.startsWith('bed')));
@@ -240,7 +243,7 @@ export class HoloRoom {
         this.glass.push(m);
       } else if (name === 'water') m.material = waterMaterial(u);
       else if (name === 'shade' || name === 'shade_linen') m.material = shadeMaterial(def, group(def), name === 'shade' ? 5 : 3.2);
-      else if (def.light) m.material = lightMaterial(def, group(def), name.startsWith('ring') ? 4.5 : name === 'fire' ? 0.8 : def.group === 'holo' ? 3 / HOLO_GAIN : 5);
+      else if (def.light) m.material = lightMaterial(def, group(def), name.startsWith('ring') ? 4.5 : name === 'fire' ? 0.8 : def.group === 'holo' ? 3 / HOLO_GAIN : /^led_(shelf|out)$/.test(name) ? 2.2 : 5);
       else if (atlas) m.material = reflecting(bakedMaterial(name, def, tex, this.maps[atlas], u, env));
       else m.material = reflecting(plainMaterial(name, def, tex, u, env));
     }
