@@ -158,6 +158,17 @@ function event(e: unknown): ScenarioEvent | string {
   }
 }
 
+/** Where the console keeps the scenarios it saved (the app's store), and what is in there. */
+export const LIBRARY = 'vow.scenarios';
+export function library(store: { get(key: string): string | null }): Scenario[] {
+  try {
+    const raw: unknown = JSON.parse(store.get(LIBRARY) ?? '[]');
+    return Array.isArray(raw) ? raw.map((x) => parse(x).scenario).filter((x): x is Scenario => !!x) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** The file name for a scenario. */
 export function fileName(s: Scenario): string {
   return `scenario-${s.name.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'untitled'}.json`;
@@ -186,6 +197,11 @@ export class ScenarioRun {
 
   get next(): ScenarioEvent | null {
     return this.scenario.events[this.fired] ?? null;
+  }
+
+  /** On to `lead` seconds before the next event, if it is further off than that. */
+  skip(lead = 2): void {
+    if (this.next) this.time = Math.max(this.time, this.next.at - lead);
   }
 
   get done(): boolean {

@@ -32,9 +32,9 @@ const RELIEF = 1.45;
 const FOOT = 0.05;
 
 /** Machines the picture is told about, to show each in its kind's colour. */
-const MAX_UNITS = 12;
+const MAX_UNITS = 20;
 /** The boxes of their bodies. */
-const MAX_BOXES = 18;
+const MAX_BOXES = 28;
 /** How far past a body's box still counts as the machine (m). */
 const BODY_MARGIN = 0.7;
 /** Each kind's colour (its tag's too), and how far round its middle it reaches (m): an excavator's boom, and the ring round it on the ground. */
@@ -43,6 +43,8 @@ export const KINDS: Record<FleetUnit['kind'], { colour: string; reach: number }>
   excavator: { colour: '#ff6638', reach: 13 },
   loader: { colour: '#f3ee5e', reach: 9 },
   dozer: { colour: '#7fe0ff', reach: 7 },
+  person: { colour: '#c6ff4a', reach: 2.4 },
+  pickup: { colour: '#f4f8fa', reach: 5 },
 };
 
 export type HoloStyle = 'laser' | 'real';
@@ -168,6 +170,20 @@ export class HoloTable {
     Object.assign(this.want, { x: 0, z: PZ, scale: WHOLE });
   }
 
+  /** A part of the mine to the middle, at that scale (mine metres to one of the room). */
+  frame(x: number, z: number, scale: number): void {
+    this.idle = 0;
+    this.followed = null;
+    Object.assign(this.want, { x, z, scale: clamp(scale, SCALES[0], SCALES[1]) });
+    this.bound();
+  }
+
+  /** Is that part shown, as frame() leaves it? */
+  shows(x: number, z: number, scale: number): boolean {
+    const w = this.want;
+    return !this.followed && Math.hypot(w.x - x, w.z - z) < 0.02 * scale && Math.abs(w.scale / scale - 1) < 0.01;
+  }
+
   /** Is the whole pit shown, as whole() leaves it? */
   get isWhole(): boolean {
     return !this.followed && this.want.scale === WHOLE && this.want.x === 0 && this.want.z === PZ;
@@ -203,6 +219,11 @@ export class HoloTable {
   }
   way(id: string, out: Float32Array): number {
     return this.mine?.way(id, out) ?? 0;
+  }
+
+  /** Not to turn by itself for a while. */
+  still(): void {
+    this.idle = 0;
   }
 
   /** By so many radians (its near side goes to the left) and degrees (its near side goes down). */
@@ -348,8 +369,9 @@ export class HoloTable {
       if (!this.covers(f.x, f.z)) continue;
       const [dx, dz] = [(f.x - n.x) / n.scale, (f.z - n.z) / n.scale];
       const kind = KINDS[f.kind];
-      (u.uUnit.value as Vector4[])[k].set(c * dx - s * dz, s * dx + c * dz, kind.reach / n.scale, f.id === this.followed ? Math.max(ringed, 0.6) : ringed);
-      const col = this.colour.set(kind.colour);
+      // (People always: they are the smallest thing on the table, and the one not to miss.)
+      (u.uUnit.value as Vector4[])[k].set(c * dx - s * dz, s * dx + c * dz, kind.reach / n.scale, f.kind === 'person' ? 1 : f.id === this.followed ? Math.max(ringed, 0.6) : ringed);
+      const col = this.colour.set(f.alert ? '#ff4a3a' : kind.colour);
       (u.uUnitCol.value as Vector4[])[k].set(col.r, col.g, col.b, f.kind === 'excavator' ? ((f.y + 2.4 - n.y) / n.scale) * rise : 1e3);
       for (const o of f.boxes) {
         if (b >= MAX_BOXES) break;
@@ -439,6 +461,11 @@ export class HoloTable {
     LASER.uGroundMark.value = 1;
   }
 
+  /** The point of the mine under one of the disc. */
+  toMine(p: Vector3): Vector3 {
+    return p.applyMatrix4(this.mineFromDisc);
+  }
+
   /** Where a point of the mine floats in the room. */
   toRoom(x: number, y: number, z: number, out: Vector3): Vector3 {
     return out.set(x, y, z).applyMatrix4(this.discFromMine).applyMatrix4(this.roomFromDisc);
@@ -455,7 +482,6 @@ export class HoloTable {
     const o = this.v.copy(ray.origin).applyMatrix4(this.discFromRoom);
     const d = this.w.copy(ray.direction).transformDirection(this.discFromRoom);
     // Down through the ground: the first height at which the ray is under it.
-    let last: Vector3 | null = null;
     const top = 0.8;
     const t0 = d.y < 0 ? Math.max(0, (top - o.y) / d.y) : 0;
     for (let i = 0; i < 80; i++) {
@@ -465,8 +491,15 @@ export class HoloTable {
       const z = o.z + d.z * t;
       if (y < -0.05) break;
       if (Math.hypot(x, z) > DISC_R) continue;
-      last = new Vector3(x, y, z);
-      if (this.mine && y < this.heightAt(x, z)) return last;
+      if (!this.mine || y >= this.heightAt(x, z)) continue;
+      // Between this step and the one before: closer, by halves.
+      let [a, b] = [Math.max(0, t - 0.035), t];
+      for (let k = 0; k < 7; k++) {
+        const m = (a + b) / 2;
+        if (o.y + d.y * m < this.heightAt(o.x + d.x * m, o.z + d.z * m)) b = m;
+        else a = m;
+      }
+      return new Vector3(o.x + d.x * b, o.y + d.y * b, o.z + d.z * b);
     }
     return null;
   }

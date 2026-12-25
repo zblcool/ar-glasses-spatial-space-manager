@@ -1,6 +1,7 @@
 import { Euler, Group, MathUtils, Mesh, MeshBasicMaterial, PlaneGeometry, type Object3D } from 'three';
 import { canvasTexture, glassCard, makeCanvas, roundRect, UI_FONT } from './canvasKit';
 import { directionFromAngles } from '../screens/VirtualScreen';
+import type { Mark } from '../scene/mine/assessment';
 import type { ReplayView } from '../scene/mine/MineScene';
 
 const W = 1400;
@@ -13,7 +14,8 @@ const BX1 = W - PAD - 10;
 const BY = 132;
 
 const ACCENT = '#41f0ff';
-const COLOUR: Record<string, string> = { minor: '#ffd23a', moderate: '#ff9a3a', major: '#ff5a4a', critical: '#ff2a6a', note: ACCENT };
+/** The colour of a deduction by how bad it was, and of an instructor's note. */
+export const MARK_COLOURS: Record<Mark['kind'], string> = { minor: '#ffd23a', moderate: '#ff9a3a', major: '#ff5a4a', critical: '#ff2a6a', note: ACCENT };
 
 /**
  * The after-action review's timeline (a replay playing): a glass strip below eye level with the
@@ -78,40 +80,7 @@ export class ReplayPanel {
     g.fillText(`${clock(r.t)} / ${clock(r.duration)}  ·  ${r.rate}×`, W - PAD, 45);
     g.textAlign = 'left';
 
-    // The bar, the marks, the playhead.
-    const x = (t: number) => BX0 + (r.duration > 0 ? Math.max(0, Math.min(1, t / r.duration)) : 0) * (BX1 - BX0);
-    roundRect(g, BX0, BY - 7, BX1 - BX0, 14, 7);
-    g.fillStyle = 'rgba(255,255,255,0.16)';
-    g.fill();
-    roundRect(g, BX0, BY - 7, Math.max(14, x(r.t) - BX0), 14, 7);
-    g.fillStyle = 'rgba(65,240,255,0.45)';
-    g.fill();
-    for (const m of r.marks) {
-      const mx = x(m.t);
-      g.fillStyle = COLOUR[m.kind] ?? '#fff';
-      if (m.kind === 'note') {
-        // A note: a flag above the bar.
-        g.fillRect(mx - 2, BY - 34, 4, 30);
-        g.beginPath();
-        g.moveTo(mx + 2, BY - 34);
-        g.lineTo(mx + 22, BY - 27);
-        g.lineTo(mx + 2, BY - 20);
-        g.fill();
-      } else {
-        // A deduction: a diamond on the bar, bigger the worse it was.
-        const s = m.kind === 'minor' ? 8 : m.kind === 'moderate' ? 10 : 13;
-        g.beginPath();
-        g.moveTo(mx, BY - s);
-        g.lineTo(mx + s, BY);
-        g.lineTo(mx, BY + s);
-        g.lineTo(mx - s, BY);
-        g.closePath();
-        g.fill();
-      }
-    }
-    const px = x(r.t);
-    g.fillStyle = '#fff';
-    g.fillRect(px - 2.5, BY - 26, 5, 52);
+    timeline(g, BX0, BX1, BY, r.t, r.duration, r.marks);
 
     // What just happened, then the keys.
     g.font = `500 24px ${UI_FONT}`;
@@ -139,6 +108,42 @@ export class ReplayPanel {
     this.panel.material.dispose();
     this.root.removeFromParent();
   }
+}
+
+/** The bar from x0 to x1 about the line y: how far it is, every deduction and note on it, the playhead. */
+export function timeline(g: CanvasRenderingContext2D, x0: number, x1: number, y: number, t: number, duration: number, marks: readonly Mark[]): void {
+  const x = (at: number) => x0 + (duration > 0 ? Math.max(0, Math.min(1, at / duration)) : 0) * (x1 - x0);
+  roundRect(g, x0, y - 7, x1 - x0, 14, 7);
+  g.fillStyle = 'rgba(255,255,255,0.16)';
+  g.fill();
+  roundRect(g, x0, y - 7, Math.max(14, x(t) - x0), 14, 7);
+  g.fillStyle = 'rgba(65,240,255,0.45)';
+  g.fill();
+  for (const m of marks) {
+    const mx = x(m.t);
+    g.fillStyle = MARK_COLOURS[m.kind];
+    if (m.kind === 'note') {
+      // A note: a flag above the bar.
+      g.fillRect(mx - 2, y - 34, 4, 30);
+      g.beginPath();
+      g.moveTo(mx + 2, y - 34);
+      g.lineTo(mx + 22, y - 27);
+      g.lineTo(mx + 2, y - 20);
+      g.fill();
+    } else {
+      // A deduction: a diamond on the bar, bigger the worse it was.
+      const s = m.kind === 'minor' ? 8 : m.kind === 'moderate' ? 10 : 13;
+      g.beginPath();
+      g.moveTo(mx, y - s);
+      g.lineTo(mx + s, y);
+      g.lineTo(mx, y + s);
+      g.lineTo(mx - s, y);
+      g.closePath();
+      g.fill();
+    }
+  }
+  g.fillStyle = '#fff';
+  g.fillRect(x(t) - 2.5, y - 26, 5, 52);
 }
 
 function clock(s: number): string {

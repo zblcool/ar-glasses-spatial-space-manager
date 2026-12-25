@@ -151,6 +151,11 @@ async function boot() {
           toast: (m) => overlay.toast(m),
           content: (c) => void showModelsInRoom(c === 'models'),
           models: gallery,
+          openRun: () => vow.openRun(),
+          console: () => {
+            vow.openInstructor();
+            overlay.toast("Instructor's console opened on the laptop: runs, notes and scenarios, shown on the table here");
+          },
         }),
       )
       .then((r) => {

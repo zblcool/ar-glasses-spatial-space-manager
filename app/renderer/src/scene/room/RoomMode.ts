@@ -6,7 +6,10 @@ import { mineHost } from '../mine/host';
 import { Board } from './Board';
 import { type DayTime, EYE_H, HoloRoom, STANDING, TABLE, WELL_R } from './HoloRoom';
 import { HoloTable, type HoloStyle } from './HoloTable';
+import { GroundLayer } from './GroundLines';
 import { Labels } from './Labels';
+import { Pen } from './Pen';
+import { Review } from './Review';
 import { RoomPass } from './RoomPass';
 import { RouteLine } from './RouteLine';
 
@@ -18,6 +21,10 @@ export interface RoomHooks {
   /** The table's content changed: the models are to be put out on its stage, or away. */
   content(c: RoomContent): void;
   models: ModelGallery;
+  /** Pick a saved assessed run (null: none picked). */
+  openRun(): Promise<unknown>;
+  /** The instructor's console, on the laptop. */
+  console(): void;
 }
 
 interface Kept {
@@ -39,6 +46,8 @@ const STANDS = {
   wide: { tilt: 20, lift: 0.72, z: 0 },
   narrow: { tilt: 25, lift: 1.1, z: 0.85 },
 };
+/** With a run or a scenario on the table one stands further back (m): the strip before it is in the picture too. */
+const REVIEW_Z = { wide: 0.85, narrow: 1.5 };
 /** Vertical field of view (degrees) under which a display counts as narrow. */
 const NARROW_FOV = 40;
 /** Turning by hand: how far the hologram turns, tilts (degrees) and slides (m, at the disc) for a radian of the pointer's way as the eye sees it. */
@@ -57,7 +66,14 @@ export class RoomMode {
   readonly table = new HoloTable();
   readonly labels = new Labels();
   readonly board = new Board();
-  readonly route = new RouteLine();
+  /** What is laid over the hologram's ground: a road, the way of a run, what is drawn by hand. */
+  readonly ground = new GroundLayer();
+  readonly route = new RouteLine(this.ground);
+  readonly review: Review;
+  readonly pen: Pen;
+  /** What was pressed on, by its id (a board's line, a number): a drag from there may be its own. */
+  private grip: string | null = null;
+  private reviewing = false;
   /** Where the 3D models stand, when they are what the table shows. */
   readonly stage = new ModelStage();
   /** The machine pointed at. */
@@ -86,6 +102,9 @@ export class RoomMode {
     kept: Kept,
   ) {
     this.pass = new RoomPass(renderer);
+    this.review = new Review(this.ground, this.board, this.table, { toast: (m) => hooks.toast(m), openRun: () => hooks.openRun() });
+    this.pen = new Pen(this.ground);
+    this.labels.only = this.review.tags;
     if (mineHost.quality === 'lite') this.pass.samples = 2;
     this.kept = kept;
     if (kept.style === 'real') this.table.setStyle('real');
@@ -128,10 +147,13 @@ export class RoomMode {
       }
       if (!this.shown && !this.greeted) {
         this.greeted = true;
-        this.hooks.toast('Holo Room · drag the hologram: turn and tilt · wheel: closer · click a machine: stay with it · U: laser / real · T: the board · Q: 3D models · H: all keys');
+        this.hooks.toast('Holo Room · drag the hologram: turn and tilt · wheel: closer · click a machine: stay with it · ⇧G: replay a run · ⇧T: scenarios · T: the board · Q: 3D models · H: all keys');
       }
     } else if (this.shown) {
       this.held.clear();
+      this.review.leave(this.attached);
+      this.pen.wipe();
+      this.pen.on = false;
       this.table.attach(null);
       this.attached = null;
       this.pass.dispose();
@@ -178,11 +200,13 @@ export class RoomMode {
     this.labels.size = this.narrow ? 1.1 : 1;
     this.board.size = this.narrow ? 1.12 : 1;
     this.stage.narrow = this.narrow;
+    this.review.pins.size = this.narrow ? 1.1 : 1;
+    this.review.strip.size = this.narrow ? 1.12 : 1;
     this.hooks.models.refit();
     this.board.lower = this.narrow ? 0.2 : 0;
     this.board.aside = this.narrow ? 0.26 : 0;
     if (again) this.walked = false;
-    if (!this.walked) this.want.set(0, EYE_H, s.z);
+    if (!this.walked) this.want.set(0, EYE_H, this.reviewing ? (this.narrow ? REVIEW_Z.narrow : REVIEW_Z.wide) : s.z);
   }
 
   /** Once a frame, before the mine's update. */
@@ -205,11 +229,24 @@ export class RoomMode {
     tint.z += ((real ? 0.7 : 1.3) - tint.z) * k;
     this.room.holo += (up - this.room.holo) * (1 - Math.exp(-dt * 2.4));
     this.room.update(dt);
-    this.labels.update(dt, this.table, this.eye.copy(head.position).applyMatrix4(m));
+    this.eye.copy(head.position).applyMatrix4(m);
+    this.ground.update(dt, this.table, this.eye);
+    this.review.update(dt, this.attached, this.eye);
+    const reviewing = this.review.on && this.content === 'mine';
+    if (reviewing !== this.reviewing) {
+      this.reviewing = reviewing;
+      this.settle();
+    }
+    this.pen.update(dt, this.table.show > 0.95);
+    // (While something is being shown, or time stands still, it doesn't turn by itself.)
+    if (this.pen.on || this.attached?.hold) this.table.still();
+    this.labels.others = this.review.pins.spots;
+    this.labels.update(dt, this.table, this.eye);
+    this.board.held = !!this.attached?.hold;
     this.board.update(dt, this.table, this.eye);
     this.stage.on = this.content === 'models';
     this.stage.update(dt, this.v.set(TABLE.x, TABLE.y, TABLE.z), this.stand, head.position, Math.atan(Math.tan(MathUtils.degToRad(head.fov) / 2) * head.aspect), this.hooks.models.items, this.room.environment);
-    this.route.update(dt, this.table, this.table.on ? (this.hot ?? this.table.followed) : null, this.eye);
+    this.route.update(dt, this.table, this.table.on ? (this.hot ?? this.table.followed) : null);
   }
 
   /** Held keys: walking (towards where one looks), and the table's. */
@@ -271,7 +308,9 @@ export class RoomMode {
     this.shift = e.shiftKey;
     const models = this.content === 'models';
     if (HELD.has(k) || (models && HELD_MODELS.has(k))) this.held.add(k);
-    else if (e.repeat) return;
+    else if (!models && (!e.repeat || k === 'arrowleft' || k === 'arrowright') && this.review.key(k, e.shiftKey)) {
+      // (It was for the run or the scenario on the table.)
+    } else if (e.repeat) return;
     else if (models && k === 'v') {
       if (e.shiftKey) this.hooks.models.flipCut();
       else {
@@ -288,8 +327,14 @@ export class RoomMode {
     else if (k === 'u') this.setStyle(this.table.style === 'laser' ? 'real' : 'laser');
     else if (k === 'q') this.setContent(this.content === 'mine' ? 'models' : 'mine');
     else if (k === 'n') void this.setDay(this.room.dayTime === 'dusk' ? 'day' : 'dusk');
+    else if (!models && k === 'g' && e.shiftKey) void this.review.run();
     else if (k === 'g') this.whole();
+    else if (!models && k === 't' && e.shiftKey) this.turnPage();
     else if (k === 't') this.setBoard(!this.board.on);
+    else if (!models && k === ' ') this.review.hold();
+    else if (!models && k === 'x') this.setPen(e.shiftKey ? null : !this.pen.on);
+    else if (!models && k === 'backspace' && !e.shiftKey && this.pen.count) this.pen.undo();
+    else if (!models && k === 'p') this.hooks.console();
     else if (k === 'e') {
       if (this.content !== 'mine') this.setContent('mine');
       else this.table.raise(!this.table.raised);
@@ -304,8 +349,26 @@ export class RoomMode {
     this.held.delete(e.key.toLowerCase());
   };
 
-  /** The whole pit again, and the viewer back where they came in; a second time, its height and tilt too. */
+  /** The board's next page: the pit, a run, the scenarios. */
+  private turnPage(): void {
+    if (!this.board.on) this.setBoard(true);
+    this.review.turn();
+  }
+
+  /** Draw on the ground with the pointer, or turn the hologram with it again; null: wipe what is drawn. */
+  setPen(on: boolean | null): void {
+    if (on === null) {
+      this.pen.wipe();
+      this.hooks.toast('What was drawn is wiped');
+      return;
+    }
+    this.pen.on = on;
+    this.hooks.toast(on ? 'Pen: drag to draw on the ground · ⌫: the last line out · ⇧X: wipe it all · X: turn the hologram again' : 'Drag turns the hologram again · ⇧X: wipe what is drawn');
+  }
+
+  /** What a run or a scenario on the table is about; there already (or neither on), the whole pit again, and the viewer back where they came in; a second time, its height and tilt too. */
   whole(): void {
+    if (this.review.goTo()) return;
     const again = this.table.isWhole;
     this.table.whole();
     this.walked = false;
@@ -336,19 +399,32 @@ export class RoomMode {
     this.point(null);
   }
 
-  /** The machine a ray (room frame) is on: by its tag or itself, or by its line on the board (what is right under the ray first, the tags being nearer; then what is close to it). */
-  private pick(r: Ray, coarse: boolean): { line: { at: Vector3 } | null; id: string | null } {
+  /**
+   * What a ray (room frame) is on: a machine by its tag or itself, a number on the ground, or a place on the board or
+   * the strip (what is right under the ray first, the tags being nearer; then what is close to it). `off`: how far, where that isn't on a pane.
+   */
+  private pick(r: Ray, coarse: boolean): { line: { at: Vector3 } | null; id: string | null; off: number } {
+    const { pins, strip } = this.review;
+    const bar = strip.pick(r);
+    if (bar) return { line: bar, id: bar.id === 'bar' ? `moment:${strip.moment(bar.x).toFixed(2)}` : bar.id, off: 0 };
+    const pin = pins.pick(r);
+    if (pin) return { line: null, id: pin, off: pins.at };
     const id = this.labels.pick(r);
-    if (id) return { line: null, id };
+    if (id) return { line: null, id, off: this.labels.tagAt };
     const line = this.board.pick(r);
-    if (line) return { line, id: line.id };
-    return { line: null, id: coarse ? this.labels.pick(r, true) : null };
+    if (line) return { line, id: line.id, off: 0 };
+    if (!coarse) return { line: null, id: null, off: 0 };
+    const near = pins.pick(r, true);
+    return near ? { line: null, id: near, off: pins.at } : { line: null, id: this.labels.pick(r, true), off: this.labels.tagAt };
   }
 
   private point(id: string | null): void {
-    this.hot = id;
-    this.labels.hover(id);
+    // (Ids with a colon are places on the panes and numbers on the ground; the others are machines.)
+    this.hot = id?.includes(':') ? null : id;
+    this.labels.hover(this.hot);
     this.board.hover(id);
+    this.review.strip.hover(id);
+    this.review.pins.hover(id);
   }
 
   /** Is the pointer on what the table shows? The point (viewer's frame), for the cursor. */
@@ -358,25 +434,34 @@ export class RoomMode {
       return null;
     }
     const r = this.toRoom(ray);
-    const { line, id } = this.pick(r, coarse);
+    const { line, id, off } = this.pick(r, coarse);
     this.point(id);
+    this.grip = line ? (id ?? 'pane') : null;
     if (line) return line.at.sub(this.stand);
     // (On a tag, at the tag's own distance: else each eye sees the cursor beside it.)
-    if (id && this.labels.tagAt > 0) return r.at(this.labels.tagAt, new Vector3()).sub(this.stand);
+    if (id && off > 0) return r.at(off, new Vector3()).sub(this.stand);
     const at = this.table.hit(r);
     if (at) return at.applyMatrix4(this.table.roomFromDisc).sub(this.stand);
     return id ? r.at(this.eye.distanceTo(this.v.set(TABLE.x, TABLE.y + 1, TABLE.z)), new Vector3()).sub(this.stand) : null;
   }
 
   /** Dragged so far to the right and down (radians, as the eye sees it): its near side goes along and it tilts, or (`slide`) the ground moves under the disc. */
-  drag(right: number, down: number, slide: boolean): void {
-    if (slide) {
+  drag(right: number, down: number, slide: boolean, ray: Ray): void {
+    if (this.grip) {
+      // From a pane: along the strip's bar the run follows; from elsewhere on one nothing does.
+      if (this.grip.startsWith('moment:')) this.review.scrub(right, this.eye);
+    } else if (this.pen.on && !slide) this.pen.draw(this.table, this.toRoom(ray));
+    else if (slide) {
       // Along what the viewer sees as right and near: the ground stays under the pointer (a step down the picture is a longer one over the ground).
       const a = Math.atan2(this.eye.x - TABLE.x, this.eye.z - TABLE.z);
       const far = Math.hypot(this.eye.x - TABLE.x, this.eye.z - TABLE.z);
       const [x, z] = [right * far, down * far * 1.6];
       this.table.pan(Math.cos(a) * x + Math.sin(a) * z, -Math.sin(a) * x + Math.cos(a) * z);
     } else this.table.turn(-right * TURN_GAIN, down * TILT_GAIN);
+  }
+
+  drop(): void {
+    this.pen.lift(this.table.scale);
   }
 
   zoom(k: number, ray: Ray | null): void {
@@ -389,14 +474,17 @@ export class RoomMode {
     const r = this.toRoom(ray);
     const { id } = this.pick(r, coarse);
     if (!id) return;
-    if (this.table.unit(id)) this.stay(id);
+    if (id.includes(':')) this.review.act(id);
+    else if (this.table.unit(id)) this.stay(id);
     else this.hooks.toast(`${this.board.ops?.trucks.find((t) => t.id === id)?.name ?? 'It'} is out of the pit, at the crusher`);
   }
 
   render(eye: PerspectiveCamera): void {
-    this.pass.render(this.room, eye, this.attached ? this.table : null, this.route, this.stage);
+    this.pass.render(this.room, eye, this.attached ? this.table : null, this.ground, this.stage);
     this.stage.chrome(this.renderer, eye);
     this.board.render(this.renderer, this.pass.camera);
     this.labels.render(this.renderer, this.pass.camera);
+    this.review.pins.render(this.renderer, this.pass.camera);
+    this.review.strip.render(this.renderer, this.pass.camera);
   }
 }

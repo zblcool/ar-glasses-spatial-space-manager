@@ -38,8 +38,10 @@ export interface Stage {
   over(ray: Ray, coarse: boolean): Vector3 | null;
   /** The pointer is gone, or on something in front of it. */
   leave(): void;
-  /** Dragged so far to the right and down (radians, as the eye sees it: the same on any display); `slide`: moved along rather than turned. */
-  drag(right: number, down: number, slide: boolean): void;
+  /** Dragged so far to the right and down (radians, as the eye sees it: the same on any display), and on this ray now; `slide`: moved along rather than turned. */
+  drag(right: number, down: number, slide: boolean, ray: Ray): void;
+  /** Let go. */
+  drop(): void;
   /** Made larger or smaller (k < 1: closer), about the point under the ray if there is one. */
   zoom(k: number, ray: Ray | null): void;
   click(ray: Ray, coarse: boolean): void;
@@ -577,7 +579,7 @@ export class Interaction {
       if (this.downAt && Math.hypot(s.x - this.downAt.x, s.y - this.downAt.y) >= this.slop()) this.downAt = null;
       if (!this.downAt) {
         const e = this.camera.projectionMatrix.elements;
-        this.stage?.drag((s.ndc.x - d.ndc.x) / e[0], (d.ndc.y - s.ndc.y) / e[5], s.alt);
+        this.stage?.drag((s.ndc.x - d.ndc.x) / e[0], (d.ndc.y - s.ndc.y) / e[5], s.alt, this.raycaster.ray);
       }
       d.ndc.copy(s.ndc);
       if (this.pushing(src)) {
@@ -679,6 +681,7 @@ export class Interaction {
   }
 
   private endPress(): void {
+    if (this.drag?.kind === 'stage') this.stage?.drop();
     this.drag = null;
     this.downAt = null;
     this.active = null;
@@ -914,6 +917,9 @@ export const HELP: Array<[string, string]> = [
   ['drag  wheel', 'Holo Room: turn / tilt the hologram (⌥ drag: slide it) · closer / further · click a machine or its tag: stay with it'],
   ['W A S D', 'Holo Room: walk (⇧ faster) · J/L turn · I/K raise / lower (⇧ tilt) · Z/⇧Z closer / further'],
   ['U  G  Tab  T', 'Holo Room: laser / as it is · the whole pit again · next machine · the board with the pit’s work'],
+  ['⇧G  ⇧T', 'Holo Room: play an assessed run back on the table (Space · ← → 5 s · ↑ ↓ marks · R speed; its lines, numbers and bar take a click) · the board’s next page: the pit, the run, the scenarios'],
+  ['[ ]  Enter  ↓', 'Holo Room, scenarios: the one before / next · run it on the table, or end it · its next event now'],
+  ['␣  X  ⌫  ⇧X  P', 'Holo Room: the pit’s time stands still / goes on · draw on the ground (drag) · the last line out · wipe it all · instructor’s console on the laptop'],
   ['Q  N  E', 'Holo Room: the mine / 3D models on the table · day / dusk outside · projection on / off'],
   ['V  [ ]  ⇧V', 'Holo Room, 3D models: cut open (side · front · top · whole) · move the cut · the other half'],
   ['X  T  G', 'Holo Room, 3D models: take apart · names of the parts · as it first stood (drag: turn · wheel: larger)'],

@@ -49,6 +49,36 @@ const skin = new MeshStandardMaterial({ color: '#c99474', roughness: 0.7 });
 const hat = new MeshStandardMaterial({ color: '#f4f4f0', roughness: 0.35 });
 const boot = new MeshStandardMaterial({ color: '#2a2018', roughness: 0.8 });
 
+/** Points a script goes through (mine frame), and how long it pauses at each (s). */
+export type ScriptPath = Array<[number, number, number]>;
+
+/** The way a script takes round the machine where it is now. */
+export function workerPath(script: WorkerScript, d: DozerPose): ScriptPath {
+  const fx = -Math.sin(d.yaw);
+  const fz = -Math.cos(d.yaw);
+  const rx = Math.cos(d.yaw);
+  const rz = -Math.sin(d.yaw);
+  // A point at `f` metres forward and `r` metres right of the dozer's centre.
+  const k = d.length ?? 1;
+  const at = (f: number, r: number, pause = 0): [number, number, number] => [d.x + fx * f * k + rx * r, d.z + fz * f * k + rz * r, pause];
+  switch (script) {
+    case 'rear':
+      // Comes up from behind on the left, crosses close behind the ripper, stops there, then goes off right.
+      return [at(-16, -9), at(-7.5, -2.5), at(-6.8, 0.5, 9), at(-7.5, 6), at(-16, 14)];
+    case 'left':
+      // Beside the left track, by the cab ladder, on the radio; then off ahead across the blade.
+      return [at(-4, -12), at(0.5, -3.6, 12), at(7, -3.2), at(9.5, 4), at(16, 12)];
+    case 'right':
+      return [at(-4, 12), at(0.5, 3.6, 12), at(7, 3.2), at(9.5, -4), at(16, -12)];
+    case 'front':
+      // Across the dozer's path, ten metres ahead, stopping to look at the ground on the way.
+      return [at(11, -16), at(10.5, -1.5, 5), at(11, 16)];
+    case 'path':
+      // Walking straight toward the machine along its path.
+      return [at(28, 1), at(9, 0.4, 6), at(10, -16)];
+  }
+}
+
 export class Worker {
   readonly group = new Group();
   x = 0;
@@ -57,7 +87,7 @@ export class Worker {
   yaw = 0;
   state: 'walk' | 'stand' | 'flee' | 'down' | 'gone' = 'walk';
   /** Waypoints (mine frame) and pauses (s) at each. */
-  private path: Array<[number, number, number]> = [];
+  private path: ScriptPath = [];
   private i = 0;
   private wait = 0;
   private phase = 0;
@@ -122,34 +152,7 @@ export class Worker {
 
   /** Lay out the script round the dozer where it is now. */
   plan(d: DozerPose, height: (x: number, z: number) => number): void {
-    const fx = -Math.sin(d.yaw);
-    const fz = -Math.cos(d.yaw);
-    const rx = Math.cos(d.yaw);
-    const rz = -Math.sin(d.yaw);
-    // A point at `f` metres forward and `r` metres right of the dozer's centre.
-    const k = d.length ?? 1;
-    const at = (f: number, r: number, pause = 0): [number, number, number] => [d.x + fx * f * k + rx * r, d.z + fz * f * k + rz * r, pause];
-    switch (this.script) {
-      case 'rear':
-        // Comes up from behind on the left, crosses close behind the ripper, stops there, then goes off right.
-        this.path = [at(-16, -9), at(-7.5, -2.5), at(-6.8, 0.5, 9), at(-7.5, 6), at(-16, 14)];
-        break;
-      case 'left':
-        // Beside the left track, by the cab ladder, on the radio; then off ahead across the blade.
-        this.path = [at(-4, -12), at(0.5, -3.6, 12), at(7, -3.2), at(9.5, 4), at(16, 12)];
-        break;
-      case 'right':
-        this.path = [at(-4, 12), at(0.5, 3.6, 12), at(7, 3.2), at(9.5, -4), at(16, -12)];
-        break;
-      case 'front':
-        // Across the dozer's path, ten metres ahead, stopping to look at the ground on the way.
-        this.path = [at(11, -16), at(10.5, -1.5, 5), at(11, 16)];
-        break;
-      case 'path':
-        // Walking straight toward the machine along its path.
-        this.path = [at(28, 1), at(9, 0.4, 6), at(10, -16)];
-        break;
-    }
+    this.path = workerPath(this.script, d);
     const p = this.path[0];
     this.x = p[0];
     this.z = p[1];

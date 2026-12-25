@@ -12,7 +12,7 @@ import type { Mark, Note, RunEvent, RunRecord } from '../scene/mine/assessment';
 import type { ConsoleMessage, InstructorCommand, MineSnapshot } from '../scene/mine/MineScene';
 import { COURSE_IDS, STAGES, STAGE_LABEL, backupFile, duration, exportRecord, progress, readBackup, trend, type BookData, type Course, type CourseDef, type Settings, type Trainee } from '../scene/mine/trainees';
 import { SAMPLE_SITES } from '../scene/mine/site/samples';
-import { FAULTS, SAMPLES, WEATHERS, blank, clock as mmss, describe, fileName, parse as parseScenario, type Scenario, type ScenarioAction } from '../scene/mine/scenario';
+import { FAULTS, LIBRARY, SAMPLES, WEATHERS, blank, clock as mmss, describe, fileName, library as savedIn, parse as parseScenario, type Scenario, type ScenarioAction } from '../scene/mine/scenario';
 import { VEHICLE_SCRIPTS } from '../scene/mine/lightvehicle';
 import { APP_VERSION, appStore, inElectron, reportErrors, vow } from '../vow';
 import './style.css';
@@ -208,6 +208,7 @@ document.querySelector('#app')!.innerHTML = `
       <div class="row wrap">
         <button id="srun">Run</button>
         <button id="sstop" class="quiet">Stop</button>
+        <button id="stable" class="toggle" disabled title="Open the Holo Room on the glasses first (control center: Holo Room)">Show on the table</button>
         <button id="ssave">Save</button>
         <button id="snew" class="quiet">New</button>
         <button id="sdel" class="quiet" hidden>Delete from the list</button>
@@ -1125,21 +1126,13 @@ setInterval(() => {
 // local storage), and Save also writes the file (<userData>/scenarios/ in the app, a download in
 // a browser). Run sends the draft to the cab, which checks it and plays it on its own clock.
 
-const LIB_KEY = 'vow.scenarios';
 let draft: Scenario = blank();
 let libSel = '';
 
-function library(): Scenario[] {
-  try {
-    const raw = JSON.parse(appStore.get(LIB_KEY) ?? '[]');
-    return Array.isArray(raw) ? raw.map((x) => parseScenario(x).scenario).filter((x): x is Scenario => !!x) : [];
-  } catch {
-    return [];
-  }
-}
+const library = (): Scenario[] => savedIn(appStore);
 
 function storeLibrary(list: Scenario[]): void {
-  appStore.set(LIB_KEY, JSON.stringify(list));
+  appStore.set(LIBRARY, JSON.stringify(list));
 }
 
 const ACTIONS: Array<[string, string]> = [
@@ -1182,8 +1175,18 @@ function action(v: string, text: string): ScenarioAction | null {
   return null;
 }
 
+// Laid out on the holo room's table: people's and pickups' ways round the machine, a number at each event. It follows the editor.
+let onTable = false;
+let later = 0;
+function table(show = onTable, wait = 0): void {
+  clearTimeout(later);
+  if (!show && !onTable) return;
+  later = window.setTimeout(() => send(show ? { type: 'scenario', show: true, scenario: { ...draft, name: draft.name.trim() || 'Untitled scenario' } } : { type: 'scenario', show: false }), wait);
+}
+
 /** The editor from the draft. */
 function renderDraft(): void {
+  table();
   ($('#sname') as HTMLInputElement).value = draft.name;
   ($('#snotes') as HTMLTextAreaElement).value = draft.notes;
   ($('#smach') as HTMLSelectElement).value = draft.machine ?? '';
@@ -1211,6 +1214,13 @@ const smsg = (t: string) => ($('#smsg').textContent = t);
 
 /** The scenario running in the cab (from the snapshot). */
 function scenarioLive(s: MineSnapshot): void {
+  onTable = !!s.table;
+  const b = $('#stable') as HTMLButtonElement;
+  b.disabled = !s.room;
+  b.classList.toggle('on', onTable);
+  const label = onTable ? 'On the table' : 'Show on the table';
+  if (b.textContent !== label) b.textContent = label;
+  b.title = s.room ? 'Lay it out on the hologram in the Holo Room: who comes from where, and when. It follows what is changed here' : 'Open the Holo Room on the glasses first (control center: Holo Room)';
   const box = $('#snow');
   const sc = s.scenario;
   box.hidden = !sc;
@@ -1231,6 +1241,8 @@ function scenarioLive(s: MineSnapshot): void {
 ($('#sweather') as HTMLSelectElement).innerHTML = WEATHERS.map((w) => `<option value="${w}">${w[0].toUpperCase()}${w.slice(1)}</option>`).join('');
 ($('#sact') as HTMLSelectElement).innerHTML = ACTIONS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('');
 $('#sact').addEventListener('change', () => ($('#stext').hidden = ($('#sact') as HTMLSelectElement).value !== 'message'));
+for (const id of ['#sname', '#snotes']) $(id).addEventListener('input', () => table(onTable, 400));
+for (const id of ['#smach', '#sweather', '#snight', '#sdusk', '#sdetect']) $(id).addEventListener('change', () => table());
 $('#sname').addEventListener('input', () => (draft.name = ($('#sname') as HTMLInputElement).value));
 $('#snotes').addEventListener('input', () => (draft.notes = ($('#snotes') as HTMLTextAreaElement).value));
 $('#smach').addEventListener('change', () => (draft.machine = (($('#smach') as HTMLSelectElement).value || null) as Scenario['machine']));
@@ -1293,6 +1305,7 @@ $('#srun').onclick = () => {
   send({ type: 'scenario', scenario: draft });
   smsg(`Sent to the cab: ${draft.name}`);
 };
+$('#stable').onclick = () => table(!onTable);
 $('#sstop').onclick = () => send({ type: 'scenario', stop: true });
 $('#ssave').onclick = async () => {
   const { scenario } = parseScenario(JSON.parse(JSON.stringify(draft)));

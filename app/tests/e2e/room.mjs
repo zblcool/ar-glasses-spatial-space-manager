@@ -345,11 +345,7 @@ export async function room(page, r) {
     const b = holo.board;
     const id = b.ops.trucks.find((t) => t.state === 'hauling' || t.state === 'returning').id;
     // (Aim at the middle of that machine's line.)
-    b.mesh.updateMatrixWorld();
-    const { width, height } = b.mesh.geometry.parameters;
-    const H = b.canvas[0].height;
-    const y = 424 + (b.rows.indexOf(id) + 0.5) * 50;
-    const p = b.mesh.localToWorld(new V3(-width * 0.2, (0.5 - y / H) * height, 0)).sub(holo.stand);
+    const p = b.spot(id, new V3()).sub(holo.stand);
     const d = p.clone().sub(camera.position).normalize();
     mock.yaw = (Math.atan2(-d.x, -d.z) * 180) / Math.PI;
     mock.pitch = (Math.asin(d.y) * 180) / Math.PI;

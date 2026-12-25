@@ -3,6 +3,7 @@ import { makeCanvas, roundRect, UI_FONT } from '../../ui/canvasKit';
 import type { FleetUnit } from '../mine/traffic';
 import { going } from './Board';
 import { type HoloTable, KINDS } from './HoloTable';
+import type { Spot } from './Pins';
 
 /** The machines' name tags over the hologram, each on a thin line down to its machine; the same size to the eye at any distance. */
 
@@ -19,7 +20,7 @@ const CLEAR = 0.008;
 /** From this scale on (mine metres to one of the room) idle machines have the small tags. */
 const SMALL_FROM = 110;
 const FLOAT = 0.10;
-const MAX = 14;
+const MAX = 20;
 
 interface Tag {
   sprite: Sprite;
@@ -56,13 +57,17 @@ export class Labels {
   /** How far each tag is moved aside and up now (radians), and the side it was put on, by machine: it glides there rather than jumps. */
   private readonly moved = new Map<string, { x: number; y: number; side: number }>();
   private readonly spots: Array<{ x: number; y: number }> = [];
+  /** Whose tags are wanted (all, but for a review); the one pointed at or stayed with always has its own. */
+  only: (u: FleetUnit) => boolean = () => true;
+  /** What else stands over the hologram, to keep clear of. */
+  others: readonly Spot[] = [];
   private readonly v = new Vector3();
   private readonly foot = new Vector3();
 
   constructor() {
     const g = new BufferGeometry();
     g.setAttribute('position', new BufferAttribute(this.pos, 3));
-    this.lines = new LineSegments(g, new LineBasicMaterial({ color: new Color('#7fe6ff'), transparent: true, opacity: 0.55, depthTest: false }));
+    this.lines = new LineSegments(g, new LineBasicMaterial({ color: new Color('#7fe6ff'), transparent: true, opacity: 0.75, depthTest: false }));
     this.lines.frustumCulled = false;
     this.group.add(this.lines);
     this.scene.add(this.group);
@@ -97,7 +102,7 @@ export class Labels {
     this.spots.length = 0;
     for (let i = 0; i < table.unitCount && n < MAX; i++) {
       const u = table.units[i];
-      if (!table.covers(u.x, u.z)) continue;
+      if (!table.covers(u.x, u.z) || (!this.only(u) && u.id !== this.hot && u.id !== table.followed)) continue;
       const t = this.tag(n);
       table.toRoom(u.x, u.y + u.h * 0.8, u.z, this.foot);
       t.at.copy(this.foot);
@@ -156,7 +161,11 @@ export class Labels {
       t.sprite.scale.set((h * W) / t.px, h, 1);
       t.sprite.visible = true;
       t.sprite.material.opacity = lit ? 1 : 0.88;
-      this.pos.set([t.at.x, t.at.y, t.at.z], i * 6 + 3);
+      // Its line comes to its lower edge, as near over the machine as that is.
+      const off = Math.max(-0.42, Math.min(0.42, (-turn(t.x - t.x0) * Math.cos(t.y)) / wide));
+      const x = t.x + (off * wide) / Math.cos(t.y);
+      this.v.set(Math.sin(x) * Math.cos(t.y), Math.sin(t.y), -Math.cos(x) * Math.cos(t.y)).multiplyScalar(t.d).add(eye);
+      this.pos.set([this.v.x, this.v.y, this.v.z], i * 6 + 3);
     }
     for (let i = n; i < this.tags.length; i++) this.tags[i].sprite.visible = false;
     this.lines.geometry.setDrawRange(0, n * 2);
@@ -169,8 +178,10 @@ export class Labels {
     for (let again = 0; again < MAX * 2; again++) {
       const o = this.order.find((o, j) => j < placed && !beside(o.x, wide * 1.02) && y < o.y + o.tall + gap - 1e-4 && o.y < y + tall + gap - 1e-4);
       const m = o ? null : this.spots.find((m) => !beside(m.x, wide / 2 + CLEAR) && y < m.y + CLEAR - 1e-4 && m.y - CLEAR < y + tall - 1e-4);
+      const p = o || m ? null : this.others.find((p) => !beside(p.x, (wide + p.w) / 2) && y < p.y + p.h - 1e-4 && p.y < y + tall - 1e-4);
       if (o) y = o.y + o.tall + gap;
       else if (m) y = m.y + CLEAR;
+      else if (p) y = p.y + p.h + gap;
       else break;
     }
     return y;
@@ -179,7 +190,7 @@ export class Labels {
   private draw(t: Tag, u: FleetUnit, held: boolean, trip: string): void {
     const state = u.speed > 0.2 ? `${u.state} · ${Math.round(u.speed * 3.6)} km/h` : u.state;
     const load = Math.round(u.load * 20);
-    const key = `${u.name}|${state}|${load}|${held}|${t.px}|${trip}`;
+    const key = `${u.name}|${state}|${load}|${held}|${t.px}|${trip}|${u.alert}`;
     if (t.key === key) return;
     t.key = key;
     const map = t.sprite.material.map as CanvasTexture;
@@ -194,7 +205,8 @@ export class Labels {
     g.fillStyle = held ? 'rgba(10,52,66,0.90)' : 'rgba(6,18,26,0.78)';
     g.fill();
     g.lineWidth = held ? 4 : 2;
-    g.strokeStyle = held ? '#8ff0ff' : `rgba(127,230,255,${small ? 0.3 : 0.45})`;
+    if (u.alert) g.lineWidth = 5;
+    g.strokeStyle = u.alert ? '#ff5a4a' : held ? '#8ff0ff' : `rgba(127,230,255,${small ? 0.3 : 0.45})`;
     g.stroke();
     g.fillStyle = KINDS[u.kind].colour;
     roundRect(g, 15, small ? 14 : 18, 8, h - (small ? 28 : 36), 4);

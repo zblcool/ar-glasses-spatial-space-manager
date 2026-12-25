@@ -79,15 +79,15 @@ import { GRAVEL, SOILS } from './soil';
 import { Assessment, Replay, RULES, type Mark, type Note, type Observed, type RunEvent, type RunRecord } from './assessment';
 import { RAMP_GRADE, ZONES, speedLimit, type Limit } from './zones';
 import { QUIZ_PASS, Quiz } from './quiz';
-import { LightVehicles, type VehicleScript } from './lightvehicle';
+import { LightVehicles, type VehicleScript, vehiclePath } from './lightvehicle';
 import { Rain } from './rain';
-import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type ScenarioAction } from './scenario';
+import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type Scenario, type ScenarioAction } from './scenario';
 import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler, HOIST_TIMES } from './hauler';
 import { ARM_DUMP, ARM_LOW, BUCKET_CARRY, BUCKET_DUMP, LOADER, LOADER_CAB_TOP, LOADER_CYCLE, ZBAR_LINK } from './loader';
 import { BAND, HaulDrill } from './haul';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
-import { Workers, type DozerPose, type WorkerEvent, type WorkerScript } from './workers';
+import { PROX, type ScriptPath, Workers, type DozerPose, type WorkerEvent, workerPath, type WorkerScript } from './workers';
 import { CAPACITY, CARRY_LIFT, PITCH_MAX, RIPPER_DEPTH, RIPPER_Z, ROLL_MAX, footprintDistance, sideOf, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
 import { ViewRig, type ViewPrefs, type ViewSubject, type WalkFootprint } from './view';
 
@@ -217,8 +217,8 @@ export type InstructorCommand =
   | { type: 'weather'; fog?: boolean; night?: boolean; dusk?: boolean; rain?: boolean; dust?: boolean }
   /** A light vehicle (a pickup) sent in on a script round the machine. */
   | { type: 'vehicle'; script: VehicleScript }
-  /** Run a scenario (scenario.ts: checked here), or stop the one running. */
-  | { type: 'scenario'; scenario?: unknown; stop?: boolean }
+  /** Run a scenario (scenario.ts: checked here), or stop the one running; `skip`: on to its next event; `show`: lay it out on the holo room's table instead (false: take it off). */
+  | { type: 'scenario'; scenario?: unknown; stop?: boolean; skip?: boolean; show?: boolean }
   | { type: 'detection'; on: boolean }
   | { type: 'drill'; i: number }
   | { type: 'reset' }
@@ -292,6 +292,10 @@ export interface MineSnapshot {
   dozer: { x: number; z: number; y: number; yaw: number; speed: number; gear: string; load: number; stall: number; lift: number; ripper: number; rpm: number; engine: string; ground: string; cutting: string; pitch: number; roll: number; driving: boolean };
   head: { yaw: number; pitch: number };
   view: string;
+  /** The mine is on the holo room's table. */
+  room: boolean;
+  /** The scenario laid out there from the instructor's console, by its name. */
+  table: string | null;
   belt: boolean;
   lights: boolean;
   weather: { fog: boolean; night: boolean; dusk: boolean; rain: boolean; dust: boolean };
@@ -2601,8 +2605,13 @@ export class MineScene {
     v.ripLoad += (whole - v.ripLoad) * Math.min(1, dt * 3);
   }
 
+  /** Time stands still (the holo room, to explain something): all is drawn and answers, nothing moves. */
+  hold = false;
+
   /** Once per frame, before rendering. */
-  update(head: Camera, dt: number): void {
+  update(head: Camera, frame: number): void {
+    // (Held, a step too short to see rather than none: speeds are worked out over it.)
+    const dt = this.hold ? 1e-6 : frame;
     this.t += dt;
     const t = this.t;
     const v = this.vehicle;
@@ -2809,7 +2818,7 @@ export class MineScene {
     if (!this.replay) this.assessment.update(this.obs);
     this.assist(t, sv.info);
     this.workLights();
-    this.publish(t, dt);
+    this.publish(t, frame);
     this.sky.position.copy(this.camPos);
     this.stars.position.copy(this.camPos);
     // On the sand table the mine floats in the room: no sky round it.
@@ -3496,6 +3505,8 @@ export class MineScene {
       return;
     }
     if (this.assessment.active) this.toggleAssessment();
+    // (A scenario on the holo room's table is over first, and the pit as it was before it.)
+    if (this.before) this.rehearse(null);
     // A run is the dozer's and the truck's: out of the excavator to play one.
     if (this.machine === 'excavator') this.switchMachine('dozer', true);
     const v = this.vehicle;
@@ -3510,7 +3521,12 @@ export class MineScene {
     this.marksCache = null;
     this.view.freeOk = true;
     if (this.view.mode === 'cab') this.view.set({ mode: 'chase' });
-    this.onToast(`Replaying ${rec.operator}'s run (${clock(rec.duration)}) at 2× · Space pause · ← → 5 s · ↑ ↓ marks · R speed · U free camera · ⇧G stop`);
+    this.onToast(`Replaying ${rec.operator}'s run (${clock(rec.duration)}) at 2× · Space pause · ← → 5 s · ↑ ↓ marks · R speed${this.view.external ? '' : ' · U free camera'} · ⇧G stop`);
+  }
+
+  /** The run being played back, for the holo room's table (null: none). */
+  get played(): Replay | null {
+    return this.replay;
   }
   private livePose = { x: 0, z: 0, yaw: 0, lift: 0, machine: 'dozer' as 'dozer' | 'truck', truck: { x: 0, z: 0, yawF: 0, yawR: 0, tip: 0 } };
 
@@ -3831,6 +3847,61 @@ export class MineScene {
     if (this.assessment.active) this.assessment.note(this.obs, `Scenario started: ${sc.name}`);
   }
 
+  /** A scenario the instructor's console wants laid out on the holo room's table (null: none). */
+  brief: Scenario | null = null;
+  /** What a rehearsal on the table found, to put back after it. */
+  private before: { weather: { fog: boolean; night: boolean; dusk: boolean; rain: boolean; dust: boolean }; detection: boolean; machine: Machine; wet: number; faults: boolean[][] } | null = null;
+
+  /** A scenario begun on the holo room's table is on (not one of the cab's). */
+  get rehearsing(): boolean {
+    return !!this.before;
+  }
+
+  /**
+   * Run a scenario on the holo room's table, nobody driving; null ends it, and the weather, the
+   * machine in use and the rest are as they were before it.
+   */
+  rehearse(sc: Scenario | null): void {
+    if (sc) {
+      if (this.assessment.active) {
+        this.onToast('An assessed run is on in the Dozer Cab: end it there first (G)');
+        return;
+      }
+      const found = this.before ?? { weather: { ...this.weather }, detection: this.workers.detection, machine: this.machine, wet: this.wet, faults: [this.vehicle, this.truck].map((m) => [m.hydraulicFault, m.overheat, m.brakeFade]) };
+      this.startScenario(sc);
+      if (this.scenario) this.before = found;
+      return;
+    }
+    const b = this.before;
+    if (!b) return this.stopScenario();
+    this.before = null;
+    if (this.scenario) this.onToast(`Scenario ended: ${this.scenario.scenario.name} · the pit is as it was before it`);
+    this.scenario = null;
+    this.workers.clear();
+    this.lightVehicles.clear();
+    for (const [i, m] of [this.vehicle, this.truck].entries()) [m.hydraulicFault, m.overheat, m.brakeFade] = b.faults[i];
+    this.workers.detection = b.detection;
+    this.setWeather(b.weather);
+    this.wet = b.wet;
+    this.message = null;
+    if (b.machine !== this.machine) this.switchMachine(b.machine, true);
+  }
+
+  /** Where one of the machines stands, as the people and pickups of a scenario find it. */
+  poseOf(m: Machine): DozerPose {
+    if (m === this.machine) return { ...this.pose() };
+    const k = this.truck;
+    if (m === 'truck') return { x: (k.x + k.rx) / 2, z: (k.z + k.rz) / 2, yaw: k.yawR + k.phi / 2, speed: 0, gap: this.truckGap, length: 1.45 };
+    const v = m === 'dozer' ? this.vehicle : this.digger;
+    return { x: v.x, z: v.z, yaw: v.yaw, speed: 0 };
+  }
+
+  /** The way a person or a pickup would take round a machine where it stands now (null: the event sends nobody). */
+  scriptPath(a: ScenarioAction, m: Machine): ScriptPath | null {
+    if (a.do === 'person') return workerPath(a.script, this.poseOf(m));
+    return a.do === 'vehicle' ? vehiclePath(a.script, this.poseOf(m), (x, z) => this.ground.height(x, z)) : null;
+  }
+
   private stopScenario(): void {
     if (!this.scenario) return;
     const name = this.scenario.scenario.name;
@@ -3922,8 +3993,16 @@ export class MineScene {
         if (this.assessment.active) this.assessment.note(o, `Light vehicle sent in: ${c.script}`);
         break;
       case 'scenario':
-        if (c.stop) this.stopScenario();
-        else this.startScenario(c.scenario);
+        if (c.show !== undefined) this.brief = c.show ? parseScenario(c.scenario).scenario : null;
+        else if (c.skip) this.scenario?.skip();
+        // (One begun on the holo room's table ends as it does there.)
+        else if (c.stop && this.before) this.rehearse(null);
+        else if (c.stop) this.stopScenario();
+        else {
+          const sc = this.view.external ? parseScenario(c.scenario).scenario : null;
+          if (sc) this.rehearse(sc);
+          else this.startScenario(c.scenario);
+        }
         break;
       case 'fault':
         if (c.what === 'hydraulic') v.hydraulicFault = c.on;
@@ -4130,6 +4209,8 @@ export class MineScene {
         : { x: v.x, z: v.z, y: v.y, yaw: v.yaw, speed: v.speed, gear: v.gearLabel, load: v.load, stall: v.pushStall, lift: v.lift, ripper: v.ripper, rpm: v.rpm, engine: v.engine, ground: v.under.name, cutting: v.cutting.name, pitch: v.pitch, roll: v.roll, driving: o.driving },
       head: { yaw: o.headYaw, pitch: o.headPitch },
       view: this.view.mode,
+      room: !!this.view.external,
+      table: this.brief?.name ?? null,
       belt: this.belt,
       lights: this.lights,
       weather: { ...this.weather },
@@ -4172,24 +4253,38 @@ export class MineScene {
   fleet(out: FleetUnit[]): number {
     if (this.terrain.site) return 0;
     let n = this.traffic.fleet(out, 0);
-    const add = (id: string, name: string, kind: FleetUnit['kind'], x: number, y: number, z: number, h: number, speed: number, load: number, state: string, boxes: Obstacle[]) => {
+    const add = (id: string, name: string, kind: FleetUnit['kind'], x: number, y: number, z: number, h: number, speed: number, load: number, state: string, boxes: Obstacle[], alert = false) => {
       const u = (out[n++] ??= newUnit());
-      Object.assign(u, { id, name, kind, x, y, z, h, speed, load, state, boxes });
+      Object.assign(u, { id, name, kind, x, y, z, h, speed, load, state, boxes, alert });
     };
     const v = this.vehicle;
     const k = this.truck;
     const d = this.digger;
     const does = (on: boolean, speed: number) => (Math.abs(speed) > 0.1 ? 'moving' : on ? 'idling' : 'parked');
-    add('dozer', 'DOZER', 'dozer', v.x, v.y, v.z, 4.5, Math.abs(v.speed), Math.min(1, v.load / CAPACITY), does(v.engine === 'running', v.speed), [v.footprint(0)]);
+    const played = (m: Machine) => (this.replay && this.machine === m ? 'played back' : null);
+    add('dozer', 'DOZER', 'dozer', v.x, v.y, v.z, 4.5, Math.abs(v.speed), Math.min(1, v.load / CAPACITY), played('dozer') ?? does(v.engine === 'running', v.speed), [v.footprint(0)]);
     const adt: Obstacle[] = [];
     k.boxes(adt);
-    add('adt', 'ARTIC TRUCK', 'truck', k.x, k.y, k.z, 5, Math.abs(k.v), Math.min(1, k.payload / ADT.rated), does(k.engine === 'running', k.v), adt);
+    add('adt', 'ARTIC TRUCK', 'truck', k.x, k.y, k.z, 5, Math.abs(k.v), Math.min(1, k.payload / ADT.rated), played('truck') ?? does(k.engine === 'running', k.v), adt);
     add('excavator30', 'EXCAVATOR 30', 'excavator', d.x, d.y, d.z, 5, Math.abs(d.v), 0, does(d.engine === 'running', d.v), [d.footprint(0.8)]);
     const l = this.loaderSnd;
     this.haul.sound(l);
     const lb: Obstacle[] = [];
     this.haul.loaderBoxes(lb);
     add('loader', 'LOADER', 'loader', l.x, l.y - 2, l.z, 5, l.speed, 0, this.haul.active ? 'loading' : 'standing by', lb);
+    // People on foot and pickups, with how far they are from the machine in use.
+    const d0 = this.pose();
+    const off = (x: number, z: number) => Math.max(0, Math.round(d0.gap ? d0.gap(x, z) : footprintDistance(d0.x, d0.z, d0.yaw, x, z)));
+    for (const w of this.workers.list) {
+      if (w.state === 'gone') continue;
+      const gap = off(w.x, w.z);
+      const does_ = w.state === 'down' ? 'struck' : `${{ walk: 'walking', stand: 'standing', flee: 'walking clear' }[w.state]} · ${gap} m off`;
+      add(`person-${w.id}`, w.name.toUpperCase(), 'person', w.x, w.y, w.z, 1.8, 0, 0, does_, [{ x: w.x, z: w.z, hx: 0.1, hz: 0.1, yaw: w.yaw, y0: w.y, y1: w.y + 1.9 }], w.state === 'down' || gap < PROX.danger);
+    }
+    for (const c of this.lightVehicles.list) {
+      if (c.state === 'gone') continue;
+      add(`pickup-${c.id}`, `PICKUP ${c.id}`, 'pickup', c.x, c.y, c.z, 1.9, c.speed, 0, { drive: 'driving', wait: 'waiting', yield: 'giving way' }[c.state], [c.obstacle()]);
+    }
     return n;
   }
 

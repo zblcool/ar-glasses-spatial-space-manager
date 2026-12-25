@@ -131,7 +131,7 @@ export interface MachineSound {
 export interface FleetUnit {
   id: string;
   name: string;
-  kind: 'truck' | 'excavator' | 'loader' | 'dozer';
+  kind: 'truck' | 'excavator' | 'loader' | 'dozer' | 'person' | 'pickup';
   /** Its foot (mine frame), and its height (m). */
   x: number;
   y: number;
@@ -143,9 +143,11 @@ export interface FleetUnit {
   state: string;
   /** Where its body is: a box, or two where it bends in the middle. */
   boxes: Obstacle[];
+  /** Someone struck, or in the danger zone round the machine in use. */
+  alert: boolean;
 }
 
-export const newUnit = (): FleetUnit => ({ id: '', name: '', kind: 'truck', x: 0, y: 0, z: 0, h: 5, speed: 0, load: 0, state: '', boxes: [] });
+export const newUnit = (): FleetUnit => ({ id: '', name: '', kind: 'truck', x: 0, y: 0, z: 0, h: 5, speed: 0, load: 0, state: '', boxes: [], alert: false });
 
 /** Where a machine is going: to the excavator for a load, or out of the pit with one. */
 export interface Trip {
@@ -381,6 +383,7 @@ export class Traffic {
       u.id = `truck-${i + 1}`;
       u.name = `TRUCK ${String(i + 1).padStart(2, '0')}`;
       u.kind = 'truck';
+      u.alert = false;
       u.x = tr.cx;
       u.y = tr.cy;
       u.z = tr.cz;
@@ -395,6 +398,7 @@ export class Traffic {
     u.id = 'excavator';
     u.name = 'EXCAVATOR';
     u.kind = 'excavator';
+    u.alert = false;
     u.x = p.x;
     u.y = p.y;
     u.z = p.z;

@@ -2,7 +2,7 @@ import { BoxGeometry, CylinderGeometry, Group, Mesh, MeshStandardMaterial, Objec
 import type { Hazard } from './guidance';
 import { footprintDistance, sideOf, type Obstacle } from './vehicle';
 import { sunMapped } from './materials';
-import type { DozerPose } from './workers';
+import type { DozerPose, ScriptPath } from './workers';
 
 /**
  * Light vehicles: the site's pickups (a supervisor, a fitter, the surveyor) that share the
@@ -39,6 +39,39 @@ const amber = new MeshStandardMaterial({ color: '#ffae22', emissive: '#ff9500', 
 const flagMat = new MeshStandardMaterial({ color: '#ff5a00', emissive: '#ff4000', emissiveIntensity: 0.5, roughness: 0.7, side: DoubleSide });
 const stripe = new MeshStandardMaterial({ color: '#ffd400', emissive: '#c8a000', emissiveIntensity: 0.3, roughness: 0.4 });
 
+/** The way a script takes round the machine where it is now. */
+export function vehiclePath(script: VehicleScript, d: DozerPose, height: (x: number, z: number) => number): ScriptPath {
+  const fx = -Math.sin(d.yaw);
+  const fz = -Math.cos(d.yaw);
+  const rx = Math.cos(d.yaw);
+  const rz = -Math.sin(d.yaw);
+  const k = d.length ?? 1;
+  const at = (f: number, r: number, pause = 0): [number, number, number] => [d.x + fx * f * k + rx * r, d.z + fz * f * k + rz * r, pause];
+  // Across the path 22 m ahead, left to right, without stopping.
+  let path = [at(22, -60), at(22, -12), at(22, 12), at(22, 60)];
+  // Head-on along the machine's path; stops 20 m off for the operator to see it, then pulls round to the right.
+  if (script === 'oncoming') path = [at(80, 1.5), at(20, 1.5, 8), at(14, 10), at(-10, 12), at(-60, 12)];
+  // Up from behind on the left into the blind spot, parks there a while, then leaves the way it came.
+  else if (script === 'behind') path = [at(-60, -6), at(-14, -2.5), at(-10, 0, 25), at(-16, -12), at(-60, -14)];
+  // Keep to the machine's level: each point is walked out from the machine and stops short
+  // of where the ground leaves the machine's level (a crest, a bench face up or down).
+  const y0 = height(d.x, d.z);
+  return path.map(([x, z, pause]) => {
+    const len = Math.hypot(x - d.x, z - d.z);
+    let f = 0;
+    for (let r = 1; r <= len; r += 1) {
+      const g = r / len;
+      if (Math.abs(height(d.x + (x - d.x) * g, d.z + (z - d.z) * g) - y0) > 2) break;
+      f = g;
+    }
+    if (len >= 1 && f > (len - 1) / len) f = 1;
+    // Short of the edge by a pickup's length, never inside the machine.
+    const r = Math.max(Math.min(len, 9), f * len - 4);
+    const g = len > 0 ? Math.min(1, r / len) : 0;
+    return [d.x + (x - d.x) * g, d.z + (z - d.z) * g, pause];
+  });
+}
+
 export class LightVehicle {
   readonly group = new Group();
   x = 0;
@@ -48,7 +81,7 @@ export class LightVehicle {
   speed = 0;
   state: 'drive' | 'wait' | 'yield' | 'gone' = 'drive';
   readonly name: string;
-  private path: Array<[number, number, number]> = [];
+  private path: ScriptPath = [];
   private i = 0;
   private wait = 0;
   private readonly beacon: Mesh;
@@ -110,43 +143,7 @@ export class LightVehicle {
 
   /** Lay out the script round the machine where it is now. */
   plan(d: DozerPose, height: (x: number, z: number) => number): void {
-    const fx = -Math.sin(d.yaw);
-    const fz = -Math.cos(d.yaw);
-    const rx = Math.cos(d.yaw);
-    const rz = -Math.sin(d.yaw);
-    const k = d.length ?? 1;
-    const at = (f: number, r: number, pause = 0): [number, number, number] => [d.x + fx * f * k + rx * r, d.z + fz * f * k + rz * r, pause];
-    switch (this.script) {
-      case 'cross':
-        // Across the path 22 m ahead, left to right, without stopping.
-        this.path = [at(22, -60), at(22, -12), at(22, 12), at(22, 60)];
-        break;
-      case 'oncoming':
-        // Head-on along the machine's path; stops 20 m off for the operator to see it, then pulls round to the right.
-        this.path = [at(80, 1.5), at(20, 1.5, 8), at(14, 10), at(-10, 12), at(-60, 12)];
-        break;
-      case 'behind':
-        // Up from behind on the left into the blind spot, parks there a while, then leaves the way it came.
-        this.path = [at(-60, -6), at(-14, -2.5), at(-10, 0, 25), at(-16, -12), at(-60, -14)];
-        break;
-    }
-    // Keep to the machine's level: each point is walked out from the machine and stops short
-    // of where the ground leaves the machine's level (a crest, a bench face up or down).
-    const y0 = height(d.x, d.z);
-    this.path = this.path.map(([x, z, pause]) => {
-      const len = Math.hypot(x - d.x, z - d.z);
-      let f = 0;
-      for (let r = 1; r <= len; r += 1) {
-        const g = r / len;
-        if (Math.abs(height(d.x + (x - d.x) * g, d.z + (z - d.z) * g) - y0) > 2) break;
-        f = g;
-      }
-      if (len >= 1 && f > (len - 1) / len) f = 1;
-      // Short of the edge by a pickup's length, never inside the machine.
-      const r = Math.max(Math.min(len, 9), f * len - 4);
-      const g = len > 0 ? Math.min(1, r / len) : 0;
-      return [d.x + (x - d.x) * g, d.z + (z - d.z) * g, pause];
-    });
+    this.path = vehiclePath(this.script, d, height);
     const p = this.path[0];
     const q = this.path[1];
     this.x = p[0];

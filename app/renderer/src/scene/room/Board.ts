@@ -1,15 +1,58 @@
-import { type CanvasTexture, Mesh, MeshBasicMaterial, type PerspectiveCamera, PlaneGeometry, Plane, type Ray, Scene, Vector3 } from 'three';
-import { canvasTexture, makeCanvas, roundRect, UI_FONT } from '../../ui/canvasKit';
+import { Vector3 } from 'three';
+import { roundRect, UI_FONT } from '../../ui/canvasKit';
 import type { FleetUnit, PitOps, Trip, TruckOps } from '../mine/traffic';
 import { TABLE } from './HoloRoom';
 import { type HoloTable, KINDS } from './HoloTable';
+import { FAINT, INK, LINE, Pane, SOFT, wrap } from './Pane';
 
 /**
- * The war room's board: a pane of light beside the hologram with the pit's work on it, every number
- * counted in the simulation (Traffic.ops). Loads taken out, trucks in line, how busy the excavator
- * is; the haul road as a strip with the trucks on it; a line for each machine, to point at (it is
- * marked on the hologram) and to press (stay with it). It keeps to the viewer's right as they walk round.
+ * The war room's board: a pane of light beside the hologram, in three pages.
+ * - The pit: its work, every number counted in the simulation (Traffic.ops). Loads taken out, trucks
+ *   in line, how busy the excavator is; the haul road as a strip with the trucks on it; a line for each
+ *   machine, to point at (it is marked on the hologram) and to press (stay with it).
+ * - The run: an assessed run played back on the hologram, whose it is, how it went, what cost points
+ *   and when, each to press (there it goes).
+ * - Scenarios: one of the instructor's, its conditions and events, laid out on the hologram.
+ * It keeps to the viewer's right as they walk round.
  */
+
+export type Page = 'pit' | 'run' | 'scenario';
+const TABS: Array<[Page, string]> = [['pit', 'THE PIT'], ['run', 'THE RUN'], ['scenario', 'SCENARIO']];
+
+/** A line of a run or a scenario: its number on the hologram ('' for none), when, what, and what it cost. */
+export interface Entry {
+  id: string;
+  n: string;
+  t: number;
+  text: string;
+  more: string;
+  colour: string;
+  state: 'past' | 'now' | 'next';
+  /** Said for the story only: it cost nothing. */
+  quiet: boolean;
+}
+export interface RunPage {
+  operator: string;
+  /** What was driven, for how long, when. */
+  what: string;
+  score: number;
+  passed: boolean;
+  playing: boolean;
+  rate: number;
+  /** How many of each, the worst first. */
+  counts: Array<[name: string, colour: string, n: number]>;
+  entries: Entry[];
+}
+export interface ScenarioPage {
+  i: number;
+  of: number;
+  name: string;
+  conditions: string;
+  notes: string;
+  entries: Entry[];
+  /** Its clock (s), or null: it isn't running. */
+  t: number | null;
+}
 
 const W = 860;
 const PAD = 34;
@@ -21,15 +64,10 @@ const WIDE = 1.2;
 const ASIDE = 2.36;
 const BEHIND = 0.6;
 const HIGH = 1.5;
-const MAX_ROWS = 12;
+const MAX_ROWS = 11;
 const H = ROWS_AT + ROW * 11 + 26;
 /** Drawn again this often (s). */
 const EVERY = 0.5;
-
-const INK = '#f2fbff';
-const SOFT = 'rgba(206,240,250,0.88)';
-const FAINT = 'rgba(170,215,230,0.66)';
-const LINE = 'rgba(127,230,255,0.28)';
 
 /** "1:20", for how long something has lasted. */
 export const lasted = (s: number): string => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -57,15 +95,15 @@ function doing(t: TruckOps, o: PitOps): string {
   }
 }
 
-export class Board {
-  readonly scene = new Scene();
+export class Board extends Pane {
   /** Wanted at all (T). */
   on = true;
-  private readonly canvas = makeCanvas(W, H);
-  private readonly map: CanvasTexture;
-  private readonly mesh: Mesh<PlaneGeometry, MeshBasicMaterial>;
-  private rows: string[] = [];
-  private hot: string | null = null;
+  page: Page = 'pit';
+  /** What the other pages show, asked for as they are drawn (null: nothing yet). */
+  run: () => RunPage | null = () => null;
+  scenario: () => ScenarioPage | null = () => null;
+  /** Changed when a page has something new to show at once. */
+  stamp = 0;
   private round: number | null = null;
   private high = HIGH;
   /** How large it is (1: as on a monitor). */
@@ -74,36 +112,22 @@ export class Board {
   lower = 0;
   /** And further aside by so much (m): clear of the hologram and the tags at its edge. */
   aside = 0;
+  /** The pit's time stands still. */
+  held = false;
   private since = EVERY;
   private drawn = '';
-  private up = 0;
-  private readonly plane = new Plane();
-  private readonly v = new Vector3();
   private readonly at = new Vector3();
   /** What it shows (for the tests). */
   ops: PitOps | null = null;
 
   constructor() {
-    this.map = canvasTexture(this.canvas[0]);
-    this.map.anisotropy = 8;
-    this.mesh = new Mesh(new PlaneGeometry(WIDE, (WIDE * H) / W), new MeshBasicMaterial({ map: this.map, transparent: true, depthTest: false, depthWrite: false, toneMapped: false, opacity: 0 }));
-    this.mesh.visible = false;
-    this.scene.add(this.mesh);
-  }
-
-  get visible(): boolean {
-    return this.mesh.visible;
+    super(W, H, WIDE);
   }
 
   /** Once a frame. `eye`: the viewer (room frame). */
   update(dt: number, table: HoloTable, eye: Vector3): void {
-    const want = this.on && table.on && table.show > 0.92 ? 1 : 0;
-    this.up += Math.sign(want - this.up) * Math.min(Math.abs(want - this.up), dt / 0.35);
-    this.mesh.visible = this.up > 0;
-    this.mesh.material.opacity = this.up;
-    if (!this.up) {
+    if (!this.fade(dt, this.on && table.on && table.show > 0.92)) {
       this.round = null;
-      this.hot = null;
       return;
     }
     // To the viewer's right of the table, coming round with them.
@@ -119,34 +143,41 @@ export class Board {
     this.mesh.rotation.y = Math.atan2(eye.x - this.at.x, eye.z - this.at.z);
 
     this.since += dt;
-    const lit = `${this.hot}|${table.followed}`;
+    const lit = `${this.page}|${this.hot}|${table.followed}|${this.stamp}|${this.held}`;
     if (this.since < EVERY && lit === this.drawn) return;
     this.since = 0;
     this.drawn = lit;
     this.ops = table.ops();
-    if (this.ops) this.draw(this.ops, table);
+    this.areas = [];
+    this.card();
+    const o = this.ops;
+    if (this.page === 'run') this.drawRun(this.run());
+    else if (this.page === 'scenario') this.drawScenario(this.scenario());
+    else if (o) this.drawPit(o, table);
     this.map.needsUpdate = true;
   }
 
-  private draw(o: PitOps, table: HoloTable): void {
-    const [, g] = this.canvas;
-    const text = (t: string, x: number, y: number, font: string, colour: string, align: CanvasTextAlign = 'left', max?: number) => {
-      g.font = `${font} ${UI_FONT}`;
-      g.fillStyle = colour;
-      g.textAlign = align;
-      g.fillText(t, x, y, max);
-    };
-    g.clearRect(0, 0, W, H);
-    g.textBaseline = 'alphabetic';
-    roundRect(g, 3, 3, W - 6, H - 6, 30);
-    g.fillStyle = 'rgba(6,18,26,0.80)';
-    g.fill();
-    g.strokeStyle = 'rgba(127,230,255,0.45)';
-    g.lineWidth = 2;
-    g.stroke();
+  /** The pages' names, the one shown lit; and what goes on at the right. */
+  private tabs(right: string): void {
+    let x = PAD;
+    for (const [page, name] of TABS) {
+      const on = page === this.page;
+      this.g.font = `600 31px ${UI_FONT}`;
+      const w = this.g.measureText(name).width;
+      this.area(`page:${page}`, x - 12, 20, w + 24, 54);
+      this.text(name, x, 58, '600 31px', on ? INK : FAINT);
+      if (on) {
+        this.g.fillStyle = '#7fe6ff';
+        this.g.fillRect(x, 70, w, 4);
+      }
+      x += w + 34;
+    }
+    this.text(right, W - PAD, 58, '400 27px', FAINT, 'right');
+  }
 
-    text('THE PIT, LIVE', PAD, 58, '600 32px', INK);
-    text(`running ${lasted(o.time)}`, W - PAD, 58, '400 28px', FAINT, 'right');
+  private drawPit(o: PitOps, table: HoloTable): void {
+    const g = this.g;
+    this.tabs(this.held ? 'time stands still' : `running ${lasted(o.time)}`);
 
     // Three numbers.
     const wide = (W - 2 * PAD) / 3;
@@ -158,47 +189,150 @@ export class Board {
     ];
     for (const [i, [name, value, more]] of tiles.entries()) {
       const x = PAD + i * wide;
-      text(name, x, 108, '400 27px', SOFT, 'left', wide - 16);
-      text(value, x, 172, '600 62px', INK);
-      text(more, x, 206, '400 27px', FAINT, 'left', wide - 16);
+      this.text(name, x, 116, '400 27px', SOFT, 'left', wide - 16);
+      this.text(value, x, 176, '600 60px', INK);
+      this.text(more, x, 208, '400 27px', FAINT, 'left', wide - 16);
     }
 
-    this.strip(g, o, text);
+    this.road(o);
 
-    // Every machine.
+    // Every machine: the trucks, people on foot and pickups, the rest; those parked go first if there is no room.
     g.fillStyle = LINE;
     g.fillRect(PAD, ROWS_AT - 8, W - 2 * PAD, 2);
-    this.rows = [];
-    const line = (id: string, kind: FleetUnit['kind'], name: string, state: string, dim: boolean) => {
-      if (this.rows.length >= MAX_ROWS) return;
-      const y = ROWS_AT + this.rows.length * ROW;
-      this.rows.push(id);
-      const held = table.followed === id;
-      if (held || this.hot === id) {
-        roundRect(g, PAD - 16, y + 2, W - 2 * PAD + 32, ROW - 4, 12);
-        g.fillStyle = held ? 'rgba(127,230,255,0.26)' : 'rgba(127,230,255,0.13)';
-        g.fill();
-      }
+    type Row = [id: string, kind: FleetUnit['kind'], name: string, state: string, dim: boolean];
+    const rows: Row[] = o.trucks.map((t) => [t.id, 'truck', t.name, doing(t, o), t.state === 'away']);
+    const units = table.units.slice(0, table.unitCount).filter((u) => !/^truck-\d+$/.test(u.id));
+    const afoot = (u: FleetUnit) => (u.kind === 'person' || u.kind === 'pickup' ? 0 : 1);
+    for (const u of units.sort((a, b) => afoot(a) - afoot(b))) {
+      const state = u.speed > 0.2 ? `${u.state} · ${Math.round(u.speed * 3.6)} km/h` : u.state;
+      const loading = u.id === 'excavator' && o.loading ? o.trucks.find((t) => t.id === o.loading!.id) : null;
+      rows.push([u.id, u.kind, u.name, loading ? `loading ${loading.name}` : state, /parked/.test(u.state)]);
+    }
+    for (let i = rows.length - 1; i >= 0 && rows.length > MAX_ROWS; i--) if (rows[i][4]) rows.splice(i, 1);
+    for (const [i, [id, kind, name, state, dim]] of rows.slice(0, MAX_ROWS).entries()) {
+      const y = ROWS_AT + i * ROW;
+      this.area(id, PAD - 16, y + 2, W - 2 * PAD + 32, ROW - 4, table.followed === id);
       g.fillStyle = KINDS[kind].colour;
       g.globalAlpha = dim ? 0.45 : 1;
       roundRect(g, PAD, y + 12, 8, ROW - 24, 4);
       g.fill();
       g.globalAlpha = 1;
-      text(name, PAD + 24, y + 35, '600 28px', dim ? FAINT : INK);
-      text(state, W - PAD, y + 35, '400 28px', dim ? FAINT : SOFT, 'right', 470);
-    };
-    for (const t of o.trucks) line(t.id, 'truck', t.name, doing(t, o), t.state === 'away');
-    for (let i = 0; i < table.unitCount; i++) {
-      const u = table.units[i];
-      if (/^truck-\d+$/.test(u.id)) continue;
-      const state = u.speed > 0.2 ? `${u.state} · ${Math.round(u.speed * 3.6)} km/h` : u.state;
-      const loading = u.id === 'excavator' && o.loading ? o.trucks.find((t) => t.id === o.loading!.id) : null;
-      line(u.id, u.kind, u.name, loading ? `loading ${loading.name}` : state, /parked/.test(u.state));
+      this.text(name, PAD + 24, y + 35, '600 28px', dim ? FAINT : INK);
+      this.text(state, W - PAD, y + 35, '400 28px', dim ? FAINT : SOFT, 'right', 470);
     }
   }
 
+  /** An assessed run: whose, how it went, what happened when. */
+  private drawRun(r: RunPage | null): void {
+    const g = this.g;
+    if (!r) {
+      this.tabs('');
+      this.text('No run on the table', PAD, 150, '600 36px', INK);
+      this.lines('An assessed run of the Dozer Cab, played back on the hologram: the way it went, and where and when it lost points.', PAD, 200, 7);
+      this.button('run:open', '⇧G', 'Play the last run, or open a saved one', 340);
+      return;
+    }
+    this.tabs(r.playing ? `replay ${r.rate}×` : 'paused');
+    this.text(r.operator, PAD, 128, '600 42px', INK, 'left', 420);
+    this.text(r.what, PAD, 168, '400 26px', FAINT, 'left', 560);
+    // Passed or not, in a word and a mark as well as a colour.
+    const colour = r.passed ? '#41f08a' : '#ff7a6a';
+    this.text(String(r.score), W - PAD - 66, 162, '600 74px', INK, 'right');
+    this.text('/ 100', W - PAD, 162, '400 25px', FAINT, 'right');
+    this.text(r.passed ? '✓ PASS' : '✕ FAIL', W - PAD - 226, 126, '700 32px', colour, 'right');
+    let x = PAD;
+    for (const [name, c, n] of r.counts) {
+      diamond(g, x + 9, 207, 9, c, n > 0 ? 1 : 0.4);
+      this.text(`${n} ${name}`, x + 28, 216, '400 27px', n ? SOFT : FAINT);
+      g.font = `400 27px ${UI_FONT}`;
+      x += 28 + g.measureText(`${n} ${name}`).width + 30;
+    }
+    this.entries(r.entries, 236, 13);
+    this.text('The trucks and the excavator are the pit’s now, not the run’s', PAD, H - 28, '400 25px', FAINT);
+  }
+
+  /** A scenario: what it is for, the conditions, its events. */
+  private drawScenario(s: ScenarioPage | null): void {
+    const g = this.g;
+    this.tabs(s ? (s.t === null ? `${s.i + 1} of ${s.of}` : `running ${lasted(s.t)}`) : '');
+    if (!s) {
+      this.text('No scenarios', PAD, 150, '600 36px', INK);
+      return;
+    }
+    // One and the next, while none runs.
+    if (s.t === null) {
+      for (const [id, x, d] of [['sc:prev', W - PAD - 140, -1], ['sc:next', W - PAD - 64, 1]] as const) {
+        this.area(id, x, 90, 64, 58);
+        g.strokeStyle = INK;
+        g.lineWidth = 5;
+        g.lineCap = 'round';
+        g.beginPath();
+        g.moveTo(x + 32 - d * 7, 105);
+        g.lineTo(x + 32 + d * 7, 119);
+        g.lineTo(x + 32 - d * 7, 133);
+        g.stroke();
+      }
+    }
+    this.text(s.name, PAD, 132, '600 38px', INK, 'left', s.t === null ? 640 : W - 2 * PAD);
+    this.text(s.conditions, PAD, 172, '400 27px', '#a9c8ff', 'left', W - 2 * PAD);
+    const end = this.lines(s.notes, PAD, 214, 5);
+    if (s.entries.length) this.entries(s.entries, end + 4, Math.floor((H - 30 - end) / ROW));
+    else this.text('No events: the conditions only', PAD, end + 40, '400 27px', FAINT);
+  }
+
+  /** Words in lines under each other; where the next thing can go. */
+  private lines(t: string, x: number, y: number, max: number): number {
+    this.g.font = `400 26px ${UI_FONT}`;
+    const out = t ? wrap(this.g, t, W - 2 * PAD, max) : [];
+    for (const [i, l] of out.entries()) this.text(l, x, y + i * 35, '400 26px', SOFT);
+    return y - 22 + out.length * 35;
+  }
+
+  private button(id: string, key: string, t: string, y: number): void {
+    const g = this.g;
+    this.area(id, PAD, y, W - 2 * PAD, 74, this.hot === id, 18);
+    roundRect(g, PAD, y, W - 2 * PAD, 74, 18);
+    g.strokeStyle = 'rgba(127,230,255,0.55)';
+    g.lineWidth = 2;
+    g.stroke();
+    this.text(t, PAD + 26, y + 47, '600 30px', INK);
+    this.text(key, W - PAD - 26, y + 47, '400 28px', FAINT, 'right');
+  }
+
+  /** The lines of a run or a scenario, those round now if there are more than fit. */
+  private entries(all: Entry[], y0: number, fit: number): void {
+    const g = this.g;
+    g.fillStyle = LINE;
+    g.fillRect(PAD, y0 - 2, W - 2 * PAD, 2);
+    const at = all.findIndex((e) => e.state !== 'past');
+    const from = Math.max(0, Math.min(all.length - fit, (at < 0 ? all.length : at) - Math.ceil(fit / 2)));
+    for (const [i, e] of all.slice(from, from + fit).entries()) {
+      const y = y0 + i * ROW;
+      this.area(e.id, PAD - 16, y + 2, W - 2 * PAD + 32, ROW - 4, e.state === 'now');
+      const ink = e.quiet ? FAINT : e.state === 'past' ? SOFT : INK;
+      if (e.n) badge(g, PAD + 24, y + ROW / 2, 17, e.n, e.colour);
+      else {
+        g.fillStyle = FAINT;
+        g.beginPath();
+        g.arc(PAD + 24, y + ROW / 2, 4, 0, Math.PI * 2);
+        g.fill();
+      }
+      this.text(lasted(e.t), PAD + 122, y + 35, '400 27px', FAINT, 'right');
+      g.font = `600 28px ${UI_FONT}`;
+      const more = e.more ? g.measureText(e.more).width + 18 : 0;
+      this.text(e.text, PAD + 140, y + 35, e.quiet ? '400 27px' : '400 28px', ink, 'left', W - 2 * PAD - 140 - more);
+      if (e.more) this.text(e.more, W - PAD, y + 35, '600 28px', ink, 'right');
+    }
+    // How many there are out of sight, above and below.
+    const under = all.length - from - fit;
+    if (from > 0) this.text(`↑ ${from}`, W - PAD, y0 - 12, '400 24px', FAINT, 'right');
+    if (under > 0) this.text(`↓ ${under} more`, W - PAD, y0 + fit * ROW + 22, '400 24px', FAINT, 'right');
+  }
+
   /** The haul road, straightened: the lane in over the lane out, the trucks on it by their numbers. */
-  private strip(g: CanvasRenderingContext2D, o: PitOps, text: (t: string, x: number, y: number, font: string, colour: string, align?: CanvasTextAlign) => void): void {
+  private road(o: PitOps): void {
+    const g = this.g;
+    const text = (t: string, x: number, y: number, font: string, colour: string, align: CanvasTextAlign = 'left') => this.text(t, x, y, font, colour, align);
     const [x0, x1] = [PAD + 24, W - PAD - 64];
     const [yIn, yOut] = [302, 358];
     const R = 19;
@@ -264,30 +398,30 @@ export class Board {
     const loading = o.trucks.find((t) => t.state === 'loading');
     if (loading) dot(loading, xe - 2, ye);
   }
+}
 
-  /** Where a ray (room frame) meets the pane, and the machine whose line it is on. */
-  pick(ray: Ray): { at: Vector3; id: string | null } | null {
-    if (!this.mesh.visible) return null;
-    this.plane.setFromNormalAndCoplanarPoint(this.v.set(Math.sin(this.mesh.rotation.y), 0, Math.cos(this.mesh.rotation.y)), this.at);
-    const p = ray.intersectPlane(this.plane, new Vector3());
-    if (!p) return null;
-    const on = this.mesh.worldToLocal(this.v.copy(p));
-    const x = (on.x / WIDE + 0.5) * W;
-    const y = (0.5 - on.y / ((WIDE * H) / W)) * H;
-    if (x < 0 || x > W || y < 0 || y > H) return null;
-    const i = Math.floor((y - ROWS_AT) / ROW);
-    return { at: p, id: this.rows[i] ?? null };
-  }
+/** A number in a spot of its colour, as it is on the hologram: a round one, or longer for more than one digit. */
+export function badge(g: CanvasRenderingContext2D, x: number, y: number, r: number, n: string, colour: string): void {
+  g.font = `700 ${Math.round(r * 1.32)}px ${UI_FONT}`;
+  const w = Math.max(2 * r, g.measureText(n).width + r * 0.9);
+  roundRect(g, x - w / 2, y - r, w, 2 * r, r);
+  g.fillStyle = colour;
+  g.fill();
+  g.fillStyle = '#0a141a';
+  g.textAlign = 'center';
+  g.fillText(n, x, y + r * 0.47);
+  g.textAlign = 'left';
+}
 
-  hover(id: string | null): void {
-    this.hot = id;
-  }
-
-  render(renderer: { autoClear: boolean; render(s: Scene, c: PerspectiveCamera): void }, cam: PerspectiveCamera): void {
-    if (!this.mesh.visible) return;
-    const auto = renderer.autoClear;
-    renderer.autoClear = false;
-    renderer.render(this.scene, cam);
-    renderer.autoClear = auto;
-  }
+export function diamond(g: CanvasRenderingContext2D, x: number, y: number, r: number, colour: string, alpha = 1): void {
+  g.globalAlpha = alpha;
+  g.fillStyle = colour;
+  g.beginPath();
+  g.moveTo(x, y - r);
+  g.lineTo(x + r, y);
+  g.lineTo(x, y + r);
+  g.lineTo(x - r, y);
+  g.closePath();
+  g.fill();
+  g.globalAlpha = 1;
 }
