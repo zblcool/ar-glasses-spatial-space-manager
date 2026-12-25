@@ -5,6 +5,7 @@ import type { MockHead } from '../pose/MockHead';
 import type { ScreenManager } from '../screens/ScreenManager';
 import { DisplayCaptureSource } from '../screens/ScreenSource';
 import { onSurface } from '../screens/curve';
+import type { ChromeButton } from '../ui/SpatialChrome';
 import { anglesFromDirection, VirtualScreen } from '../screens/VirtualScreen';
 import type { ControlAction, ControlCenter } from '../ui/ControlCenter';
 import type { Cursor3D } from '../ui/Cursor3D';
@@ -26,7 +27,7 @@ type Drag =
     }
   | { kind: 'panel'; x: number; y: number }
   /** The curved display's close button or its name (the shape menu). */
-  | { kind: 'chrome'; screen: VirtualScreen; part: 'close' | 'menu' }
+  | { kind: 'chrome'; screen: VirtualScreen; part: ChromeButton }
   /** The 3D model: move it (like a screen), turn it on its ring, drag the explode slider, press a toolbar button. */
   | { kind: 'model-move'; model: ModelObject; dYaw: number; dPitch: number }
   | { kind: 'model-rotate'; model: ModelObject; x: number; y: number }
@@ -53,7 +54,7 @@ export interface InteractionHooks {
   toggleSpatial(): void;
   cycleSpatial(): void;
   toggleSpatialLight(): void;
-  pressSpatial(part: 'close' | 'menu', uv: Vector2 | null): void;
+  pressSpatial(part: ChromeButton, uv: Vector2 | null): void;
   closeSpatialMenu(): boolean;
   /** The wheel over the scenery: more or less of the environment (false: no such scene now). */
   turnCrown(delta: number): boolean;
@@ -67,7 +68,7 @@ export interface InteractionHooks {
 
 type Hit =
   | { kind: 'panel'; uv: Vector2; point: Vector3 }
-  | { kind: 'screen'; screen: VirtualScreen; part: 'content' | 'pill' | 'handle' | 'close' | 'menu'; corner: number; uv: Vector2 | null; point: Vector3 }
+  | { kind: 'screen'; screen: VirtualScreen; part: 'content' | 'pill' | 'handle' | ChromeButton; corner: number; uv: Vector2 | null; point: Vector3 }
   | ({ kind: 'model'; model: ModelObject } & ModelHit);
 
 /** One pointer reading, from the mouse or a tracked hand. */
@@ -289,7 +290,7 @@ export class Interaction {
     return {
       kind: 'screen',
       screen: ud.screen as VirtualScreen,
-      part: ud.corner ? 'handle' : ud.pill ? 'pill' : ((ud.chrome as 'close' | 'menu' | undefined) ?? 'content'),
+      part: ud.corner ? 'handle' : ud.pill ? 'pill' : ((ud.chrome as ChromeButton | undefined) ?? 'content'),
       corner: ud.corner?.[0] > 0 ? 1 : 0,
       uv: hit.uv ?? null,
       point: hit.point,
@@ -481,8 +482,8 @@ export class Interaction {
       const screen = hit.screen;
       this.screens.select(screen);
       const chrome = screen.curved?.chrome;
-      if (hit.part !== 'menu') this.hooks.closeSpatialMenu();
-      if (hit.part === 'close' || hit.part === 'menu') {
+      if (hit.part !== 'menu' && hit.part !== 'shapes') this.hooks.closeSpatialMenu();
+      if (hit.part === 'close' || hit.part === 'menu' || hit.part === 'shapes') {
         this.drag = { kind: 'chrome', screen, part: hit.part };
       } else if (hit.part === 'handle') {
         chrome?.hold('handle');

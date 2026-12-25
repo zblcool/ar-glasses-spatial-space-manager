@@ -12,6 +12,7 @@ const RADIUS = 450;
 const GROUND = 40;
 /** The display's light on the ground, from this many vertical strips of it. */
 const STRIPS = 8;
+const GLOW = 0.05;
 const GLOW_EVERY_S = 0.25;
 const FADE_S = 1.2;
 
@@ -115,7 +116,7 @@ export class LakeEnvironment {
     uImmersion: { value: 1 },
     uForward: { value: 0 },
     uTime: { value: 0 },
-    uGlow: { value: 0.05 },
+    uGlow: { value: GLOW },
     uStripPos: { value: Array.from({ length: STRIPS }, () => new Vector3()) },
     uStripDir: { value: Array.from({ length: STRIPS }, () => new Vector3(0, 0, 1)) },
     uStripLight: { value: Array.from({ length: STRIPS }, () => new Color(0, 0, 0)) },
@@ -222,6 +223,8 @@ export class LakeEnvironment {
       const a = Number.isFinite(screen.radius) ? s / screen.radius : 0;
       u.uStripDir.value[i].set(-Math.sin(a), 0, Math.cos(a)).transformDirection(this.m);
     }
+    // As much as there is of it: it lights up as the display comes in.
+    u.uGlow.value = GLOW * (screen.curved?.material.opacity ?? 1);
     const area = (width * height) / STRIPS;
     const tex = screen.content.material.map;
     const img = tex?.image as CanvasImageSource | null | undefined;

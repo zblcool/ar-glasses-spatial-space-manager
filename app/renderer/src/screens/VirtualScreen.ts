@@ -1,7 +1,7 @@
 import { CanvasTexture, Color, Group, MathUtils, Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry, Vector3, type BufferGeometry, type Object3D, type Vector2 } from 'three';
 import { canvasTexture, drawIcon, glassCard, makeCanvas, roundedAlphaMap, UI_FONT, type IconName } from '../ui/canvasKit';
 import { CHROME, POINTS_PER_METRE, SpatialChrome, type ChromePart } from '../ui/SpatialChrome';
-import { cornerMaterial, curvedGeometry } from './curve';
+import { cornerMaterial, curvedGeometry, type PictureMaterial } from './curve';
 import type { ScreenSource } from './ScreenSource';
 import { KEY_RETURN } from '../platform';
 
@@ -85,8 +85,8 @@ export class VirtualScreen {
   /** The flat panel's material, kept while the screen is curved. */
   private readonly flat: MeshBasicMaterial;
   icon: IconName = 'display';
-  /** The curved display: its controls, its picture's material, and its radius as a share of the distance. */
-  curved: { chrome: SpatialChrome; material: ReturnType<typeof cornerMaterial>; radius: number; built: string } | null = null;
+  /** The curved display: its controls, its picture's material, its radius in display heights, and how much of its size it is shown at. */
+  curved: { chrome: SpatialChrome; material: PictureMaterial; radius: number; built: string; grown: number } | null = null;
   /** Where the screen belongs while the curved display scene has it (saved instead of `layout`). */
   parked: ScreenLayout | null = null;
   /** Shown instead of the source while the curved display has no computer to show (the browser preview). */
@@ -184,8 +184,8 @@ export class VirtualScreen {
   }
 
   /**
-   * Bend the screen round the viewer (radius = `radius` × its distance; 1: every part of it equally
-   * far from the eyes) and give it visionOS's controls, or make it a flat panel again (null).
+   * Bend the screen round the viewer (`radius`: in heights of the display, so that it keeps its form at
+   * any size) and give it visionOS's controls, or make it a flat panel again (null).
    */
   setCurved(radius: number | null): void {
     if (radius === null) {
@@ -196,10 +196,11 @@ export class VirtualScreen {
       this.curved = null;
       this.content.geometry = PLANE;
       this.content.material = this.flat;
+      this.content.position.set(0, 0, 0);
     } else if (this.curved) this.curved.radius = radius;
     else {
       const chrome = new SpatialChrome(this);
-      this.curved = { chrome, material: cornerMaterial(this.content.material.map), radius, built: '' };
+      this.curved = { chrome, material: cornerMaterial(this.content.material.map), radius, built: '', grown: 1 };
       this.content.material = this.curved.material;
       this.content.renderOrder = 5;
       this.group.add(chrome.group);
@@ -216,7 +217,16 @@ export class VirtualScreen {
 
   /** The radius the picture is bent to (m); Infinity: flat. */
   get radius(): number {
-    return this.curved ? this.curved.radius * this.layout.distance : Infinity;
+    return this.curved ? this.curved.radius * this.layout.height : Infinity;
+  }
+
+  /** The curved display on its way in: its size (1: all of it, growing out of a point under its middle) and how solid it is. */
+  present(grown: number, opacity: number): void {
+    if (!this.curved) return;
+    this.curved.grown = grown;
+    this.curved.material.opacity = opacity;
+    this.content.scale.setScalar(grown);
+    this.content.position.y = -0.28 * this.layout.height * (1 - grown);
   }
 
   /** What of the curved display's controls is looked at. */
@@ -329,7 +339,7 @@ export class VirtualScreen {
       if (this.content.geometry !== PLANE) this.content.geometry.dispose();
       this.content.geometry = curvedGeometry(width, height, this.radius);
     }
-    this.content.scale.set(1, 1, 1);
+    this.present(c.grown, c.material.opacity);
     c.material.userData.size.value.set(width, height);
     c.material.userData.corner.value = CHROME.corner * pt;
     c.chrome.place(width, height, this.radius, distance);

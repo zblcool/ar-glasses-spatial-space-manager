@@ -1,4 +1,5 @@
-import { BufferGeometry, Float32BufferAttribute, Matrix4, MeshBasicMaterial, Vector2, Vector3, type Object3D, type Ray, type Texture } from 'three';
+import { BufferGeometry, Float32BufferAttribute, Matrix4, MeshBasicMaterial, Vector2, Vector3, type IUniform, type Object3D, type Ray, type Texture } from 'three';
+import { SOFT_GLSL, SOFTEST_SHARP } from './PictureBlur';
 
 /**
  * A screen bent round a vertical axis. Local axes as for the flat screens: x right, y up, +z towards
@@ -67,22 +68,43 @@ export function curvedGeometry(width: number, height: number, radius: number): B
   return g;
 }
 
+export type PictureMaterial = MeshBasicMaterial & {
+  userData: {
+    size: IUniform<Vector2>;
+    corner: IUniform<number>;
+    /** Blur (standard deviation in display heights), and how far the new picture has come through it. */
+    blur: IUniform<number>;
+    fresh: IUniform<number>;
+    held: IUniform<Texture | null>;
+    now: IUniform<Texture | null>;
+  };
+};
+
 /**
  * The picture's material: unlit, with round corners cut in the shader (a clean edge at any size,
  * where an alpha map would blur), continuous-curvature like Apple's: a superellipse, not a plain arc.
+ * While the display changes shape its picture is blurred: from `held` to `now` (PictureBlur).
  */
-export function cornerMaterial(map: Texture | null): MeshBasicMaterial & { userData: { size: { value: Vector2 }; corner: { value: number } } } {
-  const m = new MeshBasicMaterial({ map, transparent: true, toneMapped: false }) as ReturnType<typeof cornerMaterial>;
-  m.userData.size = { value: new Vector2(1, 1) };
-  m.userData.corner = { value: 0 };
+export function cornerMaterial(map: Texture | null): PictureMaterial {
+  const m = new MeshBasicMaterial({ map, transparent: true, toneMapped: false }) as PictureMaterial;
+  const u = (m.userData = { size: { value: new Vector2(1, 1) }, corner: { value: 0 }, blur: { value: 0 }, fresh: { value: 1 }, held: { value: null }, now: { value: null } });
   m.onBeforeCompile = (shader) => {
-    shader.uniforms.uSize = m.userData.size;
-    shader.uniforms.uCorner = m.userData.corner;
+    Object.assign(shader.uniforms, { uSize: u.size, uCorner: u.corner, uBlur: u.blur, uFresh: u.fresh, uHeld: u.held, uNow: u.now });
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec2 vPane;')
       .replace('#include <uv_vertex>', '#include <uv_vertex>\nvPane = uv;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec2 uSize;\nuniform float uCorner;\nvarying vec2 vPane;')
+      .replace('#include <common>', `#include <common>\nuniform vec2 uSize;\nuniform float uCorner, uBlur, uFresh;\nuniform sampler2D uHeld, uNow;\nvarying vec2 vPane;\n${SOFT_GLSL}`)
+      .replace(
+        '#include <map_fragment>',
+        /* glsl */ `#include <map_fragment>
+        if (uBlur > 0.0) {
+          vec3 blurred = uFresh >= 1.0 ? soft(uNow, vPane, uBlur).rgb
+            : uFresh <= 0.0 ? soft(uHeld, vPane, uBlur).rgb
+            : mix(soft(uHeld, vPane, uBlur).rgb, soft(uNow, vPane, uBlur).rgb, uFresh);
+          diffuseColor.rgb = mix(diffuseColor.rgb, blurred, min(1.0, uBlur / ${SOFTEST_SHARP.toFixed(6)}));
+        }`,
+      )
       .replace(
         '#include <alphamap_fragment>',
         /* glsl */ `

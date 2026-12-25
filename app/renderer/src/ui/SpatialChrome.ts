@@ -2,13 +2,13 @@ import { CanvasTexture, Group, LinearFilter, LinearMipmapLinearFilter, Mesh, Mes
 import type { CurvedMode } from '../../../shared/types';
 import { bend } from '../screens/curve';
 import { canvasTexture, makeCanvas, roundRect, UI_FONT } from './canvasKit';
-import { glassMesh, setBackdrop, type Backdrop, type GlassMesh } from './glass';
+import { glassMesh, setBackdrop, type Backdrop, type DisplayBehind, type GlassMesh } from './glass';
 
 /**
  * The controls round the curved display, laid out as visionOS lays out a window's: under it a
  * window bar to move it by, and beside that a dot that opens into a close button when looked at; a
- * curved handle that shows at a lower corner when you look there; above it the display's name,
- * which opens into Standard · Wide · Ultrawide.
+ * curved handle that shows at a lower corner when you look there; above it the display's name. Tapped,
+ * that turns white and drops a glass menu over the display: Standard, Wide, Ultrawide.
  *
  * Sizes are in visionOS points: an angle, not a length (a point is 1/1360 of the distance), so the
  * controls look the same size however far away the display is.
@@ -17,25 +17,37 @@ export const POINTS_PER_METRE = 1360;
 
 /** All in points. `docs/spatial/README.md` says where each figure comes from. */
 export const CHROME = {
-  corner: 22,
-  bar: { width: 144, height: 10, gap: 30 },
-  close: { dot: 14, open: 36, gap: 28 },
+  corner: 10,
+  bar: { width: 140, height: 10, gap: 26 },
+  close: { dot: 14, open: 36, gap: 25 },
   /**
-   * Handle: its line, how far outside the window's corner it runs, its arms' length, how far from the
-   * corner it answers to a look, and how far in over the window (whose own corner stays clickable).
+   * Handle: its line, its bend, how far outside the window's corner it runs, its arms' length, how far from
+   * the corner it answers to a look, and how far in over the window (whose own corner stays clickable).
    */
-  handle: { line: 11, off: 15, arm: 34, reach: 92, inside: 26 },
-  menu: { closedW: 236, openW: 520, height: 52, openH: 76, gap: 28 },
+  handle: { line: 11, bend: 37, off: 15, arm: 23, reach: 92, inside: 26 },
+  /** The name: `gap` above the display; its badge, text and chevron, from its left end. */
+  name: { width: 250, height: 44, gap: 18, badge: 23, text: 50, chevron: 227 },
+  /** The menu: `gap` under the name, `front` of the display. */
+  menu: { width: 324, row: 59, pad: 4, gap: 14, front: 8, corner: 24, tick: 30, text: 49, icon: 268, inset: 10 },
 };
+const MENU_H = CHROME.menu.row * 3 + CHROME.menu.pad * 2;
+/** Clear pixels round the name's glass, for its smooth edge (points). */
+const MARGIN = 4;
+
+/** Seconds: the menu comes out (`opens`), and goes (`shuts`), as in Apple's film of it. */
+const MENU_S = { opens: 0.2, shuts: 0.09 };
 
 export type ChromeAction = { kind: 'close' } | { kind: 'menu' } | { kind: 'mode'; mode: CurvedMode };
-export type ChromePart = 'bar' | 'close' | 'menu' | 'handle';
+/** What of the controls a pointer is on: `menu` is the name, `shapes` the menu under it. */
+export type ChromePart = 'bar' | 'close' | 'menu' | 'shapes' | 'handle';
+export type ChromeButton = 'close' | 'menu' | 'shapes';
 
 const PLANE = new PlaneGeometry(1, 1);
-const MODES: Array<{ mode: CurvedMode; label: string; w: number }> = [
-  { mode: 'standard', label: 'Standard', w: 16 },
-  { mode: 'wide', label: 'Wide', w: 21 },
-  { mode: 'ultrawide', label: 'Ultrawide', w: 32 },
+/** Width, and how far its long sides bow in, of each shape's sign (points; all 20 high). */
+const MODES: Array<{ mode: CurvedMode; label: string; w: number; bow: number }> = [
+  { mode: 'standard', label: 'Standard', w: 26, bow: 0 },
+  { mode: 'wide', label: 'Wide', w: 33, bow: 3 },
+  { mode: 'ultrawide', label: 'Ultrawide', w: 47, bow: 4 },
 ];
 const EASE = 14; // per second
 
@@ -56,24 +68,31 @@ export class SpatialChrome {
   /** Moves the display (Interaction treats it as the screen's pill). */
   readonly bar: Mesh<PlaneGeometry, MeshBasicMaterial>;
   readonly close: Mesh<PlaneGeometry, MeshBasicMaterial>;
+  /** The display's name, which opens and shuts the menu. */
   readonly menu: GlassMesh;
+  readonly shapes: GlassMesh;
   /** Lower left, lower right. */
   readonly handles: Mesh<PlaneGeometry, MeshBasicMaterial>[] = [];
   private readonly closeCanvas = makeCanvas(256, 256);
-  private readonly menuCanvas = makeCanvas(1560, 228);
-  private readonly menuScale = 1560 / CHROME.menu.openW;
+  /** Four pixels to a point. */
+  private readonly nameCanvas = makeCanvas((CHROME.name.width + MARGIN * 2) * 4, (CHROME.name.height + MARGIN * 2) * 4);
+  private readonly shapesCanvas = makeCanvas(CHROME.menu.width * 4, MENU_H * 4);
   private looked: { part: ChromePart; corner: number; uv: Vector2 | null } | null = null;
   private held: ChromePart | null = null;
   private hoverMode: CurvedMode | 'title' | null = null;
   private open = 0; // the close button, dot → ✕
-  private menuT = 0;
+  private menuT = 0; // the menu, shut → open
+  private there = 1; // all of it, gone → there
+  private connecting = false;
   private barT = 0;
   private readonly shown = [0, 0];
   private mode: CurvedMode = 'ultrawide';
   private menuOpen = false;
   private pt = 1 / POINTS_PER_METRE;
+  private edge = 0.5; // the display's upper one, over its middle (m)
   private drawnClose = -1;
-  private drawnMenu = '';
+  private drawnName = '';
+  private drawnShapes = '';
 
   constructor(owner: object) {
     const [bc, bg] = makeCanvas(720, 64);
@@ -82,11 +101,25 @@ export class SpatialChrome {
     bg.fill();
     this.bar = layer(bc, 12);
     this.close = layer(this.closeCanvas[0], 12);
-    const ink = smooth(canvasTexture(this.menuCanvas[0]));
-    ink.colorSpace = NoColorSpace;
-    this.menu = glassMesh(PLANE, ink);
-    this.menu.material.uniforms.uPane.value.set(CHROME.menu.openW, CHROME.menu.openH);
+    const ink = (c: HTMLCanvasElement) => {
+      const t = smooth(canvasTexture(c));
+      t.colorSpace = NoColorSpace;
+      return t;
+    };
+    const N = CHROME.name;
+    this.menu = glassMesh(PLANE, ink(this.nameCanvas[0]));
+    let u = this.menu.material.uniforms;
+    u.uPane.value.set(N.width + MARGIN * 2, N.height + MARGIN * 2);
+    u.uShape.value.set(N.width, N.height);
+    u.uRadius.value = N.height / 2;
     this.menu.renderOrder = 12;
+    this.shapes = glassMesh(PLANE, ink(this.shapesCanvas[0]), true);
+    u = this.shapes.material.uniforms;
+    u.uPane.value.set(CHROME.menu.width, MENU_H);
+    u.uShape.value.set(CHROME.menu.width, MENU_H);
+    u.uRadius.value = CHROME.menu.corner;
+    this.shapes.renderOrder = 14;
+    this.shapes.visible = false;
     const arc = handleCanvas();
     for (const sx of [-1, 1]) {
       const h = layer(arc, 13);
@@ -96,24 +129,34 @@ export class SpatialChrome {
       this.handles.push(h);
     }
     // Interaction finds the screen, and what was hit, from these.
-    for (const m of [this.bar, this.close, this.menu, ...this.handles]) m.userData.screen = owner;
+    for (const m of [this.bar, this.close, this.menu, this.shapes, ...this.handles]) m.userData.screen = owner;
     this.bar.userData.pill = true;
     this.close.userData.chrome = 'close';
     this.menu.userData.chrome = 'menu';
-    this.group.add(this.bar, this.close, this.menu, ...this.handles);
+    this.shapes.userData.chrome = 'shapes';
+    this.group.add(this.bar, this.close, this.menu, this.shapes, ...this.handles);
   }
 
-  /** What the glass shows blurred: the environment behind it. */
-  setBackdrop(b: Backdrop): void {
+  /** What the glass shows blurred: the environment behind it, and for the menu the display's own picture. */
+  setBackdrop(b: Backdrop, d: DisplayBehind): void {
     setBackdrop(this.menu, b);
+    setBackdrop(this.shapes, b);
+    setBackdrop(this.shapes, d);
   }
 
+  /** What a pointer can take hold of or press now: nothing while the controls are away. */
   get targets(): Object3D[] {
-    return [this.bar, this.close, this.menu, ...this.handles];
+    if (this.there < 0.5 || this.connecting) return [];
+    return [this.bar, this.close, this.menu, ...(this.menuOpen ? [this.shapes] : []), ...this.handles];
   }
 
   get isMenuOpen(): boolean {
     return this.menuOpen;
+  }
+
+  /** The menu can be seen (open, or on its way in or out): what it stands before must be kept up to date. */
+  get menuShows(): boolean {
+    return this.menuOpen || this.menuT > 0;
   }
 
   setMode(mode: CurvedMode): void {
@@ -125,10 +168,20 @@ export class SpatialChrome {
     if (!on) this.hoverMode = null;
   }
 
+  /** All the controls, faded (0: away … 1: there): away while the display appears or changes shape. */
+  fade(there: number): void {
+    this.there = there;
+  }
+
+  /** Waiting for the computer's picture: only its name shows, saying so, where the display will be. */
+  setConnecting(on: boolean): void {
+    this.connecting = on;
+  }
+
   /** What is being looked at (null: none of it), so only that shows. */
   look(part: ChromePart | null, corner = 0, uv: Vector2 | null = null): void {
     this.looked = part ? { part, corner, uv } : null;
-    this.hoverMode = part === 'menu' && uv ? (this.menuOpen ? this.modeAt(uv) : 'title') : null;
+    this.hoverMode = part === 'menu' ? 'title' : part === 'shapes' && uv ? this.modeAt(uv) : null;
   }
 
   /** Being dragged by its bar or a handle: that stays lit while the pointer runs ahead of it. */
@@ -137,19 +190,15 @@ export class SpatialChrome {
   }
 
   /** What a click there does. */
-  action(part: 'close' | 'menu', uv: Vector2 | null): ChromeAction | null {
-    if (part === 'close') return { kind: 'close' };
-    if (!this.menuOpen) return { kind: 'menu' };
+  action(part: ChromeButton, uv: Vector2 | null): ChromeAction | null {
+    if (part !== 'shapes') return { kind: part };
     const mode = uv ? this.modeAt(uv) : null;
     return mode ? { kind: 'mode', mode } : null;
   }
 
   private modeAt(uv: Vector2): CurvedMode | null {
-    // The open menu fills the canvas: three equal segments.
-    const x = uv.x * CHROME.menu.openW - 6;
-    const w = (CHROME.menu.openW - 12) / 3;
-    const i = Math.floor(x / w);
-    return i >= 0 && i < 3 ? MODES[i].mode : null;
+    const i = Math.floor(((1 - uv.y) * MENU_H - CHROME.menu.pad) / CHROME.menu.row);
+    return MODES[Math.min(2, Math.max(0, i))].mode;
   }
 
   /** Place everything round a display w × h (m) bent to `radius`, `distance` away. */
@@ -157,10 +206,9 @@ export class SpatialChrome {
     const pt = (this.pt = distance / POINTS_PER_METRE);
     const C = CHROME;
     const by = -h / 2 - (C.bar.gap + C.bar.height / 2) * pt;
-    const bx = ((C.close.gap + C.close.dot) / 2) * pt; // the dot and the bar centred as a pair
-    this.bar.position.set(bx, by, 0);
-    this.close.position.set(bx - (C.bar.width / 2 + C.close.gap) * pt, by, 0);
-    this.menu.position.set(0, h / 2 + (C.menu.gap + C.menu.height / 2) * pt, 0);
+    this.bar.position.set(0, by, 0); // the bar in the middle, the dot beside it
+    this.close.position.set(-(C.bar.width / 2 + C.close.gap + C.close.dot / 2) * pt, by, 0);
+    this.edge = h / 2;
     this.handles.forEach((m, i) => {
       const sx = i ? 1 : -1;
       // The texture's window corner is at its middle (handleCanvas): put that on the display's, a hair in front.
@@ -171,6 +219,10 @@ export class SpatialChrome {
     this.sizeParts();
   }
 
+  private out(): number {
+    return 1 - Math.pow(1 - this.menuT, 1.6);
+  }
+
   private sizeParts(): void {
     const { pt } = this;
     const C = CHROME;
@@ -178,7 +230,12 @@ export class SpatialChrome {
     // The canvas has a 4-pixel margin round the 56-pixel-high bar.
     this.bar.scale.set(C.bar.width * pt * (720 / 712), C.bar.height * pt * (64 / 56) * grow, 1);
     this.close.scale.setScalar(C.close.open * 1.12 * pt);
-    this.menu.scale.set(C.menu.openW * pt, C.menu.openH * pt, 1);
+    this.menu.scale.set((C.name.width + MARGIN * 2) * pt, (C.name.height + MARGIN * 2) * pt, 1);
+    this.menu.position.set(0, this.connecting ? -this.edge : this.edge + (C.name.gap + C.name.height / 2) * pt, 0);
+    // The menu grows out of the middle of its top edge.
+    const k = 0.35 + 0.65 * this.out();
+    this.shapes.scale.set(C.menu.width * k * pt, MENU_H * k * pt, 1);
+    this.shapes.position.set(0, this.edge + (C.name.gap - C.menu.gap - (MENU_H * k) / 2) * pt, C.menu.front * pt);
   }
 
   update(dt: number): void {
@@ -187,16 +244,22 @@ export class SpatialChrome {
     const at = this.held ?? this.looked?.part ?? null;
     this.barT = ease(this.barT, at === 'bar' ? 1 : 0);
     this.open = ease(this.open, at === 'close' ? 1 : 0);
-    this.menuT = ease(this.menuT, this.menuOpen ? 1 : 0);
-    this.bar.material.opacity = 0.62 + 0.38 * this.barT;
+    this.menuT = Math.min(1, Math.max(0, this.menuT + (this.menuOpen ? dt / MENU_S.opens : -dt / MENU_S.shuts)));
+    const there = this.connecting ? 0 : this.there;
+    this.bar.material.opacity = (0.62 + 0.38 * this.barT) * there;
+    this.close.material.opacity = there;
+    this.menu.material.uniforms.uOpacity.value = this.connecting ? 1 : this.there;
+    this.shapes.material.uniforms.uOpacity.value = this.menuT * there;
+    this.shapes.visible = this.menuT > 0;
     this.handles.forEach((m, i) => {
       const on = at === 'handle' && (this.looked?.corner ?? 0) === i;
       this.shown[i] = ease(this.shown[i], on ? 1 : 0);
-      m.material.opacity = this.shown[i] * 0.95;
+      m.material.opacity = this.shown[i] * 0.95 * there;
     });
     this.sizeParts();
     this.drawClose();
-    this.drawMenu();
+    this.drawName();
+    if (this.shapes.visible) this.drawShapes();
   }
 
   private drawClose(): void {
@@ -229,66 +292,83 @@ export class SpatialChrome {
     this.close.material.map!.needsUpdate = true;
   }
 
-  /** The glass's shape, and its lettering: red a white plate, green white ink, blue dark ink on a plate (ui/glass.ts). */
-  private drawMenu(): void {
-    const key = `${this.mode}|${this.hoverMode}|${this.menuT.toFixed(3)}`;
-    if (key === this.drawnMenu) return;
-    this.drawnMenu = key;
-    const [c, g] = this.menuCanvas;
-    const s = this.menuScale; // canvas pixels per point
-    const M = CHROME.menu;
-    const t = this.menuT;
-    const pw = M.closedW + (M.openW - 4 - M.closedW) * t;
-    const ph = M.height + (M.openH - 4 - M.height) * t;
+  /** The name on its glass (ink: ui/glass.ts); as the menu opens it turns into dark lettering on a white plate. */
+  private drawName(): void {
+    const N = CHROME.name;
+    const t = this.connecting ? 0 : this.menuT;
     const u = this.menu.material.uniforms;
-    u.uShape.value.set(pw, ph);
+    u.uPlate.value = t;
     u.uLift.value = this.hoverMode === 'title' ? 1 : 0;
-    const w = pw * s;
-    const h = ph * s;
-    const x = (c.width - w) / 2;
-    const y = (c.height - h) / 2;
-    g.globalCompositeOperation = 'source-over';
-    g.fillStyle = '#000';
-    g.fillRect(0, 0, c.width, c.height);
-    g.globalCompositeOperation = 'lighter';
-    g.textBaseline = 'middle';
-    if (t < 0.5) {
-      g.globalAlpha = 1 - t * 2;
+    u.uBadge.value.set(N.badge - N.width / 2, 0, this.connecting ? 0 : 15);
+    const key = `${this.connecting}|${t.toFixed(3)}`;
+    if (key === this.drawnName) return;
+    this.drawnName = key;
+    const [c, g] = this.nameCanvas;
+    begin(g, c);
+    g.translate(MARGIN, MARGIN + N.height / 2);
+    g.font = `500 17px ${UI_FONT}`;
+    if (this.connecting) {
+      g.textAlign = 'center';
       g.fillStyle = '#0f0';
-      g.font = `600 ${17 * s}px ${UI_FONT}`;
-      g.textAlign = 'left';
-      const label = 'Mac Virtual Display';
-      const tw = g.measureText(label).width;
-      const icon = 24 * s;
-      const x0 = c.width / 2 - (tw + icon + 9 * s) / 2;
-      displayIcon(g, x0, c.height / 2 - 8.5 * s, icon, 17 * s, 1.9 * s);
-      g.fillText(label, x0 + icon + 9 * s, c.height / 2 + 0.5 * s);
+      g.fillText('Connecting…', N.width / 2, 0.5);
     } else {
-      const seen = t * 2 - 1;
-      const seg = (w - 8 * s) / 3;
-      MODES.forEach((m, i) => {
-        const sx = x + 4 * s + i * seg;
-        const on = m.mode === this.mode;
-        if (on || this.hoverMode === m.mode) {
-          g.globalAlpha = seen * (on ? 1 : 0.16);
-          g.fillStyle = '#f00';
-          roundRect(g, sx + 1 * s, y + 4 * s, seg - 2 * s, h - 8 * s, (h - 8 * s) / 2);
-          g.fill();
-        }
+      g.fillStyle = g.strokeStyle = '#0f0';
+      badgeSign(g, N.badge, 0);
+      for (const [ink, seen] of [['#0f0', 1 - t], ['#00f', t]] as const) {
+        if (seen <= 0) continue;
+        g.fillStyle = g.strokeStyle = ink;
         g.globalAlpha = seen;
-        g.strokeStyle = g.fillStyle = on ? '#00f' : '#0f0';
-        g.lineWidth = 1.9 * s;
-        const iw = m.w * 1.12 * s;
-        const ih = 15 * s;
-        roundRect(g, sx + seg / 2 - iw / 2, c.height / 2 - 18 * s, iw, ih, 3 * s);
+        fitText(g, 'Mac Virtual Display', N.text, 0.5, 158);
+        // The chevron: › shut, ⌄ open.
+        g.globalAlpha = seen * 0.6;
+        g.lineWidth = 1.7;
+        g.beginPath();
+        if (ink === '#0f0') {
+          g.moveTo(N.chevron - 2, -4.6);
+          g.lineTo(N.chevron + 2.4, 0);
+          g.lineTo(N.chevron - 2, 4.6);
+        } else {
+          g.moveTo(N.chevron - 4.6, -1.8);
+          g.lineTo(N.chevron, 2.6);
+          g.lineTo(N.chevron + 4.6, -1.8);
+        }
         g.stroke();
-        g.font = `600 ${14.5 * s}px ${UI_FONT}`;
-        g.textAlign = 'center';
-        g.fillText(m.label, sx + seg / 2, c.height / 2 + 13 * s);
-      });
+      }
     }
-    g.globalAlpha = 1;
     u.uInk.value.needsUpdate = true;
+  }
+
+  /** The menu: a tick, a name and a sign to each shape, the one pointed at on a lighter patch. */
+  private drawShapes(): void {
+    const key = `${this.mode}|${this.hoverMode}`;
+    if (key === this.drawnShapes) return;
+    this.drawnShapes = key;
+    const [c, g] = this.shapesCanvas;
+    const M = CHROME.menu;
+    begin(g, c);
+    MODES.forEach((m, i) => {
+      const y = M.pad + (i + 0.5) * M.row;
+      if (this.hoverMode === m.mode) {
+        g.globalAlpha = 0.075;
+        g.fillStyle = '#f00';
+        roundRect(g, M.inset, y - M.row / 2 + 4, M.width - M.inset * 2, M.row - 8, 16);
+        g.fill();
+      }
+      g.globalAlpha = 1;
+      g.fillStyle = g.strokeStyle = '#0f0';
+      g.font = `500 17px ${UI_FONT}`;
+      g.fillText(m.label, M.text, y + 0.5);
+      if (m.mode === this.mode) {
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(M.tick - 6, y + 0.6);
+        g.lineTo(M.tick - 2, y + 5.4);
+        g.lineTo(M.tick + 6, y - 6);
+        g.stroke();
+      }
+      shapeSign(g, M.icon, y, m.w, 20, m.bow);
+    });
+    this.shapes.material.uniforms.uInk.value.needsUpdate = true;
   }
 
   dispose(): void {
@@ -296,8 +376,10 @@ export class SpatialChrome {
       m.material.map?.dispose();
       m.material.dispose();
     }
-    this.menu.material.uniforms.uInk.value.dispose();
-    this.menu.material.dispose();
+    for (const m of [this.menu, this.shapes]) {
+      m.material.uniforms.uInk.value.dispose();
+      m.material.dispose();
+    }
     this.group.removeFromParent();
   }
 }
@@ -312,16 +394,77 @@ function cornerOnly(this: Mesh, raycaster: Raycaster, hits: Intersection[]): voi
   if (hits.length > n && hits[n].uv && hits[n].uv!.x < edge && hits[n].uv!.y > 1 - edge) hits.length = n;
 }
 
-/** A display with its menu bar, for the name above the window. */
-function displayIcon(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, line: number): void {
-  g.strokeStyle = g.fillStyle;
-  g.lineWidth = line;
-  roundRect(g, x + line / 2, y + line / 2, w - line, h * 0.78 - line, line * 1.6);
-  g.stroke();
+/** An empty ink canvas, to be drawn on in points. */
+function begin(g: CanvasRenderingContext2D, c: HTMLCanvasElement): void {
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'source-over';
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, c.width, c.height);
+  g.globalCompositeOperation = 'lighter';
+  g.scale(4, 4);
+  g.textBaseline = 'middle';
+  g.textAlign = 'left';
+  g.lineCap = g.lineJoin = 'round';
+}
+
+/** Text no wider than `max`, whatever font the machine has: made narrower, not cut. */
+function fitText(g: CanvasRenderingContext2D, text: string, x: number, y: number, max: number): void {
+  g.fillText(text, x, y, max);
+}
+
+/** On the name's blue badge: a laptop, and a headset before it. */
+function badgeSign(g: CanvasRenderingContext2D, x: number, y: number): void {
+  g.save();
+  g.translate(x - 0.4, y);
+  g.scale(1.14, 1.14);
+  x = y = 0;
+  g.lineWidth = 1.5;
   g.beginPath();
-  g.lineCap = 'round';
-  g.moveTo(x + w * 0.32, y + h - line / 2);
-  g.lineTo(x + w * 0.68, y + h - line / 2);
+  // The laptop's lid, open at the lower right where the headset is, and its base.
+  g.moveTo(x - 0.5, y + 4);
+  g.lineTo(x - 9, y + 4);
+  g.moveTo(x - 6.4, y + 4);
+  g.lineTo(x - 6.4, y - 4.2);
+  g.quadraticCurveTo(x - 6.4, y - 5.6, x - 5, y - 5.6);
+  g.lineTo(x + 4, y - 5.6);
+  g.quadraticCurveTo(x + 5.4, y - 5.6, x + 5.4, y - 4.2);
+  g.lineTo(x + 5.4, y - 2.6);
+  g.stroke();
+  // The headset: a visor with a dip for the nose.
+  g.beginPath();
+  g.moveTo(x + 3.2, y);
+  g.lineTo(x + 7, y);
+  g.bezierCurveTo(x + 10.2, y, x + 10.6, y + 5.4, x + 8, y + 5.6);
+  g.bezierCurveTo(x + 6.4, y + 5.6, x + 6.2, y + 4.2, x + 5.1, y + 4.2);
+  g.bezierCurveTo(x + 4, y + 4.2, x + 3.8, y + 5.6, x + 2.2, y + 5.6);
+  g.bezierCurveTo(x - 0.4, y + 5.4, x, y, x + 3.2, y);
+  g.stroke();
+  g.restore();
+}
+
+/** A shape's sign: the display as seen from the front, its long sides bowed in if it is curved. */
+function shapeSign(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, bow: number): void {
+  const l = x - w / 2;
+  const r = x + w / 2;
+  const t = y - h / 2;
+  const b = y + h / 2;
+  const k = bow ? 1.4 : 3.2; // corners
+  g.lineWidth = 1.7;
+  g.beginPath();
+  g.moveTo(l + k, t + (bow ? k * 0.4 : 0));
+  g.quadraticCurveTo(x, t + bow * 2, r - k, t + (bow ? k * 0.4 : 0));
+  g.quadraticCurveTo(r, t, r, t + k);
+  g.lineTo(r, b - k);
+  g.quadraticCurveTo(r, b, r - k, b - (bow ? k * 0.4 : 0));
+  g.quadraticCurveTo(x, b - bow * 2, l + k, b - (bow ? k * 0.4 : 0));
+  g.quadraticCurveTo(l, b, l, b - k);
+  g.lineTo(l, t + k);
+  g.quadraticCurveTo(l, t, l + k, t + (bow ? k * 0.4 : 0));
+  g.closePath();
+  g.globalAlpha = 0.18;
+  g.fill();
+  g.globalAlpha = 1;
   g.stroke();
 }
 
@@ -332,16 +475,16 @@ function handleCanvas(): HTMLCanvasElement {
   const H = CHROME.handle;
   const s = N / (H.reach * 2); // canvas pixels per point; the window's corner is at the middle
   const mid = N / 2;
-  const r = (CHROME.corner + H.off) * s;
+  const r = H.bend * s;
   const edge = mid + H.off * s;
   g.strokeStyle = '#fff';
   g.lineWidth = H.line * s;
   g.lineCap = 'round';
   g.beginPath();
-  g.moveTo(edge, edge - r - (H.arm - CHROME.corner * 0.5) * s);
+  g.moveTo(edge, edge - r - H.arm * s);
   g.lineTo(edge, edge - r);
   g.arc(edge - r, edge - r, r, 0, Math.PI / 2);
-  g.lineTo(edge - r - (H.arm - CHROME.corner * 0.5) * s, edge);
+  g.lineTo(edge - r - H.arm * s, edge);
   g.stroke();
   return c;
 }

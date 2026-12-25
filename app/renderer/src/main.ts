@@ -193,7 +193,7 @@ async function boot() {
   scene.add(screens.workspace);
   prefs.spatial = { ...DEFAULT_SPATIAL, ...prefs.spatial };
   if (prefs.skybox === 'dozer') prefs.spatial.on = false; // one world at a time
-  spatial = new SpatialScene(scene, screens, prefs.spatial, {
+  spatial = new SpatialScene(scene, renderer, screens, prefs.spatial, {
     toast: (m) => overlay.toast(m),
     save: savePrefs,
     changed: () => {
