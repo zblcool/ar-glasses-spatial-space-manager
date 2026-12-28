@@ -42,6 +42,7 @@ import { bucket as bucketSection } from './bucket.mjs';
 import { earth as earthSection } from './earth.mjs';
 import { grade as gradeSection } from './grade.mjs';
 import { face as faceSection } from './face.mjs';
+import { shift as shiftSection } from './shift.mjs';
 import { walkaround as walkaroundSection } from './walkaround.mjs';
 import { live as liveSection } from './live.mjs';
 import { workspace } from './workspace.mjs';
@@ -62,7 +63,7 @@ async function driveOff(page, truck) {
 }
 
 export const SECTIONS = {
-  // (How real the dozer is: realism.mjs. The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs. Scenarios: scenario.mjs. The berm, slot and ramp drills: drills.mjs. The excavator: excavator.mjs; its hydraulics: hydraulics.mjs; its statics and sensors: statics.mjs; its payload scale: weighing.mjs; its cab monitor: monitor.mjs; the load in its bucket: bucket.mjs; the ground's answer: earth.mjs; its grade guidance: grade.mjs; its work face: face.mjs.)
+  // (How real the dozer is: realism.mjs. The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs. Scenarios: scenario.mjs. The berm, slot and ramp drills: drills.mjs. The excavator: excavator.mjs; its hydraulics: hydraulics.mjs; its statics and sensors: statics.mjs; its payload scale: weighing.mjs; its cab monitor: monitor.mjs; the load in its bucket: bucket.mjs; the ground's answer: earth.mjs; its grade guidance: grade.mjs; its work face: face.mjs; its shift, stage by stage: shift.mjs.)
   rules: rulesSection,
   realism: realismSection,
   drills: drillsSection,
@@ -75,6 +76,7 @@ export const SECTIONS = {
   earth: earthSection,
   grade: gradeSection,
   face: faceSection,
+  shift: shiftSection,
   walkaround: walkaroundSection,
   aar: aarSection,
   trainees: traineesSection,

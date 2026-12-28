@@ -89,7 +89,8 @@ import { CAM_REGION, LAMP_AT, monitorLamps, PAGE_TITLE, type MonitorData } from 
 import { GRADE, GRADE_KINDS, GRADE_NAME, GradeGuide, GradeMarks, gradeBottom, gradeDesign, type GradeReading, type GradeStake, type GradeTarget } from './grade';
 import { ARM_DUMP, ARM_LOW, BUCKET_CARRY, BUCKET_DUMP, LOADER, LOADER_CAB_TOP, LOADER_CYCLE, ZBAR_LINK } from './loader';
 import { BAND, HaulDrill } from './haul';
-import { FACE, FaceSite } from './face';
+import { FACE, FaceSite, standMarker } from './face';
+import { ExShift, SHIFT, type ShiftFrame, type ShiftSnapshot } from './shift';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
 import { Workers, type DozerPose, type WorkerEvent, type WorkerScript } from './workers';
 import { CAPACITY, CARRY_LIFT, PITCH_MAX, RIPPER_DEPTH, RIPPER_Z, ROLL_MAX, footprintDistance, sideOf, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
@@ -179,6 +180,10 @@ const TIP_ROLL = (33 * Math.PI) / 180;
 const TRUCK_PARK = { x: 9, z: -3, yaw: 0 };
 /** Where the 30 t excavator stands at the start: on the floor ahead and left of the dozer, 10 m clear of anything, 20 m off the haul road. */
 export const DIG_PARK = { x: -14, z: -6, yaw: 0.4 };
+/** The shift's excavator parked overnight: the boom down, the stick under, the bucket on the ground (rad). */
+const SHIFT_PARKED = { boom: 0.16, stick: 0.1, bucket: 0.6 };
+/** The air the excavator's oil cools to (°C) outside the shift's cool morning. */
+const AIR = 25;
 /** The loading drill: the truck body's middle from the excavator's slew centre (m). */
 const LOAD_REACH = 6.3;
 /** The three machines you can sit in (M: the dozer and the truck; ⇧M or the training menu: the excavator). */
@@ -270,6 +275,8 @@ export type InstructorCommand =
   | { type: 'trainees' }
   /** The theory quiz for a course (on false: leave it). */
   | { type: 'quiz'; on: boolean; course?: Course }
+  /** The excavator's shift (shift.ts): start it, or end the one running. */
+  | { type: 'shift'; on: boolean }
   /** The live view: send pictures (asked again every couple of seconds while wanted). */
   | { type: 'live'; on: boolean }
   /** The instructor points at (u, v) (0..1 across, down) on live picture `id`: a marker there in the operator's view. */
@@ -349,6 +356,8 @@ export interface MineSnapshot {
   book: number;
   /** The theory quiz on in the cab. */
   quiz: { course: Course; n: number; of: number; correct: number; done: boolean; passed: boolean } | null;
+  /** The excavator's shift, stage by stage (null: none run yet). */
+  shift: ShiftSnapshot | null;
 }
 
 export class MineScene {
@@ -558,6 +567,15 @@ export class MineScene {
   /** Last "selector in N" hint (the accelerator pressed in N). */
   private gasHintAt = -10;
   private digHitAt = -10;
+  /** The excavator's shift (block E9): its stages, the stand marked at the face, the horn blown this frame, when it ended. */
+  readonly shift = new ExShift(FACE.stand);
+  private readonly shiftMark = standMarker();
+  private shiftHorn = false;
+  private shiftShown = -100;
+  private readonly shiftFr: ShiftFrame = {
+    t: 0, dt: 0, walk: { active: false, finished: false, count: 0, of: 0, score: 0, found: 0, faults: 0, falseAlarms: 0 }, onFoot: false, belt: false, engine: 'off', locked: true, oilT: 25,
+    lever: { boom: 0, stick: 0, bucket: 0, swing: 0, left: 0, right: 0 }, joints: { swing: 0, boom: 0, stick: 0, bucket: 0 }, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, v: 0, track: 0, hi: false, cabForward: true, teethUp: 0, hit: false, horn: false, pad: false,
+  };
   private digLockAt = -10;
   /** The bucket's spill said (m^3 when, s) and its stuck clay (block E5). */
   /** Where the excavator has dug lately: the ground there settles (block E6), until when (s). */
@@ -808,6 +826,10 @@ export class MineScene {
     this.face = new FaceSite(kit);
     this.scene.add(this.face.group);
     this.face.onSay = (msg) => this.onToast(msg);
+    this.shift.onSay = (msg) => this.onToast(msg);
+    this.shiftMark.position.set(FACE.stand.x, 0, FACE.stand.z);
+    this.shiftMark.rotation.y = FACE.stand.yaw;
+    this.scene.add(this.shiftMark);
     this.face.onSpot = (q) => {
       // A truck in its bay: the scale starts on it, unless the other bay's truck is still being loaded.
       const other = this.face.inBay((-q.bay) as 1 | -1);
@@ -1723,6 +1745,12 @@ export class MineScene {
         faceSaid: this.face.said,
         faceDesignShown: this.face.marks.group.visible,
         pourFleet: this.digPourFleet,
+        shiftOn: this.shift.active,
+        shiftStage: this.shift.stage?.id ?? '',
+        shiftScore: this.shift.score ?? -1,
+        shiftDone: this.shift.finished,
+        shiftScores: this.shift.stages.map((x) => x.score).join(','),
+        shiftMarkShown: this.shiftMark.visible,
         swingInertia: Math.round(d.statics.swingInertia),
         dug: r(d.dug),
         poured: r(d.poured),
@@ -2259,7 +2287,9 @@ export class MineScene {
         this.workers.horn(this.t, this.pose());
         this.assessment.horn();
         if (this.machine === 'truck') this.haul.horn(this.truck);
-        if (this.machine === 'excavator') this.face.horn(this.t);
+        // In the shift's first stages the horn is the warning before moving (the trucks come with the loading).
+        if (this.machine === 'excavator' && this.shift.trucks) this.face.horn(this.t);
+        this.shiftHorn = true;
         break;
       case 'lights':
         this.lights = !this.lights;
@@ -2696,6 +2726,13 @@ export class MineScene {
         disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
       },
       {
+        id: 'shift',
+        label: this.shift.active ? 'End the shift' : 'Excavator · a shift, stage by stage',
+        sub: 'Walk round it, start it and warm the oil, travel to the face, set up there: each stage\'s goals on the card, scored · the instructor follows it',
+        value: this.shift.active ? `Stage ${this.shift.i + 1}/${this.shift.stages.length}` : this.shift.finished ? `${this.shift.score}/100` : '',
+        disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
+      },
+      {
         id: 'quiz',
         label: `Theory quiz · ${this.courseDefs[this.course].title.toLowerCase()}`,
         sub: `Five questions on this machine's safety rules · ${QUIZ_PASS} right to pass${tr ? ' · the course\'s first stage' : ''}`,
@@ -2735,6 +2772,7 @@ export class MineScene {
       if (this.training.current >= 0) this.training.stop();
       this.digLoad.stop();
       this.face.stop();
+      this.endShift();
       this.onToast('Free driving · T: the training menu');
     } else if (id.startsWith('drill:')) this.startDrill(+id.slice(6));
     else if (id === 'haul') this.startHaul();
@@ -2744,8 +2782,18 @@ export class MineScene {
       if (this.digLoad.active) this.digLoad.stop();
       if (this.machine !== 'excavator') this.switchMachine('excavator', true);
     } else if (id === 'digload') this.startDigLoad();
-    else if (id === 'face') this.startFace();
-    else if (id === 'walkaround') this.startWalkaround();
+    else if (id === 'face') {
+      this.endShift();
+      this.startFace();
+    } else if (id === 'shift') {
+      if (this.shift.active) {
+        this.endShift();
+        this.onToast('Shift ended · T: the training menu');
+      } else this.startShift();
+    } else if (id === 'walkaround') {
+      this.endShift();
+      this.startWalkaround();
+    }
     else if (id === 'assess') this.toggleAssessment();
     else if (id === 'quiz') this.startQuiz(this.course);
     else if (id === 'tour') {
@@ -2866,7 +2914,8 @@ export class MineScene {
         r.stop();
         if (this.view.walking) this.view.set({ mode: 'chase' });
       }
-      w.marks.visible = mine && (r.active || r.finished) && this.view.mode !== 'cab';
+      // (Done and off to work, the engine running: the rings are put away.)
+      w.marks.visible = mine && (r.active || (r.finished && this.engineOf(w.machine) !== 'running')) && this.view.mode !== 'cab';
       if (!w.marks.visible) continue;
       w.root.updateMatrixWorld(true);
       // The eye and the gaze in the mine (the view's frame on the head's); the steps placed there too.
@@ -2921,6 +2970,7 @@ export class MineScene {
     if (this.training.current >= 0) this.training.stop();
     if (this.machine !== 'excavator' && !this.switchMachine('excavator', true)) return;
     this.face.stop();
+    this.endShift();
     const d = this.digger;
     d.place(DIG_PARK.x, DIG_PARK.z, DIG_PARK.yaw, this.world);
     d.swing = 0;
@@ -2992,6 +3042,121 @@ export class MineScene {
     this.digPourTo = '';
     this.digPourFleet = '';
     this.onToast(`The work face: dig the muckpile, load the trucks to ${FACE.target} t either side · horn once: the next truck backs in · twice: the loaded one leaves`);
+  }
+
+  /**
+   * The excavator's shift (block E9, shift.ts): stage by stage, from the walk-around to set up at the face.
+   * The excavator parked overnight on the bench floor east of the face: engine off, the lock lever up, the
+   * bucket down, the oil as cold as the morning; the face laid out and its trucks queued (they come with the
+   * loading). `faults`: the walk-around's (dev and tests).
+   */
+  startShift(faults: string[] | number = 1 + Math.floor(Math.random() * 2)): void {
+    if (this.terrain.site) {
+      this.onToast(`The shift is in the built-in pit: ${BACK_TO_PIT}`);
+      return;
+    }
+    if (this.assessment.active) {
+      this.onToast('End the assessed run first (G)');
+      return;
+    }
+    if (this.haul.active) this.haul.stop();
+    if (this.training.current >= 0) this.training.stop();
+    if (this.machine !== 'excavator' && !this.switchMachine('excavator', true)) return;
+    this.digLoad.stop();
+    if (this.grade.target) {
+      this.grade.clear();
+      this.gradeMarks.clear();
+    }
+    if (this.input.driving) this.input.stop();
+    this.input.override = null;
+    const d = this.digger;
+    this.face.start(this.ground, this.world);
+    const P = SHIFT.park;
+    d.stopEngine();
+    d.hyd.locked = true;
+    d.travel = false;
+    d.hyd.range = 'lo';
+    d.place(P.x, P.z, P.yaw, this.world);
+    d.swing = 0;
+    d.boom = SHIFT_PARKED.boom;
+    d.stick = SHIFT_PARKED.stick;
+    d.bucket = SHIFT_PARKED.bucket;
+    d.empty(this.ex30);
+    d.pose(this.ex30);
+    d.hyd.ambient = SHIFT.air;
+    d.hyd.oilT = SHIFT.air;
+    d.coolant = SHIFT.air;
+    d.scale.clear(FACE.target);
+    this.digPourTo = '';
+    this.digPourFleet = '';
+    this.belt = false;
+    this.shiftMark.visible = false;
+    this.shift.start(this.t);
+    this.startWalkaround(faults);
+  }
+
+  /** The shift stopped (another drill, free driving, the console): the morning's air back to the usual. */
+  private endShift(): void {
+    if (this.shift.active) {
+      this.shift.stop();
+      // Its walk-around too, if it was still on it: back off foot.
+      const w = this.walks.excavator.run;
+      if (w.active) {
+        w.stop();
+        if (this.view.walking) this.view.set({ mode: 'chase' });
+      }
+    }
+    this.shiftMark.visible = false;
+    this.digger.hyd.ambient = AIR;
+  }
+
+  /** Each frame of the shift: the machine read for its stages; the stand's marker while it is wanted. */
+  private updateShift(t: number, dt: number): void {
+    if (this.machine !== 'excavator') {
+      this.endShift();
+      this.onToast('Shift ended: the excavator was left');
+      return;
+    }
+    const d = this.digger;
+    const f = this.shiftFr;
+    const w = this.walks.excavator.run;
+    const sc = w.finished ? w.score() : null;
+    f.t = t;
+    f.dt = dt;
+    Object.assign(f.walk, { active: w.active, finished: w.finished, count: w.count, of: w.proc.steps.length, score: sc?.score ?? 0, found: sc?.found ?? 0, faults: sc?.faults ?? 0, falseAlarms: sc?.falseAlarms ?? 0 });
+    f.onFoot = !!this.view.walking;
+    f.belt = this.belt;
+    f.engine = d.engine;
+    f.locked = d.hyd.locked;
+    f.oilT = d.hyd.oilT;
+    Object.assign(f.lever, d.controls);
+    Object.assign(f.joints, { swing: d.swing, boom: d.boom, stick: d.stick, bucket: d.bucket });
+    f.x = d.x;
+    f.z = d.z;
+    f.yaw = d.yaw;
+    f.pitch = d.pitch;
+    f.roll = d.roll;
+    f.v = d.v;
+    f.track = (Math.abs(d.vL) + Math.abs(d.vR)) / 2;
+    f.hi = d.hyd.range === 'hi';
+    f.cabForward = !d.reversedTravel;
+    const T = this.ex30.toothTip(this.gv3);
+    f.teethUp = T.y - this.ground.height(T.x, T.z);
+    f.hit = d.blocked === 'machine';
+    f.horn = this.shiftHorn;
+    f.pad = this.input.source === 'pad';
+    this.shift.update(f);
+    if (!this.shift.active) this.shiftShown = t;
+    // The stand marked at the face for the travel and the set-up; green once the machine is on it, square.
+    const id = this.shift.stage?.id;
+    const M = this.shiftMark;
+    M.visible = id === 'travel' || id === 'setup';
+    if (M.visible) {
+      M.position.y = this.ground.height(FACE.stand.x, FACE.stand.z);
+      const st = this.shift.stage!;
+      const on = id === 'setup' && st.checks.slice(0, 3).every((c) => c.done);
+      ((M.children[0] as Mesh).material as MeshBasicMaterial).color.set(on ? '#41f08a' : '#41f0ff');
+    }
   }
 
   private digLoadDone(r: LoadResult): void {
@@ -3192,6 +3357,7 @@ export class MineScene {
     if (this.machine !== 'truck' && !this.switchMachine('truck', true)) return;
     if (this.training.current >= 0) this.training.stop();
     this.face.stop();
+    this.endShift();
     this.tipped = false;
     this.tipT = 0;
     this.haul.start(this.truck, this.world);
@@ -3275,6 +3441,7 @@ export class MineScene {
     if (this.machine !== 'dozer' && !this.switchMachine('dozer', true)) return;
     if (this.haul.active) this.haul.stop();
     this.face.stop();
+    this.endShift();
     const p = this.training.start(i);
     this.teleport(p.x, p.z, p.yaw);
     const v = this.vehicle;
@@ -3463,6 +3630,8 @@ export class MineScene {
         this.face.lastSide = T.x >= FACE.stand.x ? 1 : -1;
         this.face.update(t, dt, this.world, (x, z) => this.ground.height(x, z), this.digger.footprint(0), this.adt.group.visible ? k : null);
       }
+      if (this.shift.active) this.updateShift(t, dt);
+      this.shiftHorn = false;
       if (this.bucketWatch) this.watchBucket(this.bucketWatch);
       if (this.haul.active) for (const [kk, vv] of Object.entries(this.haul.summary())) this.assessment.extra[kk] = vv;
     }
@@ -4114,7 +4283,7 @@ export class MineScene {
       return { title, lines, alert: undefined };
     }
     const W = this.walk;
-    if ((W.active || (W.finished && this.t - this.walkShown < 30))) {
+    if (W.active || (W.finished && this.t - this.walkShown < 30 && !this.shift.active)) {
       const steps = W.proc.steps;
       const name = (k: number) => steps[k].label.split(':')[0];
       title = `WALK-AROUND · ${W.count} OF ${steps.length}`;
@@ -4134,6 +4303,10 @@ export class MineScene {
           else if (f) lines.push({ text: `Found: ${steps[k].fault}`, colour: '#41f08a' });
         });
       }
+    } else if (dig && (this.shift.active || (this.shift.finished && this.t - this.shiftShown < 30))) {
+      const sc = this.shift.card();
+      title = sc.title;
+      lines.push(...sc.lines);
     } else if (a.active && a.phase === 'prestart') {
       title = 'PRE-START CHECKS';
       for (const k of a.checks) if (!k.optional || this.dim) lines.push({ text: k.label, done: k.done });
@@ -4710,6 +4883,13 @@ export class MineScene {
         if (c.on) this.startQuiz(c.course ?? this.course);
         else this.quiz = null;
         break;
+      case 'shift':
+        if (c.on) this.startShift();
+        else if (this.shift.active) {
+          this.endShift();
+          this.onToast('The instructor ended the shift');
+        }
+        break;
       case 'unnote': {
         const list = this.replay ? this.replay.notes : this.assessment.active ? this.assessment.notes : null;
         if (list && c.i >= 0 && c.i < list.length) {
@@ -4980,6 +5160,7 @@ export class MineScene {
       trainee: this.trainees.current ? { id: this.trainees.current.id, name: this.trainees.current.name, course: this.course, line: this.traineeLine(), blocked: this.gateMsg } : null,
       book: this.trainees.version,
       quiz: this.quiz ? { course: this.quiz.course, n: this.quiz.i + 1, of: this.quiz.questions.length, correct: this.quiz.correct, done: this.quiz.done, passed: this.quiz.passed } : null,
+      shift: this.shift.stages.length ? this.shift.snapshot(this.t) : null,
     };
   }
 

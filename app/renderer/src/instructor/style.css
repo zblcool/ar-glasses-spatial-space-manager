@@ -242,6 +242,49 @@ button small {
 .checks li.done {
   color: var(--green);
 }
+.checks li.failed {
+  color: var(--red);
+}
+.shstages {
+  list-style: none;
+  margin: 4px 0 6px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.shstages li {
+  display: flex;
+  justify-content: space-between;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px 8px;
+  color: var(--dim);
+}
+.shstages li.done {
+  border-color: #2e6b47;
+  color: var(--green);
+}
+.shstages li.now {
+  border-color: var(--blue);
+  color: inherit;
+}
+.shstages li.empty {
+  border: none;
+  padding: 0;
+}
+.shhint {
+  color: var(--blue);
+  margin: 2px 0 4px;
+  min-height: 1.2em;
+}
+.shmarks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  color: var(--amber);
+  font-size: 12px;
+}
 .events {
   list-style: none;
   margin: 6px 0 0;

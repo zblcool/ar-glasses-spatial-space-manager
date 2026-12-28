@@ -1,10 +1,11 @@
-import { CylinderGeometry, DoubleSide, Group, Mesh, MeshStandardMaterial, PlaneGeometry, BoxGeometry, type Object3D } from 'three';
+import { CylinderGeometry, DoubleSide, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, BoxGeometry, type Object3D } from 'three';
 import { canvasTexture, makeCanvas } from '../../ui/canvasKit';
 import { AiHauler, rearAxle, type Path } from './aitruck';
 import { GradeMarks, type GradeTarget } from './grade';
 import { ADT, type Hauler } from './hauler';
 import type { Kit } from './materials';
 import type { Sculpted } from './ground';
+import { EX30 } from './excavator30';
 import { Simplex } from './noise';
 import { boulder } from './props';
 import { GRAVEL, ROCK, SOIL } from './soil';
@@ -559,5 +560,41 @@ function board(lines: [string, string], x: number, z: number, h: (x: number, z: 
   panel.position.set(0, 1.4, 0.05);
   panel.userData.own = true;
   g.add(panel);
+  return g;
+}
+
+/**
+ * The excavator's stand at the face, marked on the ground in AR (the shift's set-up, block E9): the two
+ * tracks' outlines where they go, square to the face, and an arrow from the slew centre to the face (the
+ * idlers' end). In its own frame (yaw 0 faces -Z); the mine places it at FACE.stand. Its material's colour
+ * turns green when the machine is on it.
+ */
+export function standMarker(): Group {
+  const g = new Group();
+  g.name = 'shift-stand';
+  const mat = new MeshBasicMaterial({ color: '#41f0ff', transparent: true, opacity: 0.85, depthWrite: false, toneMapped: false, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: -4 });
+  const strip = (w: number, l: number, x: number, z: number, rot = 0) => {
+    const m = new Mesh(new PlaneGeometry(w, l), mat);
+    m.rotation.set(-Math.PI / 2, 0, rot);
+    m.position.set(x, 0.06, z);
+    m.renderOrder = 5;
+    g.add(m);
+  };
+  const L = 2 * (EX30.idlerZ + EX30.beltR);
+  const W = EX30.shoe;
+  const T = 0.09;
+  for (const s of [-1, 1]) {
+    const x = (s * EX30.gauge) / 2;
+    strip(T, L, x - W / 2, 0);
+    strip(T, L, x + W / 2, 0);
+    strip(W + T, T, x, -L / 2);
+    strip(W + T, T, x, L / 2);
+  }
+  // The arrow to the face, and the slew centre's cross.
+  strip(T, 2.2, 0, -0.6);
+  strip(T, 0.9, -0.3, -1.55, -Math.PI / 4);
+  strip(T, 0.9, 0.3, -1.55, Math.PI / 4);
+  strip(0.6, T, 0, 0.5);
+  g.visible = false;
   return g;
 }

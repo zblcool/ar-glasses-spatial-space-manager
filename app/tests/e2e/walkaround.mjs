@@ -56,7 +56,7 @@ async function stepAt(page, i) {
  * Round the machine you are on: for each step, walk round to its side, look at it, hold, report (`say`:
  * the reports other than OK, by step id). `snap(i)`: the ring colours after step i too.
  */
-async function round(page, say, snap = () => false) {
+export async function round(page, say, snap = () => false) {
   const n = await page.evaluate(() => window.__vow.mine.walk.proc.steps.length);
   const log = [];
   for (let i = 0; i < n; i++) {

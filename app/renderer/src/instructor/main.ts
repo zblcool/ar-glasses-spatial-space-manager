@@ -123,6 +123,16 @@ document.querySelector('#app')!.innerHTML = `
       <ul id="notes" class="notes"></ul>
       <ol id="events" class="events"></ol>
     </div>
+    <div class="card" id="shcard">
+      <h2>Excavator shift <span id="shsub" class="sub">not started</span></h2>
+      <div class="row">
+        <button id="shgo" title="Put the trainee on the excavator's shift: the walk-around, the start-up, the travel to the face, the set-up, each stage scored">Start shift</button>
+      </div>
+      <ol id="shstages" class="shstages"></ol>
+      <ul id="shchecks" class="checks"></ul>
+      <div id="shhint" class="shhint"></div>
+      <ul id="shmarks" class="shmarks"></ul>
+    </div>
     <div id="aar" class="card" hidden>
       <h2>After-action review <span id="aarsub" class="sub"></span></h2>
       <div id="tl" class="timeline" title="Click or drag to go to that moment · a mark: 3 s before it">
@@ -558,6 +568,7 @@ function panels(): void {
   $('#replay').textContent = s.replay ? `Stop replay (${clock(s.replay.t)} / ${clock(s.replay.duration)})` : 'Replay last run';
   ($('#replay') as HTMLButtonElement).disabled = !s.hasRecord && !s.replay;
   review(s);
+  shiftPanel(s);
   // Toggles.
   $('#hyd').classList.toggle('on', s.faults.hydraulic);
   $('#heat').classList.toggle('on', s.faults.overheat);
@@ -616,6 +627,28 @@ function panels(): void {
     drillsShown = names;
     $('#drill').innerHTML = s.drills.map((n, i) => `<option value="${i}">${i + 1}. ${esc(n)}</option>`).join('') + '<option value="-1">Free driving (no drill)</option>';
   }
+}
+
+/** The excavator's shift: its stages and their scores, the stage on now, its goals ticked, the points off. */
+function shiftPanel(s: MineSnapshot): void {
+  const sh = s.shift;
+  $('#shgo').textContent = sh?.active ? 'End shift' : 'Start shift';
+  $('#shgo').classList.toggle('danger', !!sh?.active);
+  $('#shsub').textContent = !sh
+    ? 'not started'
+    : sh.active
+      ? `stage ${sh.stage + 1} of ${sh.of} · ${clock(sh.elapsed)}${sh.score !== null ? ` · ${sh.score} so far` : ''}`
+      : sh.finished
+        ? `done · ${sh.score}/100 in ${clock(sh.elapsed)}`
+        : 'ended';
+  $('#shstages').innerHTML = sh
+    ? sh.stages.map((x, i) => `<li class="${x.state}"><span>${i + 1}. ${esc(x.title)}</span><b>${x.score ?? (x.state === 'now' ? '…' : '')}</b></li>`).join('')
+    : '<li class="empty">Walk-around, start and warm up, travel to the face, set up: each stage on the cab\'s card, scored here.</li>';
+  $('#shchecks').innerHTML = (sh?.checks ?? [])
+    .map((c) => `<li class="${c.done ? 'done' : c.failed ? 'failed' : ''}">${c.done ? '✔' : c.failed ? '✖' : '○'} ${esc(c.label)}${c.note ? ` <small>${esc(c.note)}</small>` : ''}</li>`)
+    .join('');
+  $('#shhint').textContent = sh?.active ? sh.hint : '';
+  $('#shmarks').innerHTML = (sh?.marks ?? []).map((m) => `<li>${esc(m)}</li>`).join('');
 }
 
 // ---- trainees -------------------------------------------------------------------
@@ -957,6 +990,7 @@ const sendMsg = () => {
 };
 $('#sendmsg').onclick = sendMsg;
 $('#msg').addEventListener('keydown', (e) => e.key === 'Enter' && sendMsg());
+$('#shgo').onclick = () => send({ type: 'shift', on: !snap?.shift?.active });
 $('#drillgo').onclick = () => send({ type: 'drill', i: Number(($('#drill') as HTMLSelectElement).value) });
 $('#reset').onclick = () => send({ type: 'reset' });
 $('#swap').onclick = () => send({ type: 'machine', to: snap?.machine === 'truck' ? 'dozer' : 'truck' });
