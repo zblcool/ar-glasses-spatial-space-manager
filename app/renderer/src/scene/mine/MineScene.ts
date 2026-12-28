@@ -104,6 +104,12 @@ const DUSK_AZIMUTH = 64;
  * of the tipping load stretched out over the side (the load chart's rated load is 75 %).
  */
 const TIP_MARGIN = 0.12;
+/** The ground round a dig settles for this long after the last bite (s), a step every so often (s), over this radius (m) (block E6). */
+const SETTLE_FOR = 120;
+const SETTLE_STEP = 0.1;
+const SETTLE_R = 7;
+/** How fast the excavator's tracks press loose soil down (per metre travelled: a pass over a 4.9 m track presses most of it). */
+const TRACK_COMPACT = 0.25;
 
 /** Stars on a dome (a couple of thousand, brighter ones fewer), for clear nights; it follows the eye. */
 function starField(): Points {
@@ -429,8 +435,29 @@ export class MineScene {
   private readonly digSoil: DigSoil = {
     carve: (x0, z0, x1, z1, floor, room) => {
       const res = this.ground.carve(x0, z0, x1, z1, floor, room);
-      if (res.loose > 0) this.marks.erase(x0, z0, x1, z1, (x, z) => this.ground.height(x, z));
+      if (res.loose > 0) {
+        this.marks.erase(x0, z0, x1, z1, (x, z) => this.ground.height(x, z));
+        this.settleAt((x0 + x1) / 2, (z0 + z1) / 2);
+      }
       return res;
+    },
+    // Loose soil under the tracks, pressed down: a pass compacts most of it (block E6).
+    tracked: (x, z, yaw, dist) => {
+      if (dist <= 0) return;
+      const s = Math.sin(yaw);
+      const c = Math.cos(yaw);
+      const half = EX30.idlerZ + EX30.beltR;
+      const R = half + EX30.gauge / 2 + EX30.shoe;
+      const share = 1 - Math.exp(-TRACK_COMPACT * dist);
+      const lost = this.ground.compact(x - R, z - R, x + R, z + R, (px, pz) => {
+        // In the machine's frame: across (x) and along (z) the tracks.
+        const dx = px - x;
+        const dz = pz - z;
+        const u = dx * c - dz * s;
+        const w = dx * s + dz * c;
+        return Math.abs(w) < half && Math.abs(Math.abs(u) - EX30.gauge / 2) < EX30.shoe / 2 + 0.05;
+      }, share);
+      if (lost > 0) this.digCompacted += lost;
     },
     hard: (x, z) => (this.terrain.site ? -Infinity : this.props.supportAt(x, z)),
     pour: (p, vol, mass, soil, spill) => {
@@ -504,6 +531,15 @@ export class MineScene {
   private digHitAt = -10;
   private digLockAt = -10;
   /** The bucket's spill said (m^3 when, s) and its stuck clay (block E5). */
+  /** Where the excavator has dug lately: the ground there settles (block E6), until when (s). */
+  private readonly settling: Array<{ x: number; z: number; until: number }> = [];
+  private settleAcc = 0;
+  /** Ground lost to the excavator's tracks pressing loose soil down (m^3; block E6). */
+  digCompacted = 0;
+  /** What the cut faces dropped (m^3, loose) since the start. */
+  wallFell = 0;
+  private wallFellNow = 0;
+  private wallSaidAt = -100;
   private digSpillSaid = 0;
   private digSpillAt = -10;
   private digStuckSaid = false;
@@ -1609,6 +1645,9 @@ export class MineScene {
         stuck: r(d.stuck),
         loadTilt: r(d.tilt),
         swingAlpha: r(d.swingAlpha),
+        wallFell: r(this.wallFell),
+        compacted: r(this.digCompacted),
+        settling: this.settling.length,
         swingInertia: Math.round(d.statics.swingInertia),
         dug: r(d.dug),
         poured: r(d.poured),
@@ -1750,6 +1789,51 @@ export class MineScene {
   /** Dev: soil moved over a box (m^3, + heaped, - dug) and the ground height at a point. */
   soil(x0: number, z0: number, x1: number, z1: number): number {
     return this.ground.volume(x0, z0, x1, z1);
+  }
+
+  /** The soil over a box in its three states, in place, loose and compacted, and all of it as in place (m^3; block E6). */
+  soilAccount(x0: number, z0: number, x1: number, z1: number): { firm: number; loose: number; compacted: number; bank: number } {
+    return this.ground.account(x0, z0, x1, z1);
+  }
+
+  /** The ground round a dig at (x, z) settles for the next while (merged with one nearby). */
+  private settleAt(x: number, z: number): void {
+    const until = this.t + SETTLE_FOR;
+    for (const s of this.settling) {
+      if (Math.hypot(s.x - x, s.z - z) < 3) {
+        s.x += (x - s.x) * 0.2;
+        s.z += (z - s.z) * 0.2;
+        s.until = until;
+        return;
+      }
+    }
+    if (this.settling.length >= 4) this.settling.shift();
+    this.settling.push({ x, z, until });
+  }
+
+  /** Each dug place's faces give way as they would, a few times a second (block E6). */
+  private settleGround(dt: number): void {
+    if (!this.settling.length) return;
+    this.settleAcc += dt;
+    if (this.settleAcc < SETTLE_STEP) return;
+    const step = Math.min(1, this.settleAcc);
+    this.settleAcc = 0;
+    for (let i = this.settling.length - 1; i >= 0; i--) {
+      const s = this.settling[i];
+      if (this.t > s.until) {
+        this.settling.splice(i, 1);
+        continue;
+      }
+      const res = this.ground.settle(s.x, s.z, SETTLE_R, step);
+      this.wallFell += res.fell;
+      this.wallFellNow += res.fell;
+    }
+    // A face falling in, said (once in a while): it is a hazard to the machine on the edge and to anyone below.
+    this.wallFellNow *= Math.exp(-step / 3);
+    if (this.wallFellNow > 0.4 && this.t - this.wallSaidAt > 20 && this.machine === 'excavator') {
+      this.wallSaidAt = this.t;
+      this.onToast(`The cut face is falling in: ${this.wallFellNow.toFixed(1)} m³ so far · cut the sides back towards their angle of repose (about 1:1.5), or bench them; don't undercut`);
+    }
   }
 
   heightAt(x: number, z: number): number {
@@ -3051,6 +3135,7 @@ export class MineScene {
       const drills = (this.drillStarts ??= Array.from({ length: DRILL_COUNT }, (_, i) => this.training.startPose(i)));
       this.ground.warmPlaces = pit ? [{ x: v.x, z: v.z }, { x: this.truck.x, z: this.truck.z }, { x: this.digger.x, z: this.digger.z }, ...drills] : [];
     }
+    this.settleGround(dt);
     this.ground.update(a.x, a.z);
     this.terrain.updateLod(a.x, a.z);
     if (pit) this.traffic.update(dt, this.machineBoxes());

@@ -1,6 +1,6 @@
 import { BufferAttribute, BufferGeometry, Color, Mesh } from 'three';
 import { clamp01, Simplex } from './noise';
-import { looseOf, reposeSteps, RIPPED as RIPPED_ID, ripped, SOIL as EARTH, SOILS, type SoilType } from './soil';
+import { looseOf, reposeSteps, RIPPED as RIPPED_ID, ripped, SOIL as EARTH, SOILS, standSteps, type SoilType } from './soil';
 import type { GroundSample, Terrain } from './terrain';
 
 /** Ground cell size (m). */
@@ -20,6 +20,13 @@ const SKIRT = 0.8;
 const HOLE_INSET = 0.3;
 /** Largest height step between neighbouring corners that loose material of each kind holds (its angle of repose). */
 const REPOSE = reposeSteps(CELL);
+/** Largest height step a face cut into each kind in place holds for a while (block E6). */
+const STAND = standSteps(CELL);
+/** A cut face steeper than it stands falls in over about this (s); one between that and the loose angle of repose ravels over this. */
+const FALL_T = 0.3;
+const RAVEL_T = 4;
+/** Firm ground counts as dug (a cut face, not the pit's own benches) once this much lower than it was made (m). */
+const DUG = 0.03;
 /** Time a frame may spend making tiles ahead for the places the patch may jump to (ms). */
 const WARM_MS = 2;
 /** Largest soil-step window (corners per side). */
@@ -62,6 +69,12 @@ class Tile {
   readonly delta = new Float32Array(TS * TS);
   /** Thickness of loose soil on top, free to slide to its angle of repose. */
   readonly loose = new Float32Array(TS * TS);
+  /** Thickness of compacted soil at the top of the firm ground below that (tracked over; block E6). */
+  readonly comp = new Float32Array(TS * TS);
+  /** What that compacted soil is (soil.ts). */
+  readonly cmat = new Uint8Array(TS * TS);
+  /** Cut by the work (the bucket, or a face that gave way): its faces may fall in (block E6). */
+  readonly cut = new Uint8Array(TS * TS);
   readonly col = new Float32Array(TS * TS * 3);
   readonly vis = new Float32Array(TS * TS);
   /** What the ground is made of in place, and what lies loose on it (soil.ts). */
@@ -114,6 +127,7 @@ export class Ground {
   private readonly V = new Float32Array(WIN * WIN);
   private readonly M = new Uint8Array(WIN * WIN);
   private readonly LM = new Uint8Array(WIN * WIN);
+  private readonly CM = new Uint8Array(WIN * WIN);
 
   constructor(private readonly terrain: Terrain) {
     const NV = this.NV;
@@ -359,6 +373,8 @@ export class Ground {
         const loose = Math.max(0, s.loose);
         t.delta[k] = s.firm - t.base[k] + loose;
         t.loose[k] = loose;
+        t.comp[k] = 0;
+        t.cut[k] = 0;
         if (s.soil !== undefined) {
           t.mat[k] = s.soil;
           t.lmat[k] = looseOf(s.soil);
@@ -571,6 +587,9 @@ export class Ground {
         const k = jj * ni + ii;
         if (t.delta[kk] !== D[k] || t.loose[kk] !== L[k]) {
           changed = true;
+          // (Firm ground cut away takes any compacted soil at its top first.)
+          const cutFirm = t.delta[kk] - t.loose[kk] - (D[k] - L[k]);
+          if (cutFirm > 0 && t.comp[kk] > 0) t.comp[kk] = Math.max(0, t.comp[kk] - cutFirm);
           t.delta[kk] = D[k];
           t.loose[kk] = L[k];
           t.lmat[kk] = LM[k];
@@ -631,18 +650,25 @@ export class Ground {
         const share = give >= 1 ? 1 : give < 0.08 ? 0 : give;
         refused += bank * (1 - share) * A;
         bank *= share;
+        // Compacted soil at the top swells more, from its compacted volume (block E6).
         const swell = SOILS[m].swell;
-        const can = Math.max(0, Math.min(bank, (left / A - lp) / swell));
+        const cp = Math.min(t.comp[k], bank);
+        const cs = SOILS[t.cmat[k]];
+        const grow = cp > 0 ? (cp * (cs.swell / cs.shrink) + (bank - cp) * swell) / bank : swell;
+        const can = Math.max(0, Math.min(bank, (left / A - lp) / grow));
         // What the bucket had no room left for stays, in its way.
         refused += (bank - can) * A;
         bank = can;
         if (lp + bank <= 1e-5) continue;
         t.delta[k] -= lp + bank;
         t.loose[k] -= lp;
-        got += (lp + bank * swell) * A;
-        mass += (lp * SOILS[t.lmat[k]].density + bank * SOILS[m].density) * A;
+        if (bank > 0) t.cut[k] = 1;
+        if (cp > 0) t.comp[k] = Math.max(0, t.comp[k] - bank);
+        got += (lp + bank * grow) * A;
+        // (A material's density is its loose weight: what is cut weighs that once it has swollen.)
+        mass += (lp * SOILS[t.lmat[k]].density + bank * grow * SOILS[m].density) * A;
         by[t.lmat[k]] += lp;
-        by[looseOf(m)] += bank * swell;
+        by[looseOf(m)] += bank * grow;
         changed = true;
       }
     }
@@ -658,8 +684,8 @@ export class Ground {
    */
   drop(x: number, z: number, vol: number, soil: number): void {
     if (vol <= 0) return;
-    // A low cone about the bucket's width across, as it comes out of the mouth.
-    const R = 0.9 + Math.min(1.2, Math.sqrt(vol) * 0.5);
+    // A narrow pile under the mouth, as it comes out; it runs down to its angle of repose: a cone (block E6).
+    const R = 0.6 + Math.min(0.9, Math.sqrt(vol) * 0.35);
     const ci = Math.round(x / CELL);
     const cj = Math.round(z / CELL);
     const n = Math.ceil(R / CELL);
@@ -678,11 +704,11 @@ export class Ground {
         t.loose[k] += add;
       }
     }
-    this.slump(x, z, R + 4);
+    this.slump(x, z, R + 5, 60);
   }
 
-  /** Loose soil within r of (x, z) slides down to its angle of repose (a few passes). */
-  slump(x: number, z: number, r: number): void {
+  /** Loose soil within r of (x, z) slides down to its angle of repose (up to `passes` passes, until it is still). */
+  slump(x: number, z: number, r: number, passes = 12): void {
     const n = Math.min((WIN - 1) >> 1, Math.ceil(r / CELL));
     const i0 = Math.round(x / CELL) - n;
     const j0 = Math.round(z / CELL) - n;
@@ -701,35 +727,7 @@ export class Ground {
         LM[k] = t.lmat[kk];
       }
     }
-    const flow = (a: number, c: number) => {
-      let hi = a;
-      let lo = c;
-      let dh = H[a] - H[c];
-      if (dh < 0) {
-        hi = c;
-        lo = a;
-        dh = -dh;
-      }
-      const rep = REPOSE[LM[hi]];
-      if (dh <= rep || L[hi] <= 1e-4) return;
-      const m = Math.min(L[hi], (dh - rep) * 0.24);
-      if (m > L[lo]) LM[lo] = LM[hi];
-      H[hi] -= m;
-      D[hi] -= m;
-      L[hi] -= m;
-      H[lo] += m;
-      D[lo] += m;
-      L[lo] += m;
-    };
-    for (let pass = 0; pass < 12; pass++) {
-      for (let jj = 0; jj < ni; jj++) {
-        for (let ii = 0; ii < ni; ii++) {
-          const k = jj * ni + ii;
-          if (ii + 1 < ni) flow(k, k + 1);
-          if (jj + 1 < ni) flow(k, k + ni);
-        }
-      }
-    }
+    this.slide(ni, passes);
     for (let jj = 0; jj < ni; jj++) {
       for (let ii = 0; ii < ni; ii++) {
         const i = i0 + ii;
@@ -743,6 +741,212 @@ export class Ground {
       }
     }
     this.touch(i0, i0 + ni - 1, j0, j0 + ni - 1);
+  }
+
+  /**
+   * Loose soil in the window (ni x ni corners in H, D, L, LM) runs down wherever it is steeper than its
+   * angle of repose, across the grid and along its diagonals (so a heap comes out round, a cone, not a
+   * square pyramid); up to `passes` passes, stopping once it is still. Returns what moved (m of height).
+   */
+  private slide(ni: number, passes: number): number {
+    const { H, D, L, LM } = this;
+    let moved = 0;
+    let step = 0;
+    const flow = (a: number, c: number, s: number) => {
+      let hi = a;
+      let lo = c;
+      let dh = H[a] - H[c];
+      if (dh < 0) {
+        hi = c;
+        lo = a;
+        dh = -dh;
+      }
+      const rep = REPOSE[LM[hi]] * s;
+      if (dh <= rep || L[hi] <= 1e-4) return;
+      // (A diagonal shares the corner with two neighbours on the grid: it takes less.)
+      const m = Math.min(L[hi], (dh - rep) * (s > 1 ? 0.12 : 0.2));
+      if (m > L[lo]) LM[lo] = LM[hi];
+      H[hi] -= m;
+      D[hi] -= m;
+      L[hi] -= m;
+      H[lo] += m;
+      D[lo] += m;
+      L[lo] += m;
+      step += m;
+    };
+    for (let pass = 0; pass < passes; pass++) {
+      step = 0;
+      for (let jj = 0; jj < ni; jj++) {
+        for (let ii = 0; ii < ni; ii++) {
+          const k = jj * ni + ii;
+          if (ii + 1 < ni) flow(k, k + 1, 1);
+          if (jj + 1 < ni) {
+            flow(k, k + ni, 1);
+            if (ii + 1 < ni) flow(k, k + ni + 1, Math.SQRT2);
+            if (ii > 0) flow(k, k + ni - 1, Math.SQRT2);
+          }
+        }
+      }
+      moved += step;
+      if (step < 1e-4) break;
+    }
+    return moved;
+  }
+
+  /**
+   * The ground round a dig settles (block E6), over a window of radius r about (x, z), for dt seconds:
+   * a face cut into the ground in place that is steeper than its material's loose angle of repose gives
+   * way, the soil off it breaking up loose (swelling) and running down to the angle of repose. Steeper
+   * than the material stands for a while (a cut straight down, or undercut at its foot), it falls in
+   * within seconds; between that and the angle of repose, it ravels down over half a minute or so. Only
+   * faces cut by the work give way (one side of them dug, or already given way), not the pit's own
+   * benches; rock not at all. Returns
+   * what fell (m^3, loose).
+   */
+  settle(x: number, z: number, r: number, dt: number): { fell: number; moved: number } {
+    const n = Math.min((WIN - 1) >> 1, Math.ceil(r / CELL));
+    const i0 = Math.round(x / CELL) - n;
+    const j0 = Math.round(z / CELL) - n;
+    const ni = 2 * n + 1;
+    const { H, D, L, M, LM, CM, U: C, V: X } = this;
+    for (let jj = 0; jj < ni; jj++) {
+      for (let ii = 0; ii < ni; ii++) {
+        const i = i0 + ii;
+        const j = j0 + jj;
+        const t = this.tile(i >> TSHIFT, j >> TSHIFT);
+        const kk = ((j & TMASK) << TSHIFT) | (i & TMASK);
+        const k = jj * ni + ii;
+        D[k] = t.delta[kk];
+        L[k] = t.loose[kk];
+        H[k] = t.base[kk] + D[k];
+        M[k] = t.mat[kk];
+        LM[k] = t.lmat[kk];
+        C[k] = t.comp[kk];
+        CM[k] = t.cmat[kk];
+        X[k] = t.cut[kk];
+      }
+    }
+    const fast = 1 - Math.exp(-dt / FALL_T);
+    const slow = 1 - Math.exp(-dt / RAVEL_T);
+    let fell = 0;
+    const face = (a: number, c: number, s: number) => {
+      // The higher corner's firm top against the lower one's surface.
+      const fa = H[a] - L[a];
+      const fc = H[c] - L[c];
+      const hi = fa - H[c] > fc - H[a] ? a : c;
+      const lo = hi === a ? c : a;
+      const ds = H[hi] - L[hi] - H[lo];
+      const mat = M[hi];
+      const rep = REPOSE[looseOf(mat)] * s;
+      if (ds <= rep || SOILS[mat].bite < 0.08) return;
+      if (!X[hi] && !X[lo] && D[hi] - L[hi] > -DUG && D[lo] - L[lo] > -DUG) return;
+      // (Where the ground was made that steep, it is the pit's own face: it stands as it always has.)
+      if (H[hi] - D[hi] - (H[lo] - D[lo]) > rep * 0.9) return;
+      const rate = ds > STAND[mat] * s ? fast : slow;
+      const m = (ds - rep) * (s > 1 ? 0.12 : 0.2) * rate;
+      if (m < 1e-6) return;
+      const cp = Math.min(C[hi], m);
+      C[hi] -= cp;
+      const cs = SOILS[CM[hi]];
+      const grown = cp * (cs.swell / cs.shrink) + (m - cp) * SOILS[mat].swell;
+      if (grown > L[hi]) LM[hi] = looseOf(mat);
+      D[hi] += grown - m;
+      H[hi] += grown - m;
+      L[hi] += grown;
+      X[hi] = 1;
+      fell += grown;
+    };
+    for (let jj = 0; jj < ni; jj++) {
+      for (let ii = 0; ii < ni; ii++) {
+        const k = jj * ni + ii;
+        if (ii + 1 < ni) face(k, k + 1, 1);
+        if (jj + 1 < ni) {
+          face(k, k + ni, 1);
+          if (ii + 1 < ni) face(k, k + ni + 1, Math.SQRT2);
+          if (ii > 0) face(k, k + ni - 1, Math.SQRT2);
+        }
+      }
+    }
+    const moved = this.slide(ni, 6);
+    if (fell > 0 || moved > 0) {
+      for (let jj = 0; jj < ni; jj++) {
+        for (let ii = 0; ii < ni; ii++) {
+          const i = i0 + ii;
+          const j = j0 + jj;
+          const t = this.tile(i >> TSHIFT, j >> TSHIFT);
+          const kk = ((j & TMASK) << TSHIFT) | (i & TMASK);
+          const k = jj * ni + ii;
+          t.delta[kk] = D[k];
+          t.loose[kk] = L[k];
+          t.lmat[kk] = LM[k];
+          t.comp[kk] = C[k];
+          t.cut[kk] = X[k];
+        }
+      }
+      this.touch(i0, i0 + ni - 1, j0, j0 + ni - 1);
+    }
+    return { fell: fell * CELL * CELL, moved: moved * CELL * CELL };
+  }
+
+  /**
+   * Tracks over loose soil (block E6): within the footprint (inside(x, z) over the box), `share` of the
+   * loose layer is pressed down into compacted soil: from its loose volume to its compacted one (its
+   * shrink over its swell: ordinary earth from 1.2 to 0.9 of what it was in place). Returns the volume
+   * the ground lost (m^3).
+   */
+  compact(x0: number, z0: number, x1: number, z1: number, inside: (x: number, z: number) => boolean, share: number): number {
+    const i0 = Math.floor(x0 / CELL);
+    const i1 = Math.ceil(x1 / CELL);
+    const j0 = Math.floor(z0 / CELL);
+    const j1 = Math.ceil(z1 / CELL);
+    let lost = 0;
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const t = this.peek(i >> TSHIFT, j >> TSHIFT);
+        if (!t) continue;
+        const k = ((j & TMASK) << TSHIFT) | (i & TMASK);
+        if (t.loose[k] <= 1e-4 || !inside(i * CELL, j * CELL)) continue;
+        const lm = t.lmat[k];
+        const q = t.loose[k] * share;
+        const to = (q * SOILS[lm].shrink) / SOILS[lm].swell;
+        t.loose[k] -= q;
+        t.delta[k] -= q - to;
+        // Pressed into the firm ground: compacted soil of what it was (rock stays broken rock). (A
+        // corner holds one kind of it: the bigger share.)
+        if (to > t.comp[k]) t.cmat[k] = lm;
+        t.comp[k] += to;
+        lost += q - to;
+      }
+    }
+    if (lost > 0) this.touch(i0, i1, j0, j1);
+    return lost * CELL * CELL;
+  }
+
+  /**
+   * The soil over a box in its three states (block E6), against the ground as it was made (m^3): `firm`,
+   * the change in the ground in place (dug: negative), compacted soil left out; `loose` and `compacted`
+   * what lies there of each; and `bank`, all of it as it was in place (loose over its swell, compacted
+   * over its shrink): what digging, carrying, tipping and tracking over it leave unchanged.
+   */
+  account(x0: number, z0: number, x1: number, z1: number): { firm: number; loose: number; compacted: number; bank: number } {
+    let firm = 0;
+    let loose = 0;
+    let comp = 0;
+    let bank = 0;
+    for (let j = Math.floor(z0 / CELL); j <= Math.ceil(z1 / CELL); j++) {
+      for (let i = Math.floor(x0 / CELL); i <= Math.ceil(x1 / CELL); i++) {
+        const t = this.peek(i >> TSHIFT, j >> TSHIFT);
+        if (!t) continue;
+        const k = ((j & TMASK) << TSHIFT) | (i & TMASK);
+        const f = t.delta[k] - t.loose[k] - t.comp[k];
+        firm += f;
+        loose += t.loose[k];
+        comp += t.comp[k];
+        bank += f + t.loose[k] / SOILS[t.lmat[k]].swell + t.comp[k] / SOILS[t.cmat[k]].shrink;
+      }
+    }
+    const A = CELL * CELL;
+    return { firm: firm * A, loose: loose * A, compacted: comp * A, bank: bank * A };
   }
 
   /** Corner nearest (x, z) and its tile. */

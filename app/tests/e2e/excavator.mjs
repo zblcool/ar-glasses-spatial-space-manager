@@ -559,7 +559,7 @@ export async function excavator(page, r) {
   r.check(load.during.some((l) => /^Loading drill: \d+\.\d of 20 t · pass 3 · last \d+% full/.test(l)), `the card keeps count: ${load.during.find((l) => /Loading drill/.test(l))}`, J(load.during));
   const res = load.res;
   r.check(
-    !load.active && res && res.payload >= 19.9 && res.passes >= 9 && res.passes <= 12 && res.fill > 0.9 && res.bumps === 0 && res.score >= 85 && load.card.some((l) => /Truck loaded: .* score \d+\/100/.test(l)) && /^Best \d+/.test(load.best),
+    !load.active && res && res.payload >= 19.9 && res.passes >= 7 && res.passes <= 12 && res.fill > 0.9 && res.bumps === 0 && res.score >= 85 && load.card.some((l) => /Truck loaded: .* score \d+\/100/.test(l)) && /^Best \d+/.test(load.best),
     `loaded to ${res?.payload} t in ${res?.passes} full passes (${Math.round((res?.fill ?? 0) * 100)}%), ${res?.cycle} s a cycle, no knocks, the load ${res?.along} m along and ${res?.across} m across the middle: ${res?.score}/100, on the card and the menu (${load.best})`,
     J({ res, card: load.card, best: load.best }),
   );

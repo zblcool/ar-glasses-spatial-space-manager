@@ -112,6 +112,8 @@ export interface DigSoil {
    * (the truck's sides, headboard and floor); 0 where none is.
    */
   solid?(pts: Vector3[]): number;
+  /** The tracks went `dist` m over the ground at (x, z), facing yaw: they press down loose soil under them (block E6). */
+  tracked?(x: number, z: number, yaw: number, dist: number): void;
 }
 
 export interface DigControls {
@@ -611,6 +613,7 @@ export class Digger {
         this.x = x;
         this.z = z;
         this.yaw = yaw;
+        soil?.tracked?.(x, z, yaw, Math.max(Math.abs(this.vL), Math.abs(this.vR)) * dt);
       }
       this.beltL += this.vL * dt;
       this.beltR += this.vR * dt;
