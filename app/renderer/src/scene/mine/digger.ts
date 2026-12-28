@@ -57,6 +57,20 @@ const CORNERS: Array<[number, number]> = [
 ];
 /** How fast the arm can cut ordinary earth into the bucket (m^3 loose a second, at full pressure), and the share of that pushed teeth first. */
 const CUT_RATE = 0.85;
+/**
+ * The engine's own gauges (block E4), the class's: a 490 L tank; fuel burnt at about 0.22 kg per kWh (diesel
+ * 0.84 kg/L), the engine's own 9 kW at idle plus what the pumps take; the coolant held at about 84 °C by its
+ * thermostat (a little more working hard), climbing past 102 °C (the warning) with a cooling fault; it warms
+ * in a few minutes and cools slowly once stopped. Under 10 % of the tank: the low fuel lamp.
+ */
+export const EX30_ENGINE = {
+  tank: 490,
+  sfc: 0.22,
+  density: 0.84,
+  idleKw: 9,
+  coolant: { ambient: 25, work: 84, perLoad: 8, fault: 112, warm: 180, cool: 600, hot: 102 },
+  lowFuel: 0.1,
+} as const;
 const SLAB = 0.2;
 /** As much as pressing down alone gets into the bucket (m^3). */
 const PRESS_FILL = 0.3;
@@ -134,6 +148,13 @@ export class Digger {
   shake = 0;
   wet = 0;
   hydraulicFault = false;
+  /** The engine's gauges (block E4): fuel (share of the tank), what it burns now (L/h), the coolant (°C), the hour meter (h). */
+  fuel = 0.62;
+  fuelRate = 0;
+  coolant: number = EX30_ENGINE.coolant.ambient;
+  hours = 4812.3;
+  /** The tank ran dry and the engine stopped (it won't start until refuelled). */
+  outOfFuel = false;
   overheat = false;
   readonly brakeFade = false;
   /** In the bucket: loose m^3, its weight (t), what it mostly is; how fast it is cutting (m^3/s, smoothed). */
@@ -241,6 +262,11 @@ export class Digger {
   startEngine(): boolean {
     this.startRefused = false;
     if (this.engine !== 'off') return false;
+    if (this.fuel <= 0) {
+      this.outOfFuel = true;
+      this.startRefused = true;
+      return false;
+    }
     if (!this.hyd.locked) {
       // As on the class's machines: the starter turns only with the lock lever up, so nothing moves as it fires.
       this.startRefused = true;
@@ -496,6 +522,22 @@ export class Digger {
       rate = this.engineT < 0.35 ? 9 : 3;
     }
     this.rpm += (rpmT - this.rpm) * (1 - Math.exp(-dt * rate));
+    // Fuel, coolant, hours.
+    const E = EX30_ENGINE;
+    const C = E.coolant;
+    if (running) {
+      const kw = E.idleKw * Math.min(1, this.rpm / IDLE) + Math.max(0, H.load - 0.06) * HYD.power;
+      this.fuelRate = (kw * E.sfc) / E.density;
+      this.fuel = Math.max(0, this.fuel - (this.fuelRate * dt) / 3600 / E.tank);
+      this.hours += dt / 3600;
+      if (this.fuel <= 0) {
+        // Dry: it dies.
+        this.outOfFuel = true;
+        this.stopEngine();
+      }
+    } else this.fuelRate = 0;
+    const hot = running ? (this.overheat ? C.fault : C.work + C.perLoad * H.load) : C.ambient;
+    this.coolant += (hot - this.coolant) * (1 - Math.exp(-dt / (running && hot > this.coolant ? C.warm : C.cool)));
     this.updateMatrix();
     this.pose(model);
     this.weigh(model, lv, dt);

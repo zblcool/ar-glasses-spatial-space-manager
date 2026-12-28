@@ -94,6 +94,36 @@ export class CabCams {
     }
     this.screen = new Vector3(...monitor.at);
     this.radius = Math.hypot(monitor.w, monitor.h) / 2;
+    this.monitor = monitor;
+  }
+
+  private readonly monitor: CabCamMonitor;
+  /** How the pictures sit on the screen now: their scale and where their middle is (m, along the screen's right, up, out). */
+  fitted = { scale: 1, right: 0, up: 0 };
+
+  /**
+   * Shrink the pictures (about the screen's middle) to `scale` and move their middle `right` and `up` across the
+   * screen and `out` off it (m): for a monitor that shows them in part of its screen (exmonitor.ts).
+   */
+  fit(scale: number, right: number, up: number, out = 0): void {
+    const m = this.monitor;
+    const c = Math.cos(m.yaw);
+    const s = Math.sin(m.yaw);
+    const [px, py, pz] = m.at;
+    const g = this.group;
+    g.matrixAutoUpdate = false;
+    // T(P + offset) · Ry(yaw) · S(scale) · Ry(-yaw) · T(-P).
+    const ry = new Matrix4().makeRotationY(m.yaw);
+    const sc = new Matrix4().makeScale(scale, scale, scale);
+    const back = new Matrix4().makeTranslation(-px, -py, -pz);
+    g.matrix
+      .makeTranslation(px + right * c + out * s, py + up, pz - right * s + out * c)
+      .multiply(ry)
+      .multiply(sc)
+      .multiply(ry.clone().transpose())
+      .multiply(back);
+    g.matrixWorldNeedsUpdate = true;
+    this.fitted = { scale, right, up };
   }
 
   /** Each camera's world matrix for the machine's frame `frame` (also kept on the cameras). */
@@ -127,10 +157,11 @@ export class CabCams {
     this.rt.viewport.copy(this.strip.set(i * w, 0, w, this.rt.height));
     this.rt.scissor.copy(this.strip);
     this.rt.scissorTest = true;
+    const shown = this.group.visible;
     this.group.visible = false;
     renderer.setRenderTarget(this.rt);
     renderer.render(scene, cam);
-    this.group.visible = true;
+    this.group.visible = shown;
     renderer.setRenderTarget(prevTarget);
     renderer.autoClear = autoClear;
     renderer.clippingPlanes = planes;

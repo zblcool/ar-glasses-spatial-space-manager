@@ -2,6 +2,7 @@ import { Box3, Color, Group, Mesh, MeshStandardMaterial, Object3D, Vector3 } fro
 import { Builder, prismX, type V3 } from './build';
 import { shadeCab, type CabBox } from './cabshade';
 import { CabCams, type CabCamMonitor, type CabCamSpec } from './cabcam';
+import { CAM_REGION, ExMonitor, MONITOR_PX, type MonitorPage } from './exmonitor';
 import type { Kit } from './materials';
 import { Strut } from './vehicles';
 
@@ -198,6 +199,8 @@ export class Excavator30 {
   readonly load: Mesh;
   /** The rear and right cameras and their pictures on the cab monitor (cabcam.ts). */
   readonly cams: CabCams;
+  /** The cab monitor's screen and its pages (exmonitor.ts); the cameras' pictures go over it where a page shows them. */
+  readonly monitor: ExMonitor;
   private readonly v = new Vector3();
 
   constructor(k: Kit) {
@@ -308,6 +311,11 @@ export class Excavator30 {
     this.upper.add(shell);
     this.cams = new CabCams(EX30_CAMS, EX30_MONITOR);
     this.upper.add(this.cams.group);
+    this.monitor = new ExMonitor(EX30_MONITOR.w, EX30_MONITOR.h);
+    this.monitor.mesh.position.set(MON_AT[0] + MON_N[0] * 0.0238, MON_AT[1], MON_AT[2] + MON_N[1] * 0.0238);
+    this.monitor.mesh.rotation.y = MON_YAW;
+    this.upper.add(this.monitor.mesh);
+    this.showPage('home');
     // The joysticks: a grip on a short rod, each on a pivot on its console; the travel levers in front.
     const ctl = (o: Object3D, p: V3, grip: number) => {
       o.position.set(...p);
@@ -464,6 +472,16 @@ export class Excavator30 {
   }
 
   /** Each joint, clamped to its travel (swing unlimited). */
+  /** Turn the monitor to `page`: the cameras' pictures over the part of its screen that page gives them, or hidden. */
+  showPage(page: MonitorPage): void {
+    this.monitor.page = page;
+    const r = CAM_REGION[page];
+    this.cams.group.visible = !!r;
+    if (!r) return;
+    const m = EX30_MONITOR;
+    this.cams.fit(r.w / MONITOR_PX.w, ((r.cx - MONITOR_PX.w / 2) / MONITOR_PX.w) * m.w, (-(r.cy - MONITOR_PX.h / 2) / MONITOR_PX.h) * m.h, 0.0012);
+  }
+
   setPose(swing: number, boom: number, stick: number, bucket: number): void {
     const c = (v: number, r: [number, number]) => Math.min(r[1], Math.max(r[0], v));
     this.setJoints(swing, c(boom, EX30.boom), c(stick, EX30.stick), c(bucket, EX30.bucket));

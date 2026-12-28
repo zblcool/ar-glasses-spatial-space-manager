@@ -37,6 +37,8 @@ export interface GuideState {
   range: string;
   /** The excavator's payload scale: this truck's total and target (t). */
   scale: string;
+  /** The excavator's cab monitor: the page it shows. */
+  monitor: string;
   body: number;
   payload: number;
   /** The truck's retarder is on. */
@@ -121,6 +123,7 @@ const COLUMNS: Section[][] = [
         { keys: ['⇧Q'], codes: [''], label: 'Auto-idle', pad: '', value: (s) => onOff(s.autoIdle) },
         { keys: [','], codes: ['Comma'], label: 'Scale: zero (bucket empty)', pad: '' },
         { keys: ['.'], codes: ['Period'], label: 'Scale: next truck', pad: '', value: (s) => s.scale },
+        { keys: ['Y', '⇧Y'], codes: ['KeyY', ''], label: 'Monitor page / back', pad: 'A', value: (s) => s.monitor },
         { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: (s) => MACHINE_NAME[s.machine] },
         { keys: ['⌫'], codes: ['Backspace'], label: 'Back to its stand', pad: 'Back' },
         { keys: ['⇧N'], codes: [''], label: 'Sound on / off', pad: '' },
@@ -163,6 +166,7 @@ const COLUMNS: Section[][] = [
         { keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) },
         { keys: ['Y'], codes: ['KeyY'], label: '360° (dozer only)', pad: '' },
       ],
+      excavator: [{ keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) }],
     },
     {
       title: 'TRAINING',

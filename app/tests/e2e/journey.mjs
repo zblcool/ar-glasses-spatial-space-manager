@@ -37,6 +37,7 @@ import { excavator as excavatorSection } from './excavator.mjs';
 import { hydraulics as hydraulicsSection } from './hydraulics.mjs';
 import { statics as staticsSection } from './statics.mjs';
 import { weighing as weighingSection } from './weighing.mjs';
+import { monitor as monitorSection } from './monitor.mjs';
 import { walkaround as walkaroundSection } from './walkaround.mjs';
 import { live as liveSection } from './live.mjs';
 import { workspace } from './workspace.mjs';
@@ -57,7 +58,7 @@ async function driveOff(page, truck) {
 }
 
 export const SECTIONS = {
-  // (How real the dozer is: realism.mjs. The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs. Scenarios: scenario.mjs. The berm, slot and ramp drills: drills.mjs. The excavator: excavator.mjs; its hydraulics: hydraulics.mjs; its statics and sensors: statics.mjs; its payload scale: weighing.mjs.)
+  // (How real the dozer is: realism.mjs. The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs. Scenarios: scenario.mjs. The berm, slot and ramp drills: drills.mjs. The excavator: excavator.mjs; its hydraulics: hydraulics.mjs; its statics and sensors: statics.mjs; its payload scale: weighing.mjs; its cab monitor: monitor.mjs.)
   rules: rulesSection,
   realism: realismSection,
   drills: drillsSection,
@@ -65,6 +66,7 @@ export const SECTIONS = {
   hydraulics: hydraulicsSection,
   statics: staticsSection,
   weighing: weighingSection,
+  monitor: monitorSection,
   walkaround: walkaroundSection,
   aar: aarSection,
   trainees: traineesSection,

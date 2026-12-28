@@ -57,7 +57,7 @@ import { LOAD_TARGET, LoadDrill, type LoadResult } from './loadout';
 import { LiveView, lookWords, POINT_FOR, type LiveFrame } from './live';
 import { DOZER_WALKAROUND, EXCAVATOR_WALKAROUND, SopRun, TRUCK_WALKAROUND, type SopProcedure } from './sop';
 import { buildDozerChecks, buildExcavatorChecks, buildTruckChecks, type SopChecks } from './sopfaults';
-import { Digger, DIG_RATE, TRAVEL_TOP, type DigControls, type DigSoil } from './digger';
+import { Digger, DIG_RATE, EX30_ENGINE, TRAVEL_TOP, type DigControls, type DigSoil } from './digger';
 import { HYD, MODES } from './hydraulics';
 import { EXC, EXC_PASSES, TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
@@ -85,6 +85,7 @@ import { Rain } from './rain';
 import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type ScenarioAction } from './scenario';
 import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler, HOIST_TIMES } from './hauler';
+import { CAM_REGION, LAMP_AT, monitorLamps, PAGE_TITLE, type MonitorData } from './exmonitor';
 import { ARM_DUMP, ARM_LOW, BUCKET_CARRY, BUCKET_DUMP, LOADER, LOADER_CAB_TOP, LOADER_CYCLE, ZBAR_LINK } from './loader';
 import { BAND, HaulDrill } from './haul';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
@@ -500,6 +501,9 @@ export class MineScene {
   private gasHintAt = -10;
   private digHitAt = -10;
   private digLockAt = -10;
+  /** The cab monitor: when it was last drawn, and the lamps lit last time (said as each lights). */
+  private monDrawnAt = -10;
+  private monLit = new Set<string>();
   /** The most the bucket has held (m^3, loose) since it last emptied, -1 while it empties (for the payload scale: it adds a bucket when it empties into the truck). */
   private digPeak = 0;
   /** Over the load chart / close to tipping (block E2), and when each was last said. */
@@ -1512,6 +1516,7 @@ export class MineScene {
       g.range = h.range === 'hi' ? 'High' : 'Low';
       const sc = this.digger.scale;
       g.scale = `${sc.total.toFixed(1)} / ${sc.target} t`;
+      g.monitor = PAGE_TITLE[this.ex30.monitor.page];
     }
     if (this.machine === 'truck') {
       const k = this.truck;
@@ -1548,6 +1553,7 @@ export class MineScene {
     autoIdle: true,
     range: 'Low',
     scale: '',
+    monitor: '',
     body: 0,
     payload: 0,
     retarder: false,
@@ -1630,6 +1636,14 @@ export class MineScene {
         hydLoad: fin(d.statics.stab.hydraulic),
         ratedLoad: fin(d.statics.stab.rated),
         ratedBy: d.statics.stab.limit,
+        // The cab monitor and the engine's gauges (block E4).
+        monitorPage: this.ex30.monitor.page,
+        monitorLamps: this.ex30.monitor.lamps.map((l) => l.id).join(','),
+        fuel: r(d.fuel),
+        fuelRate: r(d.fuelRate),
+        coolant: r(d.coolant),
+        hours: r(d.hours),
+        outOfFuel: d.outOfFuel,
         scaleStatus: d.scale.status,
         scaleBucket: r(d.scale.bucket),
         scaleLive: r(d.scale.live),
@@ -1920,12 +1934,83 @@ export class MineScene {
   }
 
   /** The excavator's own keys (the rest are shared with the dozer); true if handled. */
+  /** What the excavator's cab monitor shows (exmonitor.ts). */
+  private monitorData(): MonitorData {
+    const d = this.digger;
+    const H = d.hyd;
+    const S = d.statics;
+    const sc = d.scale;
+    const cyl = (j: 'boom' | 'stick' | 'bucket') => ({ head: S.cyl[j].head, rod: S.cyl[j].rod });
+    return {
+      engine: d.engine,
+      rpm: d.rpm,
+      mode: H.mode,
+      range: H.range,
+      autoIdle: H.autoIdle,
+      idling: H.idling,
+      locked: H.locked,
+      travel: d.travel,
+      fuel: d.fuel,
+      fuelRate: d.fuelRate,
+      coolant: d.coolant,
+      oilT: H.oilT,
+      hours: d.hours,
+      scale: { status: sc.status, bucket: sc.bucket, live: sc.live, pending: sc.pending, total: sc.total, target: sc.target, passes: sc.passes, unweighed: sc.unweighed, remaining: sc.remaining, lastPass: sc.lastPass, mean: sc.mean, zeroed: sc.tare !== 0 },
+      cyl: { boom: cyl('boom'), stick: cyl('stick'), bucket: cyl('bucket') },
+      pump: { a: H.pump.pa, b: H.pump.pb },
+      relief: HYD.relief,
+      sens: { boom: d.sensors.boom, stick: d.sensors.stick, bucket: d.sensors.bucket, swing: d.sensors.swing, pitch: d.sensors.pitch, roll: d.sensors.roll, tooth: d.sensors.toothHeight },
+      chart: { load: S.stab.load, rated: S.stab.rated, radius: S.stab.radius, margin: S.stab.margin, by: S.stab.limit },
+      over: this.digOver,
+      tip: this.digTip,
+      hydFault: d.hydraulicFault,
+      outOfFuel: d.outOfFuel,
+    };
+  }
+
+  /**
+   * The cab monitor, each frame in the excavator: drawn five times a second while seen from the cab (or when
+   * `force`d); the engine's lamps said once as they light (the chart's, the scale's and the lock's have their
+   * own words already).
+   */
+  private digMonitor(t: number, force = false): void {
+    const mon = this.ex30.monitor;
+    const d = this.digger;
+    const data = this.monitorData();
+    const lamps = monitorLamps(data, d.hyd.overheated);
+    for (const l of lamps) {
+      if (this.monLit.has(l.id)) continue;
+      if (l.id === 'coolant') this.onToast(`Engine coolant hot: ${Math.round(d.coolant)} °C · idle it, then stop and find the fault (the engine holds itself to 1300 rpm)`);
+      else if (l.id === 'fuel') this.onToast(`Fuel low: ${Math.round(d.fuel * 100)} % in the tank, about ${Math.max(1, Math.round((d.fuel * EX30_ENGINE.tank) / Math.max(5, d.fuelRate)))} h at this rate · ⌫ at its stand refuels it`);
+      else if (l.id === 'nofuel') this.onToast('Out of fuel: the engine stopped · ⌫ takes it back to its stand to refuel');
+      else if (l.id === 'hydoil') this.onToast(`Hydraulic oil hot: ${Math.round(d.hyd.oilT)} °C · ease off and let it cool`);
+    }
+    this.monLit = new Set(lamps.map((l) => l.id));
+    if (force || (this.view.mode === 'cab' && t - this.monDrawnAt > 0.2)) {
+      this.monDrawnAt = t;
+      mon.draw(data, d.hyd.overheated);
+    }
+  }
+
+  /** Dev: the excavator's cab monitor drawn now: its page, every text on it, its lamps, the cameras' pictures on it or not. */
+  monitorScreen(): { page: string; texts: string[]; lamps: string[]; cams: boolean; fitted: { scale: number; right: number; up: number }; draws: number } {
+    this.digMonitor(this.t, true);
+    const mon = this.ex30.monitor;
+    return { page: mon.page, texts: [...mon.texts], lamps: mon.lamps.map((l) => l.label), cams: this.ex30.cams.group.visible, fitted: { ...this.ex30.cams.fitted }, draws: mon.draws };
+  }
+
   private digEvent(e: DriveEvent): boolean {
     const d = this.digger;
     switch (e) {
       case 'start': {
         const starting = d.startEngine();
         const pad = this.input.source === 'pad';
+        if (d.startRefused && d.fuel <= 0) {
+          this.digQuietStop = true;
+          this.input.stop();
+          this.onToast('The tank is empty: the engine won\'t start · ⌫ takes it back to its stand to refuel');
+          return true;
+        }
         if (d.startRefused) {
           // Back to parked (quietly), so raising the lever and Enter again starts it.
           this.digQuietStop = true;
@@ -2026,6 +2111,9 @@ export class MineScene {
         this.tipped = false;
         this.tipT = 0;
         d.place(DIG_PARK.x, DIG_PARK.z, DIG_PARK.yaw, this.world);
+        // At its stand the fuel truck tops it up.
+        if (d.fuel < 0.9) d.fuel = 0.9;
+        d.outOfFuel = false;
         d.swing = 0;
         d.boom = 0.1;
         d.stick = 0.1;
@@ -2036,9 +2124,14 @@ export class MineScene {
       case 'grade':
         return true;
       case 'seeThrough':
-      case 'camera':
-        this.onToast("The 360° cameras and see-through are the dozer's · M: back to the dozer");
+      case 'camera': {
+        // Y / A: the cab monitor's next page; ⇧Y the one before (the 360° view is the dozer's).
+        const page = this.ex30.monitor.turn(e === 'seeThrough' ? 1 : -1);
+        this.ex30.showPage(page);
+        this.digMonitor(this.t, true);
+        this.onToast(`Monitor: ${PAGE_TITLE[page]} · ${this.input.source === 'pad' ? 'A' : 'Y'}: next page${this.input.source === 'pad' ? '' : ', ⇧Y: back'}`);
         return true;
+      }
       case 'assess':
       case 'replay':
         this.onToast("The assessed run and its replay are the dozer's and the truck's for now; the excavator's drills come next · M: another machine");
@@ -2879,6 +2972,8 @@ export class MineScene {
         this.digLockAt = t;
         this.onToast(`The safety lock lever is up: nothing moves · ${this.input.source === 'pad' ? 'LB' : 'Q'} lowers it`);
       }
+      // The cab monitor (block E4): drawn a few times a second while the cab looks at it; its lamps said as they light.
+      this.digMonitor(t);
     } else {
       // Drive in steps of at most 1/60 s; the soil moves at a steady 30 Hz whatever the frame rate,
       // so it slumps and spills the same on every headset.
@@ -4727,7 +4822,7 @@ export class MineScene {
     this.hornHeld = !this.replay && this.input.horn && d.engine !== 'off';
     sp.horn = this.hornHeld ? 1 : 0;
     const prox = this.workers.detection ? this.workers.level : -1;
-    sp.beep = d.engine === 'off' || this.replay ? 0 : prox >= 2 || this.digTip ? 2 : prox >= 1 || d.hydraulicFault || d.overheat || this.digOver ? 1 : 0;
+    sp.beep = d.engine === 'off' || this.replay ? 0 : prox >= 2 || this.digTip ? 2 : prox >= 1 || d.hydraulicFault || d.overheat || d.coolant >= LAMP_AT.coolant || this.digOver ? 1 : 0;
     if (d.shake > this.lastShake + 0.15) this.sound.hit(d.shake - this.lastShake);
     this.lastShake = d.shake;
   }
@@ -4932,10 +5027,13 @@ export class MineScene {
       this.adt.mirrors?.render(renderer, this.scene, c, this.mirrorEye.setFromMatrixPosition(c.matrixWorld), this.truck.front, MIRROR_LAYERS, far);
     }
     if (this.digCamsDue) {
-      // Once a frame, after the first eye: the excavator's monitor, if it is in view (one camera a frame).
+      // Once a frame, after the first eye: the excavator's monitor, if it is in view and on a page with the
+      // cameras (one camera a frame).
       this.digCamsDue = false;
-      this.ex30.upper.updateWorldMatrix(true, false);
-      this.ex30.cams.render(renderer, this.scene, c, this.ex30.upper.matrixWorld, MIRROR_LAYERS, far);
+      if (CAM_REGION[this.ex30.monitor.page]) {
+        this.ex30.upper.updateWorldMatrix(true, false);
+        this.ex30.cams.render(renderer, this.scene, c, this.ex30.upper.matrixWorld, MIRROR_LAYERS, far);
+      }
     }
     if (this.surroundDue) {
       // Once a frame, after the first eye (its shadows are reused): the 360 cameras.
