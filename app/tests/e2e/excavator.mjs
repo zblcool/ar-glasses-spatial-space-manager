@@ -82,11 +82,15 @@ export async function excavator(page, r) {
     mine.drive({ lift: 1, throttle: -1, tilt: -1 });
     mine.simulate(cam, 5);
     const up = { boom: d.boom, stick: d.stick, bucket: d.bucket };
-    // Swing at full stick for 3 s: the class's 10 rpm (about 1.05 rad/s), less the start.
+    // Swing at full stick: the class's 10 rpm (about 1.05 rad/s) once its motor has the upper up to speed.
     d.swing = 0;
     mine.drive({ steer: -1 });
-    mine.simulate(cam, 3);
-    const swing = d.swing;
+    mine.simulate(cam, 1);
+    const w1 = d.rate.swing;
+    mine.simulate(cam, 5);
+    const swing = { w1, w6: d.rate.swing, alpha: d.swingAlpha, I: d.statics.swingInertia };
+    mine.drive({});
+    mine.simulate(cam, 4);
     // Boom down with the stick out over flat ground: the teeth bite in, then stop (pressing alone doesn't fill it).
     d.swing = 0;
     d.stick = 0.6;
@@ -101,11 +105,15 @@ export async function excavator(page, r) {
     return out;
   });
   r.check(
-    Math.abs(ends.up.boom - 0.8) < 1e-6 && Math.abs(ends.up.stick + 0.4) < 1e-6 && Math.abs(ends.up.bucket - 1.4) < 1e-6,
+    Math.abs(ends.up.boom - 0.8) < 1e-6 && Math.abs(ends.up.stick + 0.4) < 1e-6 && Math.abs(ends.up.bucket - 1.7) < 1e-6,
     `held, each joint stops at the end of its travel (boom ${ends.up.boom}, stick ${ends.up.stick}, bucket ${ends.up.bucket} rad)`,
     J(ends),
   );
-  r.check(ends.swing > 2.6 && ends.swing < 3.15, `the upper swings at about the class's 10 rpm (${ends.swing.toFixed(2)} rad in 3 s)`, J(ends));
+  r.check(
+    ends.swing.w6 > 1.0 && ends.swing.w6 < 1.1 && ends.swing.w1 > 0.2 && ends.swing.w1 < 0.9 && Math.abs(ends.swing.alpha * ends.swing.I - 98) < 1,
+    `the upper swings at the class's 10 rpm (${ends.swing.w6.toFixed(2)} rad/s), its motor taking a couple of seconds to get it there (${ends.swing.w1.toFixed(2)} rad/s after 1 s: ${ends.swing.alpha.toFixed(2)} rad/s² against ${Math.round(ends.swing.I)} t·m²)`,
+    J(ends),
+  );
   r.check(
     ends.grounded && ends.fill > 0.05 && ends.fill <= 0.31 && ends.boom > -0.3,
     `boom held down: the teeth bite in and stop (${ends.fill.toFixed(2)} m³ in: pressing alone doesn't fill it)`,
@@ -231,15 +239,39 @@ export async function excavator(page, r) {
       mine.drive(c);
       mine.simulate(cam, s);
     };
+    // Swing to an angle as an operator does: full lever, let go in time for the upper to stop there (its
+    // motor's torque against its inertia: block E5).
+    const swingTo = (to) => {
+      const dir = Math.sign(to - d.swing) || 1;
+      let i = 0;
+      while (i++ < 400) {
+        const w = Math.abs(d.rate.swing);
+        if ((to - d.swing) * dir <= (w * w) / (2 * Math.max(0.05, d.swingAlpha)) + w * 0.2) break;
+        run({ steer: -dir }, 0.05);
+      }
+      i = 0;
+      while (Math.abs(d.rate.swing) > 0.01 && i++ < 200) run(null, 0.05);
+      // Then inched onto it.
+      for (let k = 0; k < 3 && Math.abs(to - d.swing) > 0.03; k++) {
+        i = 0;
+        while (Math.abs(to - d.swing) > 0.03 && i++ < 40) run({ steer: -Math.sign(to - d.swing) * 0.35 }, 0.05);
+        i = 0;
+        while (Math.abs(d.rate.swing) > 0.01 && i++ < 100) run(null, 0.05);
+      }
+    };
     // Breaking out as an operator does: curl the bucket in (the stick easing in), then lift it clear. (The
     // two pumps can't give a full curl, a full lift and the stick all at once: curling first fills the bucket
     // and the boom then gets the oil.)
     const curlOut = () => {
       let i = 0;
-      while (mine.ex30.mouthUp() < 0.55 && d.bucket < 1.35 && i++ < 40) run({ tilt: -1, throttle: -0.5 }, 0.1);
+      while (mine.ex30.mouthUp() < 0.75 && d.bucket < 1.6 && i++ < 40) run({ tilt: -1, throttle: -0.3 }, 0.1);
       i = 0;
       const tip = () => mine.ex30.toothTip();
-      while (tip().y < mine.world.support(tip().x, tip().z) + 1.2 && i++ < 60) run({ lift: 1, tilt: -1 }, 0.1);
+      // (The stick comes in as it lifts, and the lift is eased off: a full bucket held level, not jerked.)
+      // (Curled right in, the teeth point up: the bucket's underside is about 0.7 m below them.)
+      while (tip().y < mine.world.support(tip().x, tip().z) + 1.9 && i++ < 60) run({ lift: 1, tilt: -1 }, 0.1);
+      run({ lift: 0.4, tilt: -1 }, 0.3);
+      run({ tilt: -1 }, 0.3);
     };
     mine.teleport(-14, -6, 0.4);
     d.swing = 0;
@@ -257,9 +289,12 @@ export async function excavator(page, r) {
     run({ throttle: -1, tilt: -0.6, lift: -0.2 }, 1.5);
     run({ throttle: -0.6, tilt: -1, lift: 0.3 }, 1.5);
     const full = { fill: d.fill, mass: d.fillMass, soil: mine.state().fillSoil, dug: v0 - mine.soil(...box), blocked: d.blocked, card: mine.gs.card.lines.map((l) => l.text), load: mine.ex30.load.visible };
+    // Full, the stick crowded on: it takes no more, and the ground goes no lower.
+    run({ throttle: -1 }, 0.6);
+    Object.assign(full, { more: d.fill - full.fill, deeper: v0 - mine.soil(...box) - full.dug, cap: d.capacity });
     // Out of the ground, curled; swung a quarter turn left.
     curlOut();
-    run({ steer: -1, lift: 0.3 }, 1.5);
+    swingTo(Math.PI / 2);
     run(null, 0.5);
     const carried = { fill: d.fill, up: mine.ex30.mouthUp(), swing: d.swing };
     // Tipped out over the ground: a heap there.
@@ -284,7 +319,10 @@ export async function excavator(page, r) {
     run({ throttle: -1, tilt: -0.6, lift: -0.2 }, 1.5);
     run({ throttle: -0.6, tilt: -1, lift: 0.3 }, 1.5);
     curlOut();
-    run({ steer: -1, lift: 0.3 }, 1.5);
+    swingTo(Math.PI / 2);
+    // (Raised to clear the body's sides, as over a truck: tipping out, the teeth sweep down about 1.4 m.)
+    let up = 0;
+    while (mine.ex30.toothTip().y < 4.4 && up++ < 40) run({ lift: 0.6 }, 0.1);
     run(null, 0.5);
     const before = { fill: d.fill, mass: d.fillMass };
     const mouth = mine.ex30.mouth();
@@ -308,12 +346,12 @@ export async function excavator(page, r) {
     return { full, carried, heap, before, truck };
   });
   r.check(
-    dig.full.fill > 1.4 && dig.full.mass > 1.8 && dig.full.soil === 'Earth' && dig.full.load && dig.full.card.some((l) => /^Bucket 1\.\d\d of 1\.57 m³/.test(l)),
+    dig.full.fill > 1.4 && dig.full.mass > 1.8 && dig.full.soil === 'Earth' && dig.full.load && dig.full.card.some((l) => /^Bucket 1\.\d\d m³ \(\d+% of 1\.57 heaped\)/.test(l)),
     `boom down, stick in, curl: the bucket fills (${dig.full.fill.toFixed(2)} m³, ${dig.full.mass.toFixed(1)} t of ${dig.full.soil.toLowerCase()}), the load shows in it and on the card`,
     J(dig.full),
   );
   r.check(Math.abs(dig.full.dug * 1.2 - dig.full.fill) < 0.12, `the ground goes down by what went in (${dig.full.dug.toFixed(2)} m³ in the bank, swelling to ${dig.full.fill.toFixed(2)} m³ loose)`, J(dig.full));
-  r.check(dig.full.blocked === 'ground' && dig.full.card.some((l) => /Bucket full/.test(l)), 'full, it takes no more: the arm stops in the ground and the card says to curl, lift and swing', J(dig.full));
+  r.check(Math.abs(dig.full.fill - dig.full.cap) < 0.02 && Math.abs(dig.full.more) < 0.005 && Math.abs(dig.full.deeper) < 0.03, `full (its ${dig.full.cap.toFixed(2)} m³ of earth: heaped, with the fill factor), it takes no more: crowded on, the ground goes no lower`, J(dig.full));
   r.check(dig.carried.fill > 1.0 && dig.carried.up > 0.2 && dig.carried.swing > 1.2, `curled up out of the ground, it carries the load round (${dig.carried.fill.toFixed(2)} m³ swung ${dig.carried.swing.toFixed(2)} rad)`, J(dig.carried));
   r.check(
     dig.heap.fill === 0 && !dig.heap.load && dig.heap.to === 'ground' && Math.abs(dig.heap.rise - dig.carried.fill) < 0.25 * dig.carried.fill,
@@ -433,6 +471,26 @@ export async function excavator(page, r) {
     const rel = Math.atan2(-(mid.x - d.x), -(mid.z - d.z)) - d.yaw;
     const setup = { reach: Math.hypot(mid.x - d.x, mid.z - d.z), bearing: (rel * 180) / Math.PI, payload: k.payload, active: mine.digLoad.active, machine: mine.machine, row: !!row };
     const top = body.localToWorld(new V(0, BODY.side, 0)).y;
+    // Swing to an angle as an operator does: full lever, let go in time for the upper to stop there (its
+    // motor's torque against its inertia: block E5).
+    const swingTo = (to) => {
+      const dir = Math.sign(to - d.swing) || 1;
+      let i = 0;
+      while (i++ < 400) {
+        const w = Math.abs(d.rate.swing);
+        if ((to - d.swing) * dir <= (w * w) / (2 * Math.max(0.05, d.swingAlpha)) + w * 0.2) break;
+        run({ steer: -dir }, 0.05);
+      }
+      i = 0;
+      while (Math.abs(d.rate.swing) > 0.01 && i++ < 200) run(null, 0.05);
+      // Then inched onto it.
+      for (let k = 0; k < 3 && Math.abs(to - d.swing) > 0.03; k++) {
+        i = 0;
+        while (Math.abs(to - d.swing) > 0.03 && i++ < 40) run({ steer: -Math.sign(to - d.swing) * 0.35 }, 0.05);
+        i = 0;
+        while (Math.abs(d.rate.swing) > 0.01 && i++ < 100) run(null, 0.05);
+      }
+    };
     let during = [];
     for (let p = 0; p < 16 && mine.digLoad.active; p++) {
       d.swing = 0;
@@ -448,22 +506,39 @@ export async function excavator(page, r) {
       // Curl in, lift clear of the truck's sides, swing round to it, then the stick in or out until the bucket
       // is over the middle of the body (as an operator lines it up by eye).
       let i = 0;
-      while (mine.ex30.mouthUp() < 0.55 && d.bucket < 1.35 && i++ < 40) run({ tilt: -1, throttle: -0.5 }, 0.1);
+      while (mine.ex30.mouthUp() < 0.75 && d.bucket < 1.6 && i++ < 40) run({ tilt: -1, throttle: -0.3 }, 0.1);
       i = 0;
-      while (mine.ex30.toothTip().y < top + 0.8 && i++ < 60) run({ lift: 1, tilt: -1, throttle: -0.3 }, 0.1);
+      while (mine.ex30.toothTip().y < top + 0.8 && i++ < 60) run({ lift: 1, tilt: -1, throttle: d.stick > -0.1 ? -0.7 : 0 }, 0.1);
+      run({ lift: 0.4, tilt: -1 }, 0.3);
+      // Stick in, bucket right in: its opening level to carry the heap.
       i = 0;
-      while (d.swing < rel - 0.16 && i++ < 200) run({ steer: -1 }, 0.05);
+      while (d.stick > -0.3 && i++ < 30) run({ throttle: -1, tilt: -1 }, 0.1);
+      swingTo(rel);
       run(null, 0.3);
-      // (Tipped out, the load lands about 0.7 m off where the curled bucket's mouth was, towards the machine:
-      // the operator aims that much past the middle, the body's x out from the machine or back towards it.)
-      const radial = new V(mid.x - d.x, 0, mid.z - d.z).normalize();
-      const sx = Math.sign(body.localToWorld(new V(1, 1, HEAP_Z)).sub(mid).dot(radial)) || 1;
+      // (Tipped out, the load comes out of the mouth where it faces down: the operator puts that point over
+      // the middle of the body, as one judges it by eye; the boom kept up clear of the sides.)
+      const pourAt = () => {
+        const m = mine.ex30;
+        const b0 = d.bucket;
+        let p = m.mouth();
+        for (let b = b0; b >= -1.6; b -= 0.05) {
+          m.setJoints(d.swing, d.boom, d.stick, b, false);
+          m.group.updateMatrixWorld(true);
+          if (m.mouthUp() < -0.1) {
+            p = m.mouth();
+            break;
+          }
+        }
+        m.setJoints(d.swing, d.boom, d.stick, b0, false);
+        m.group.updateMatrixWorld(true);
+        return p;
+      };
       const out = () => {
-        const m = mine.ex30.mouth();
-        return Math.hypot(m.x - d.x, m.z - d.z) - Math.hypot(mid.x - d.x, mid.z - d.z) - 0.7 * sx;
+        const m = pourAt();
+        return Math.hypot(m.x - d.x, m.z - d.z) - Math.hypot(mid.x - d.x, mid.z - d.z);
       };
       i = 0;
-      while (Math.abs(out()) > 0.12 && i++ < 60) run({ throttle: out() > 0 ? -1 : 1 }, 0.05);
+      while (Math.abs(out()) > 0.12 && i++ < 80) run({ throttle: out() > 0 ? -1 : 1, lift: mine.ex30.toothTip().y < top + 0.6 ? 0.5 : 0 }, 0.05);
       run(null, 0.3);
       run({ tilt: 1 }, 3);
       run(null, 0.3);

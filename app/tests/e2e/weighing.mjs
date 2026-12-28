@@ -31,8 +31,9 @@ export async function weighing(page, r) {
         d.scale.emptied(false);
         d.swing = 0;
         d.boom = 0.3;
-        d.stick = 0.3;
-        d.bucket = 1.3;
+        // (The stick part in and the bucket curled right in: its opening level, the heap carried.)
+        d.stick = -0.2;
+        d.bucket = 1.7;
         d.fill = t > 0 ? Math.min(1.5, t / 1.7) : 0;
         d.fillMass = t;
         for (const j of Object.keys(d.rate)) d.rate[j] = 0;
@@ -131,16 +132,38 @@ export async function weighing(page, r) {
       while (mine.ex30.toothTip().y < top + 0.8 && i++ < 60) run({ lift: 1 }, 0.1);
       i = 0;
       const to = onTruck ? rel : rel - 0.9;
-      while (d.swing < to - 0.16 && i++ < 200) run({ steer: -1 }, 0.05);
+      // (Let go in time for the upper to stop there: its motor's torque against its inertia.)
+      while (i++ < 400) {
+        const w = Math.abs(d.rate.swing);
+        if (to - d.swing <= (w * w) / (2 * Math.max(0.05, d.swingAlpha)) + w * 0.2) break;
+        run({ steer: -1 }, 0.05);
+      }
+      i = 0;
+      while (Math.abs(d.rate.swing) > 0.01 && i++ < 200) run(null, 0.05);
       run(null, 0.3);
-      const radial = new V(mid.x - d.x, 0, mid.z - d.z).normalize();
-      const sx = Math.sign(body.localToWorld(new V(1, 1, HEAP_Z)).sub(mid).dot(radial)) || 1;
+      // (Where the load will come out, tipped: over the middle of the body.)
+      const pourAt = () => {
+        const m = mine.ex30;
+        const b0 = d.bucket;
+        let p = m.mouth();
+        for (let b = b0; b >= -1.6; b -= 0.05) {
+          m.setJoints(d.swing, d.boom, d.stick, b, false);
+          m.group.updateMatrixWorld(true);
+          if (m.mouthUp() < -0.1) {
+            p = m.mouth();
+            break;
+          }
+        }
+        m.setJoints(d.swing, d.boom, d.stick, b0, false);
+        m.group.updateMatrixWorld(true);
+        return p;
+      };
       const out = () => {
-        const m = mine.ex30.mouth();
-        return Math.hypot(m.x - d.x, m.z - d.z) - Math.hypot(mid.x - d.x, mid.z - d.z) - 0.7 * sx;
+        const m = pourAt();
+        return Math.hypot(m.x - d.x, m.z - d.z) - Math.hypot(mid.x - d.x, mid.z - d.z);
       };
       i = 0;
-      while (onTruck && Math.abs(out()) > 0.12 && i++ < 60) run({ throttle: out() > 0 ? -1 : 1 }, 0.05);
+      while (onTruck && Math.abs(out()) > 0.12 && i++ < 80) run({ throttle: out() > 0 ? -1 : 1, lift: mine.ex30.toothTip().y < top + 0.6 ? 0.5 : 0 }, 0.05);
       run(null, 0.3);
       run({ tilt: 1 }, 3);
       run(null, 0.5);
@@ -161,8 +184,8 @@ export async function weighing(page, r) {
     const p0 = k.payload;
     d.swing = 0;
     d.boom = 0.3;
-    d.stick = 0.3;
-    d.bucket = 1.3;
+    d.stick = -0.2;
+    d.bucket = 1.7;
     d.fill = 1.2;
     d.fillMass = 2.0;
     for (let i = 0; i < 30; i++) run({ lift: i % 6 < 3 ? 1 : 0 }, 1 / 30);

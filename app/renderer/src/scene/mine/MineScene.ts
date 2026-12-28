@@ -433,7 +433,7 @@ export class MineScene {
       return res;
     },
     hard: (x, z) => (this.terrain.site ? -Infinity : this.props.supportAt(x, z)),
-    pour: (p, vol, mass, soil) => {
+    pour: (p, vol, mass, soil, spill) => {
       // Over the truck's body (inside its sides, between the headboard and the tail, above its floor)?
       const body = this.adt.group.getObjectByName('adt-body');
       const q = body ? this.digV.copy(p).applyMatrix4(this.digInv.copy(body.matrixWorld).invert()) : null;
@@ -448,8 +448,10 @@ export class MineScene {
         return;
       }
       // Beside the truck (within 2 m of its body): spilled, for the loading drill.
+      // (Lost off the heap on the way, anywhere: spilled too; it falls in clods.)
       const near = !!q && Math.abs(q.x) < BODY.half + 2 && q.z > BODY.front - 2 && q.z < BODY.tail + 2;
-      this.digLoad.pour(this.t, vol, mass, null, near);
+      this.digLoad.pour(this.t, vol, mass, null, near || !!spill);
+      if (spill) this.lumps.tailBurst(p, this.digV.set(0, -1, 0), Math.min(0.5, 0.15 + vol), SOILS[soil]);
       this.ground.drop(p.x, p.z, vol, soil);
       this.marks.erase(p.x - 4, p.z - 4, p.x + 4, p.z + 4, (x, z) => this.ground.height(x, z));
       this.digPourTo = 'ground';
@@ -501,6 +503,10 @@ export class MineScene {
   private gasHintAt = -10;
   private digHitAt = -10;
   private digLockAt = -10;
+  /** The bucket's spill said (m^3 when, s) and its stuck clay (block E5). */
+  private digSpillSaid = 0;
+  private digSpillAt = -10;
+  private digStuckSaid = false;
   /** The cab monitor: when it was last drawn, and the lamps lit last time (said as each lights). */
   private monDrawnAt = -10;
   private monLit = new Set<string>();
@@ -1595,6 +1601,15 @@ export class MineScene {
         fill: r(d.fill),
         fillMass: r(d.fillMass),
         fillSoil: SOILS[d.fillSoil].name,
+        // What the bucket holds and keeps (block E5).
+        bucketCap: r(d.capacity),
+        spilled: r(d.spilled),
+        spillRate: r(d.spillRate),
+        spillOver: d.spillOver,
+        stuck: r(d.stuck),
+        loadTilt: r(d.tilt),
+        swingAlpha: r(d.swingAlpha),
+        swingInertia: Math.round(d.statics.swingInertia),
         dug: r(d.dug),
         poured: r(d.poured),
         bumps: d.bumps,
@@ -2974,6 +2989,18 @@ export class MineScene {
       }
       // The cab monitor (block E4): drawn a few times a second while the cab looks at it; its lamps said as they light.
       this.digMonitor(t);
+      // The load (block E5): spilling off the way, said once a carry; wet clay left stuck, once a dump.
+      if (d.spilled - this.digSpillSaid > 0.08 && t - this.digSpillAt > 8) {
+        const why = d.spillOver === 'lip' ? "the bucket isn't curled in: curl it before lifting and swinging" : d.spillOver === 'side' ? 'the swing started or stopped too hard: ease it on and off' : 'swinging fast with the bucket out: tuck the stick in, swing slower';
+        this.onToast(`Spilling: ${(d.spilled - this.digSpillSaid).toFixed(2)} m³ off the heap over the ${d.spillOver || 'lip'} · ${why}`);
+        this.digSpillSaid = d.spilled;
+        this.digSpillAt = t;
+        // (Counted from where it began to run off: a spill builds up over a carry.)
+      } else if (t - this.digSpillAt > 8 && d.spillRate < 0.01) this.digSpillSaid = d.spilled;
+      if (d.stuck > 0.05 && d.fill <= d.stuck + 0.01 && !this.digStuckSaid) {
+        this.digStuckSaid = true;
+        this.onToast(`Wet clay stuck in the bucket: ${d.stuck.toFixed(2)} m³ · knock it out (tip it right open on its stop) or shake it (${this.input.source === 'pad' ? 'right stick' : '← →'} quickly)`);
+      } else if (d.stuck < 0.02) this.digStuckSaid = false;
     } else {
       // Drive in steps of at most 1/60 s; the soil moves at a steady 30 Hz whatever the frame rate,
       // so it slumps and spills the same on every headset.
@@ -3700,12 +3727,16 @@ export class MineScene {
       }
       if (d.travel && d.reversedTravel) lines.push({ text: 'Drive end in front: the travel levers work backwards', colour: '#ffb21a' });
       if (!d.travel) {
-        const full = d.fill >= EX30_BUCKET_M3 - 0.05;
+        // Against the rated heaped volume (ISO 7451); full is what this material comes up to (its fill factor).
+        const cap = d.capacity;
+        const full = d.fill >= cap - 0.05;
         const pct = Math.round((100 * d.fill) / EX30_BUCKET_M3);
         lines.push({
-          text: d.fill > 0.02 ? `Bucket ${d.fill.toFixed(2)} of ${EX30_BUCKET_M3.toFixed(2)} m³ (${pct}%) · ${d.fillMass.toFixed(1)} t ${SOILS[d.fillSoil].name.toLowerCase()}` : 'Bucket empty',
+          text: d.fill > 0.02 ? `Bucket ${d.fill.toFixed(2)} m³ (${pct}% of ${EX30_BUCKET_M3.toFixed(2)} heaped) · ${d.fillMass.toFixed(1)} t ${SOILS[d.fillSoil].name.toLowerCase()}` : 'Bucket empty',
           colour: full ? '#41f08a' : undefined,
         });
+        if (d.stuck > 0.04 && d.fill <= d.stuck + 0.01) lines.push({ text: `${d.stuck.toFixed(2)} m³ of wet clay stuck in it: knock it out on the stop, or shake it`, colour: '#ffb21a' });
+        else if (d.spillRate > 0.05) lines.push({ text: `Spilling over the ${d.spillOver === 'side' ? 'side' : d.spillOver === 'back' ? 'back' : 'lip'}: ${d.spillOver === 'lip' ? 'curl the bucket in' : d.spillOver === 'side' ? 'ease the swing on and off' : 'tuck in, swing slower'}`, colour: '#ffb21a' });
         if (d.blocked === 'truck') lines.push({ text: "Bucket on the truck's side: lift it clear, then swing over the body", colour: '#ffb21a' });
         else if (d.blocked === 'ground') lines.push({ text: full ? 'Bucket full: curl it in, lift, swing to the truck or the pile' : 'Too hard for the bucket here: dig elsewhere, or rip it first', colour: '#ffb21a' });
         else if (this.digPourTo === 'truck' && d.fill < 0.05) lines.push({ text: `Into the truck: payload ${this.truck.payload.toFixed(1)} t`, colour: '#41f0ff' });

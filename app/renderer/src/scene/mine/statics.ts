@@ -119,6 +119,13 @@ export class ArmStatics {
   perTonne = 0;
   boomInertia = 0;
   loadR2 = 0;
+  /**
+   * The upper's moment of inertia about the swing axis (t m^2, the load's in it; block E5): what the swing
+   * motor's torque turns. Each part's mass at its distance from the axis, and its own spread about its centre
+   * (the upper's 1.5 m, the counterweight's, the boom's and the stick's along their length as it reaches out).
+   */
+  swingInertia = 200;
+  private readonly sw = { o: v(), ax: v(), d: v() };
 
   /**
    * Work it out for the model as it is posed: `load` t in the bucket (its centre with the bucket's), `tooth` the
@@ -144,6 +151,29 @@ export class ArmStatics {
     C.counterweight.set(...EX30_MASS.counterweight.at).applyMatrix4(m.upper.matrixWorld);
     C.under.set(...EX30_MASS.under.at).applyMatrix4(m.group.matrixWorld);
     m.toothTip(this.tip);
+    {
+      const { o, ax, d } = this.sw;
+      o.setFromMatrixPosition(m.upper.matrixWorld);
+      ax.set(0, 1, 0).transformDirection(m.upper.matrixWorld);
+      const r2 = (c: Vector3) => {
+        d.subVectors(c, o);
+        const a = d.dot(ax);
+        return Math.max(0, d.lengthSq() - a * a);
+      };
+      const reach = (a: Vector3, b: Vector3) => {
+        d.subVectors(b, a);
+        const h = d.dot(ax);
+        return Math.max(0, d.lengthSq() - h * h);
+      };
+      const M = EX30_MASS;
+      this.swingInertia =
+        M.upper.t * (r2(C.upper) + 1.5 * 1.5) +
+        M.counterweight.t * (r2(C.counterweight) + 0.9) +
+        M.boom.t * (r2(C.boom) + reach(P.boom, P.stick) / 12) +
+        M.stick.t * (r2(C.stick) + reach(P.stick, P.bucket) / 12) +
+        M.bucket.t * (r2(C.bucket) + 0.25) +
+        load * r2(C.load);
+    }
 
     // Each joint: the moment about it (kN m) of everything beyond it, weights and the teeth's force.
     const W = (t: number) => this.t2.set(0, -t * G, 0);

@@ -1,7 +1,8 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
-import { EX30, EX30_BUCKET_M3, isoControls, type Excavator30 } from './excavator30';
+import { EX30, EX30_BUCKET_M3, EX30_BUCKET_RATING, EX30_BUCKET_SHAPE, isoControls, type Excavator30 } from './excavator30';
+import { bucketKeeps, bucketMaterial, holdAngle } from './bucketload';
 import { HYD, HYD_FNS, Hydraulics, leverCurve, type HydFn, type HydLoads } from './hydraulics';
-import { SOILS } from './soil';
+import { looseOf, SOILS } from './soil';
 import { PayloadScale } from './payload';
 import { ARM_JOINTS, ArmStatics, ExSensors } from './statics';
 import { boxesOverlap, IDLE, type Controls, type EngineState, type Obstacle, type World } from './vehicle';
@@ -82,6 +83,19 @@ const HALF_W = EX30.bucketWidth / 2;
 const HOLD_UP = 0.2;
 /** How fast a load pours with the bucket tipped right over (m^3/s): a full bucket in about a second. */
 const POUR_RATE = 1.8;
+/**
+ * The swing motor's torque (kN m), as the class's sheets give it (about 95–100 kN m): against the upper's
+ * moment of inertia with its arm and load (statics.ts), how fast the swing starts and stops (block E5). Empty
+ * at a middling reach about 0.5 rad/s^2, a full bucket out at arm's length half that.
+ */
+export const EX30_SWING_TORQUE = 98;
+/** How fast what is past the heap's hold runs off it (s). */
+const SPILL_T = 0.35;
+/** The load's acceleration is smoothed over this (s): the heap answers to a push, not a jolt of a frame. */
+const LOAD_ACC_T = 0.2;
+/** The most a step's jolt counts for (m/s^2). */
+const LOAD_ACC_MAX = 15;
+const GRAV = 9.81;
 /** The teeth's digging resistance (kN) cutting as fast as the pumps let it in ordinary ground (bite 1). */
 const DIG_F = 140;
 
@@ -91,8 +105,8 @@ export interface DigSoil {
   carve(x0: number, z0: number, x1: number, z1: number, floor: (x: number, z: number) => number | null, room: number): { loose: number; mass: number; soil: number; refused: number };
   /** The top of anything hard at (x, z) the bucket can't cut (a boulder); -Infinity where there is none. */
   hard(x: number, z: number): number;
-  /** `vol` m^3 (loose) weighing `mass` t of `soil` let go at p: into the truck under it, or onto the ground. */
-  pour(p: Vector3, vol: number, mass: number, soil: number): void;
+  /** `vol` m^3 (loose) weighing `mass` t of `soil` let go at p: into the truck under it, or onto the ground; `spill`: lost off the heap, not tipped. */
+  pour(p: Vector3, vol: number, mass: number, soil: number, spill?: boolean): void;
   /**
    * How far (m) the deepest of these points (world) is into something solid the bucket can't go through
    * (the truck's sides, headboard and floor); 0 where none is.
@@ -165,6 +179,41 @@ export class Digger {
   /** Soil cut and poured since it was placed (m^3, loose): for the tests and the card. */
   dug = 0;
   poured = 0;
+  /**
+   * Block E5: what it has spilled while carrying (m^3, loose; since placed), how fast it is spilling now
+   * (m^3/s, smoothed) and over which edge; wet clay left stuck in it after tipping (m^3: knocking the bucket
+   * open on its stop, or shaking it, frees it); how far the apparent gravity leans off the bucket's opening
+   * (deg); the swing's acceleration the motor manages now (rad/s^2); which bucketful (its rock lumps drawn the
+   * same while it lasts).
+   */
+  spilled = 0;
+  spillRate = 0;
+  spillOver: '' | 'lip' | 'back' | 'side' = '';
+  stuck = 0;
+  tilt = 0;
+  swingAlpha = 0.5;
+  loadSeed = 1;
+  /** The load's acceleration (m/s^2, world, smoothed). */
+  readonly loadAcc = new Vector3();
+  private dumping = false;
+  private spillPend = 0;
+  private spillPendMass = 0;
+  private spillQuiet = 0;
+  private readonly spillAt = new Vector3();
+  private readonly lp = new Vector3();
+  private readonly lpWas = new Vector3();
+  private readonly lvel = new Vector3();
+  private readonly lvelWas = new Vector3();
+  private lpOk = false;
+  private lvOk = false;
+  /** The joints and place as the last step left them: changed from outside (a reset, a test), the load isn't tracked across it. */
+  private readonly endJ = [NaN, NaN, NaN, NaN, NaN, NaN, NaN];
+  private readonly bx = new Vector3();
+  private readonly by = new Vector3();
+  private readonly bz = new Vector3();
+  private readonly upv = new Vector3();
+  private shakeSign = 0;
+  private shakeT = 9;
   private pending = 0;
   private pendingMass = 0;
   private readonly outlinePts: Vector3[] = [];
@@ -245,7 +294,27 @@ export class Digger {
     return out;
   }
 
+  /** What it holds of this material (m^3, loose): the rated heaped volume times its fill factor (bucketload.ts). */
+  capFor(soil: number): number {
+    return EX30_BUCKET_M3 * bucketMaterial(soil).fill;
+  }
+
+  /** What it holds of what is in it (earth, empty). */
+  get capacity(): number {
+    return this.capFor(this.fill > 0.05 ? this.fillSoil : 0);
+  }
+
+  private resetLoad(): void {
+    this.spillPend = this.spillPendMass = this.stuck = this.spillRate = this.tilt = 0;
+    this.spillOver = '';
+    this.dumping = false;
+    this.lpOk = this.lvOk = false;
+    this.loadAcc.set(0, 0, 0);
+  }
+
   place(x: number, z: number, yaw: number, w: World): void {
+    this.resetLoad();
+    this.spilled = 0;
     this.boomWas = NaN;
     this.boomVel = this.boomAcc = this.velWas = 0;
     this.x = x;
@@ -300,6 +369,9 @@ export class Digger {
    * `model` is posed to check the teeth (and left posed).
    */
   step(dt: number, cmd: DigControls, w: World, model: Excavator30, soil?: DigSoil): void {
+    // Moved from outside since the last step (a reset, a test setting it): the load isn't tracked across that.
+    const J = this.endJ;
+    if (!(J[0] === this.swing && J[1] === this.boom && J[2] === this.stick && J[3] === this.bucket && J[4] === this.x && J[5] === this.z && J[6] === this.yaw)) this.lpOk = this.lvOk = false;
     this.engineT += dt;
     if (this.engine === 'cranking' && this.engineT >= CRANK_T) {
       this.engine = 'running';
@@ -330,7 +402,11 @@ export class Digger {
     const k = 1 - Math.exp(-dt * JOINT_LAG);
     const fault = this.hydraulicFault ? 0.35 : 1;
     const r = this.rate;
-    r.swing += (c.swing * DIG_RATE.swing - r.swing) * k;
+    // The swing: the oil sets the speed it goes to; the motor's torque against the upper's inertia (its arm and
+    // load out where they are) how fast it gets there, and how fast it stops (the brake valve, the same torque).
+    this.swingAlpha = EX30_SWING_TORQUE / Math.max(60, this.statics.swingInertia);
+    const sa = this.swingAlpha * dt;
+    r.swing += Math.max(-sa, Math.min(sa, (c.swing * DIG_RATE.swing - r.swing) * k));
     r.boom += (c.boom * DIG_RATE.boom * fault - r.boom) * k;
     r.stick += (c.stick * DIG_RATE.stick * fault - r.stick) * k;
     r.bucket += (c.bucket * DIG_RATE.bucket * fault - r.bucket) * k;
@@ -346,6 +422,20 @@ export class Digger {
       r[f] = 0;
       if ((v === a[1] && lv[f] > 0) || (v === a[0] && lv[f] < 0)) this.stalled.add(f);
     };
+    // Wet clay stuck in it: knocked out when the bucket comes up against its stop tipping, or shaken (the
+    // lever flicked one way and back inside half a second).
+    const knocked = this.bucket === EX30.bucket[0] && r.bucket < -0.4;
+    let shaken = false;
+    if (Math.abs(lv.bucket) > 0.5) {
+      const sg = Math.sign(lv.bucket);
+      if (sg !== this.shakeSign) {
+        shaken = this.shakeT < 0.5 && this.shakeSign !== 0;
+        this.shakeSign = sg;
+        this.shakeT = 0;
+      }
+    }
+    this.shakeT += dt;
+    if ((knocked || shaken) && this.stuck > 0.005) this.stuck *= knocked ? 0.4 : 0.6;
     atEnd('boom', this.boom, EX30.boom);
     atEnd('stick', this.stick, EX30.stick);
     atEnd('bucket', this.bucket, EX30.bucket);
@@ -375,13 +465,19 @@ export class Digger {
       // bites in (a few tenths of a cubic metre), then the stick and the curl have to do the work.
       const press = dp.y < -0.8 * len;
       if (press) way = Math.min(way, SLAB);
-      const bite = Math.min(1.3, Math.max(0.05, w.bank(was.x, was.z).bite));
+      const bank = w.bank(was.x, was.z);
+      const bite = Math.min(1.3, Math.max(0.05, bank.bite));
       this.bite = bite;
       if (len > 1e-6) this.digDir.copy(dp).divideScalar(len);
-      const free = Math.max(0, (press ? PRESS_FILL : EX30_BUCKET_M3) - this.fill);
+      // As full as this material comes up (its fill factor on the rated heaped volume).
+      const free = Math.max(0, (press ? PRESS_FILL : this.capFor(this.fill > 0.1 ? this.fillSoil : looseOf(bank.id))) - this.fill);
       const room = Math.min(free, CUT_RATE * bite * way * dt);
       const ahead = this.carve(model, soil, 0).refused;
-      if (ahead > this.refusedWas + room + REFUSE) {
+      // Curling up out of it (the teeth rising, the bucket turning in): the breakout, the bucket cylinder's
+      // strongest push. A full bucket still curls in the ground (what won't go in is pushed aside), so it
+      // comes out level instead of being dragged out open (block E5).
+      const breakout = this.bucket > keep[3] + 1e-5 && dp.y > 0.2 * len && Math.abs(this.bucket - keep[3]) > Math.abs(this.stick - keep[2]);
+      if (!breakout && ahead > this.refusedWas + room + REFUSE) {
         const f = Math.max(0, Math.min(1, (room + REFUSE * 0.5) / (ahead - this.refusedWas)));
         this.swing = keep[0] + (this.swing - keep[0]) * f;
         this.boom = keep[1] + (this.boom - keep[1]) * f;
@@ -397,9 +493,10 @@ export class Digger {
       const res = this.carve(model, soil, room);
       cut = res.loose;
       // What it can't take stops it only going further in: backing out of it (or less into it) is free.
-      if (res.refused > this.refusedWas + REFUSE) stop = true;
+      if (res.refused > this.refusedWas + REFUSE && !breakout) stop = true;
       else this.refusedWas = res.refused;
       if (cut > 0) {
+        if (this.fill < 0.02) this.loadSeed++;
         this.fill += cut;
         this.fillMass += res.mass;
         this.dug += cut;
@@ -449,29 +546,43 @@ export class Digger {
     this.cutRate += (cut / Math.max(dt, 1e-4) - this.cutRate) * Math.min(1, dt * 8);
 
     // The load: held while the mouth faces up (or the ground holds it in); tipped, it pours out (into the truck, or onto the ground).
+    // Wet clay leaves a share of itself stuck (block E5): the pour stops there until it is knocked or shaken out.
     if (this.fill > 0 && cut === 0 && depth < -0.05) {
       const up = model.mouthUp();
       if (up < HOLD_UP) {
-        const out = Math.min(this.fill, POUR_RATE * dt * Math.min(1, (HOLD_UP - up) / 0.6 + 0.15));
-        const m = (this.fillMass * out) / this.fill;
-        this.fill -= out;
-        this.fillMass -= m;
-        this.pending += out;
-        this.pendingMass += m;
-        if (this.fill < 1e-3) {
-          this.pending += this.fill;
-          this.pendingMass += this.fillMass;
-          this.fill = this.fillMass = 0;
+        if (!this.dumping) {
+          this.dumping = true;
+          const st = bucketMaterial(this.fillSoil).stick;
+          this.stuck = Math.min(0.35 * EX30_BUCKET_RATING.struck, this.fill, this.stuck + Math.max(0, this.fill - this.stuck) * st);
         }
-      }
+        const floor = Math.min(this.fill, this.stuck);
+        const out = Math.min(this.fill - floor, POUR_RATE * dt * Math.min(1, (HOLD_UP - up) / 0.6 + 0.15));
+        if (out > 0) {
+          const m = (this.fillMass * out) / this.fill;
+          this.fill -= out;
+          this.fillMass -= m;
+          this.pending += out;
+          this.pendingMass += m;
+        }
+        if (this.fill - floor < 1e-3) {
+          const m = floor > 0 ? (this.fillMass * (this.fill - floor)) / this.fill : this.fillMass;
+          this.pending += this.fill - floor;
+          this.pendingMass += m;
+          this.fillMass -= m;
+          this.fill = floor;
+          if (floor <= 0) this.fillMass = 0;
+        }
+      } else if (up > HOLD_UP + 0.15) this.dumping = false;
     }
-    if (this.pending > 0 && (this.pending >= 0.12 || this.fill === 0)) {
+    if (this.fill < 0.004) this.stuck = 0;
+    if (this.pending > 0 && (this.pending >= 0.12 || this.fill <= this.stuck + 1e-6)) {
       model.mouth(this.mouthAt);
       soil?.pour(this.mouthAt, this.pending, this.pendingMass, this.fillSoil);
       this.poured += this.pending;
       this.pending = this.pendingMass = 0;
     }
-    model.setLoad(this.fill / EX30_BUCKET_M3, SOILS[this.fillSoil].loose);
+    this.carry(dt, model, soil, cut, depth);
+    model.setLoad(this.fill, SOILS[this.fillSoil].loose, bucketMaterial(this.fillSoil).lumps, this.loadSeed);
 
     // The tracks: each to its lever and the oil it gets, then the move checked. High range only while the
     // motors aren't working hard (a climb, a turn on the spot shifts them down by themselves).
@@ -541,6 +652,13 @@ export class Digger {
     this.updateMatrix();
     this.pose(model);
     this.weigh(model, lv, dt);
+    J[0] = this.swing;
+    J[1] = this.boom;
+    J[2] = this.stick;
+    J[3] = this.bucket;
+    J[4] = this.x;
+    J[5] = this.z;
+    J[6] = this.yaw;
   }
 
   /**
@@ -745,7 +863,98 @@ export class Digger {
   /** Empty the bucket at once (a reset). */
   empty(model?: Excavator30): void {
     this.fill = this.fillMass = this.pending = this.pendingMass = this.cutRate = this.refusedWas = 0;
+    this.resetLoad();
     if (model) model.setLoad(0, SOILS[0].loose);
+  }
+
+  /**
+   * The load against the bucket's motion (block E5): the apparent gravity in the bucket is gravity less the
+   * load's own acceleration (the swing's pull round and its starting and stopping, the boom's lift and its
+   * stops), and what is past what the heap holds against it runs off (bucketload.ts), onto whatever is under
+   * that edge. Not while it is in the ground or being tipped out.
+   */
+  private carry(dt: number, model: Excavator30, soil: DigSoil | undefined, cut: number, depth: number): void {
+    // The load's acceleration: from where the mouth was, the step before and the one before that, unless the
+    // machine was moved from outside since (a reset; a test setting it).
+    model.loadCentre(this.lp);
+    if (this.lpOk && dt > 0) {
+      this.lvel.subVectors(this.lp, this.lpWas).divideScalar(dt);
+      if (this.lvOk && cut === 0 && !this.grounded) {
+        // (Clamped: the cylinders' cushions and the oil's give take the edge off a jolt; in the ground, the
+        // ground holds the load.)
+        this.upv.subVectors(this.lvel, this.lvelWas).divideScalar(dt);
+        const j = this.upv.length();
+        if (j > LOAD_ACC_MAX) this.upv.multiplyScalar(LOAD_ACC_MAX / j);
+        this.loadAcc.lerp(this.upv, 1 - Math.exp(-dt / LOAD_ACC_T));
+      } else this.loadAcc.multiplyScalar(Math.exp(-dt / LOAD_ACC_T));
+      this.lvelWas.copy(this.lvel);
+      this.lvOk = true;
+    } else this.loadAcc.multiplyScalar(Math.exp(-dt / LOAD_ACC_T));
+    this.lpWas.copy(this.lp);
+    this.lpOk = true;
+
+    this.spillRate *= Math.exp(-dt * 4);
+    this.spillQuiet += dt;
+    const deliberate = this.controls.bucket < -0.2;
+    if (this.fill > this.stuck + 0.003 && cut === 0 && !this.grounded && depth < -0.05 && !this.dumping) {
+      const keep = this.keeps(model);
+      if (this.fill > keep + 0.002) {
+        const out = (this.fill - keep) * (1 - Math.exp(-dt / SPILL_T));
+        const m = (this.fillMass * out) / this.fill;
+        this.fill -= out;
+        this.fillMass -= m;
+        if (deliberate) {
+          // Tipping it on purpose: it pours (into the truck, or where it is aimed).
+          this.pending += out;
+          this.pendingMass += m;
+        } else {
+          this.spillPend += out;
+          this.spillPendMass += m;
+          this.spilled += out;
+          this.spillRate += (out / dt) * (1 - Math.exp(-dt * 4));
+          this.spillQuiet = 0;
+          this.edge(model, this.spillOver, this.spillAt);
+        }
+      }
+    } else this.tilt = 0;
+    if (this.spillPend > 0 && (this.spillPend >= 0.04 || this.spillQuiet > 0.15)) {
+      soil?.pour(this.spillAt, this.spillPend, this.spillPendMass, this.fillSoil, true);
+      this.spillPend = this.spillPendMass = 0;
+    }
+  }
+
+  /** What the bucket keeps now of what is in it (m^3), against the apparent gravity; sets the tilt and the edge it would run over. */
+  private keeps(model: Excavator30): number {
+    const a = this.loadAcc;
+    const u = this.upv.set(a.x, GRAV + a.y, a.z);
+    const len = u.length();
+    if (len < 1e-3 || u.y < 0) {
+      this.tilt = 180;
+      this.spillOver = 'lip';
+      return this.stuck;
+    }
+    u.divideScalar(len);
+    const M = model.bucket.matrixWorld;
+    this.bx.set(1, 0, 0).transformDirection(M);
+    this.by.set(0, 1, 0).transformDirection(M);
+    this.bz.set(0, 0, 1).transformDirection(M);
+    const mat = bucketMaterial(this.fillSoil);
+    const hold = holdAngle(EX30_BUCKET_RATING, this.capFor(this.fillSoil), mat.hold);
+    const k = bucketKeeps(EX30_BUCKET_SHAPE, EX30_BUCKET_RATING, [u.dot(this.bx), u.dot(this.by), u.dot(this.bz)], hold);
+    this.tilt = (k.tilt * 180) / Math.PI;
+    this.spillOver = k.over;
+    this.sideSign = -Math.sign(u.dot(this.bx)) || 1;
+    return Math.max(k.keep, this.stuck);
+  }
+  private sideSign = 1;
+
+  /** The point of the edge it runs off over, in the world. */
+  private edge(model: Excavator30, over: '' | 'lip' | 'back' | 'side', out: Vector3): Vector3 {
+    const B = EX30_BUCKET_SHAPE;
+    if (over === 'back') out.set(0, B.back[1], B.back[0]);
+    else if (over === 'side') out.set((this.sideSign * B.width) / 2, (B.lip[1] + B.back[1]) / 2, (B.lip[0] + B.back[0]) / 2);
+    else out.set(0, B.lip[1], B.lip[0]);
+    return out.applyMatrix4(model.bucket.matrixWorld);
   }
 
   /** How far the middle tooth is under whatever is there (m; - above it). */

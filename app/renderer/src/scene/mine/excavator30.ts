@@ -1,4 +1,5 @@
-import { Box3, Color, Group, Mesh, MeshStandardMaterial, Object3D, Vector3 } from 'three';
+import { Box3, BufferAttribute, BufferGeometry, Color, DoubleSide, Group, IcosahedronGeometry, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, Vector3 } from 'three';
+import { bucketRating, fillTo, type BucketShape } from './bucketload';
 import { Builder, prismX, type V3 } from './build';
 import { shadeCab, type CabBox } from './cabshade';
 import { CabCams, type CabCamMonitor, type CabCamSpec } from './cabcam';
@@ -45,7 +46,11 @@ export const EX30 = {
   /** Joint travel (rad): with them its working range is the class's (EXC30_REF). */
   boom: [-1.05, 0.8] as [number, number],
   stick: [-0.4, 1.0] as [number, number],
-  bucket: [-1.6, 1.4] as [number, number],
+  /**
+   * (The bucket turns through about 190°: curled right in, its opening comes level with the boom raised and
+   * the stick in, to carry a heaped load (block E5).)
+   */
+  bucket: [-1.6, 1.7] as [number, number],
   /** Swing speed (rad/s): about 10 rpm, as the class's sheets give. */
   swingRate: (10 * 2 * Math.PI) / 60,
   /** The bucket's side profile, [z, y] about its pin, the middle tooth's tip, and its width. */
@@ -77,9 +82,43 @@ export const EX30_BUCKET_M3 = (() => {
   return (Math.abs(a) / 2) * EX30.bucketWidth;
 })();
 
-/** Where the load sits in the bucket (z, y): it grows from here. The mouth's outward normal in the bucket (x, y, z). */
-const EX30_LOAD_BASE: [number, number] = bk(-0.35, -0.95);
+/** The mouth's outward normal in the bucket (x, y, z). */
 const EX30_MOUTH_N: V3 = bk3(0, 0.64, -0.77);
+
+/**
+ * The bucket's shape for its load (bucketload.ts, block E5): the opening runs from the lip to the top of the
+ * back (the strike plane, ISO 7451's), 1.49 m long and 1.4 m wide inside the side plates; below it, the
+ * struck space (the side plates' outline under the plane). Rated heaped 1.57 m^3, the class's general-purpose
+ * bucket: that less the 1:1 heap on its opening (0.50 m^3) is struck.
+ */
+export const EX30_BUCKET_SHAPE: BucketShape = (() => {
+  const lip = bk(-1.15, -0.95);
+  const back = bk(-0.2, 0.2);
+  const length = Math.hypot(back[0] - lip[0], back[1] - lip[1]);
+  const d: [number, number] = [(back[0] - lip[0]) / length, (back[1] - lip[1]) / length];
+  // Outward: the side the mouth's normal points to.
+  let normal: [number, number] = [-d[1], d[0]];
+  if (normal[0] * EX30_MOUTH_N[2] + normal[1] * EX30_MOUTH_N[1] < 0) normal = [d[1], -d[0]];
+  const struck = [[-0.2, 0.2], [0.15, 0.1], [0.18, -0.8], [-0.3, -1.1], [-1.15, -0.95]].map(([z, y]) => bk(z, y));
+  return { struck, lip, back, normal, length, width: EX30.bucketWidth };
+})();
+export const EX30_BUCKET_RATING = bucketRating(EX30_BUCKET_SHAPE, EX30_BUCKET_M3);
+/** The middle of the struck load (its area's centroid, [z, y] in the bucket). */
+const EX30_LOAD_C: [number, number] = (() => {
+  const p = EX30_BUCKET_SHAPE.struck;
+  let a = 0;
+  let cz = 0;
+  let cy = 0;
+  for (let i = 0; i < p.length; i++) {
+    const [z0, y0] = p[i];
+    const [z1, y1] = p[(i + 1) % p.length];
+    const c = z0 * y1 - z1 * y0;
+    a += c;
+    cz += (z0 + z1) * c;
+    cy += (y0 + y1) * c;
+  }
+  return [cz / (3 * a), cy / (3 * a)];
+})();
 const EX30_MOUTH: V3 = bk3(0, -0.375, -0.675);
 
 /**
@@ -93,7 +132,7 @@ export const EX30_ROOF_GLASS = { x0: -0.38, x1: 0.38, z0: C30.z0 + 0.12, z1: -0.
  * The bucket's linkage, in the stick's frame ([x, y, z]; y up the stick at 0): the bucket cylinder doesn't
  * reach the bucket itself but the pin joining two links, the side links (pivoting on the stick just above
  * the bucket's pin) and the connecting link (to a pin on the bucket's back, `pin` in the bucket's frame).
- * A four-bar, as a backhoe's: it turns the bucket through its 170° on a cylinder that grows only 1.6
+ * A four-bar, as a backhoe's: it turns the bucket through its 190° on a cylinder that grows only 1.65
  * times, never passing over centre, and curling is the cylinder pushing (its head side).
  */
 export const EX30_LINK = {
@@ -195,8 +234,12 @@ export class Excavator30 {
   readonly sideLink = new Object3D();
   readonly hLink = new Object3D();
   readonly linkJoint = new Object3D();
-  /** The soil in the bucket (shown scaled to how full it is). */
+  /** The soil in the bucket: struck (filled from the heel up to the strike plane), heaped over it, rock lumps on it. */
   readonly load: Mesh;
+  readonly heap: Mesh;
+  readonly lumps: InstancedMesh;
+  /** What the load is drawn as now: m^3, the heap's height over the strike plane (m), the lumps shown and their sizes (m). */
+  readonly loadShown = { fill: -1, top: 0, heapVol: 0, lumps: 0, sizes: [] as number[], key: '' };
   /** The rear and right cameras and their pictures on the cab monitor (cabcam.ts). */
   readonly cams: CabCams;
   /** The cab monitor's screen and its pages (exmonitor.ts); the cameras' pictures go over it where a page shows them. */
@@ -389,17 +432,19 @@ export class Excavator30 {
     for (const s of [-1, 1]) bb.box(k.wornSteel, [0.07, 0.26, 0.3], bk3(s * (half + 0.03), -0.85, -0.95), [BK_TURN - 0.4, 0, 0]);
     bb.cyl(k.darkSteel, 0.13, 0.13, 0.5, [0, 0, 0], [0, 0, Math.PI / 2]);
     this.bucket.add(bb.build('excavator30-bucket', false));
-    // The load: the bucket's own profile a little inside its shell, shrunk towards the bottom as it empties.
-    const c0 = EX30_LOAD_BASE;
-    const inner = E.bucketSide.map(([z, y]) => [c0[0] + (z - c0[0]) * 0.92, c0[1] + (y - c0[1]) * 0.92] as [number, number]);
-    const lg = prismX(inner, -half + 0.04, half - 0.04);
-    lg.translate(0, -c0[1], -c0[0]);
-    this.load = new Mesh(lg, new MeshStandardMaterial({ color: 0x8f6e4e, roughness: 0.97, metalness: 0 }));
+    // The load (setLoad): its struck part, its heap and any rock lumps, drawn as it is.
+    const loadMat = new MeshStandardMaterial({ color: 0x8f6e4e, roughness: 0.97, metalness: 0, side: DoubleSide });
+    this.load = new Mesh(new BufferGeometry(), loadMat);
     this.load.name = 'excavator30-load';
-    this.load.position.set(0, c0[1], c0[0]);
-    this.load.castShadow = true;
-    this.load.visible = false;
-    this.bucket.add(this.load);
+    this.heap = new Mesh(new BufferGeometry(), loadMat);
+    this.heap.name = 'excavator30-heap';
+    this.lumps = new InstancedMesh(new IcosahedronGeometry(1, 0), new MeshStandardMaterial({ color: 0x8a8178, roughness: 0.9, metalness: 0, flatShading: true }), LUMPS_MAX);
+    this.lumps.name = 'excavator30-lumps';
+    for (const o of [this.load, this.heap, this.lumps]) {
+      o.castShadow = true;
+      o.visible = false;
+      this.bucket.add(o);
+    }
     this.stick.add(this.bucket);
 
     // ---- the bucket's linkage: two side links outside the stick's plates, the connecting link between them ----
@@ -496,13 +541,82 @@ export class Excavator30 {
     return out.set(...EX30.tooth).applyMatrix4(this.bucket.matrixWorld);
   }
 
-  /** Show the load: `fill` 0..1 of the heaped capacity, in the soil's colour. */
-  setLoad(fill: number, colour: Color): void {
-    const f = Math.max(0, Math.min(1.1, fill));
-    this.load.visible = f > 0.02;
-    const k = Math.sqrt(f);
-    this.load.scale.set(1, k, k);
+  /**
+   * Show the load: `fill` m^3 (loose) in the soil's colour. Up to the struck volume it fills the bucket from the
+   * heel up, level under the strike plane; past it, the rest heaps on the opening as a hip roof (slope the
+   * heap's volume over the 1:1 heap's). Rock (`lumps`: its sizes, m) shows its lumps on top, drawn the same
+   * for one bucketful (`seed`). Redrawn only when it changes.
+   */
+  setLoad(fill: number, colour: Color, lumps: { d50: number; max: number } | null = null, seed = 0): void {
+    const show = fill > 0.004;
+    const L = this.loadShown;
     (this.load.material as MeshStandardMaterial).color.copy(colour);
+    const key = `${lumps ? `${lumps.d50}/${lumps.max}` : ''}|${seed}`;
+    if (!show) {
+      this.load.visible = this.heap.visible = this.lumps.visible = false;
+      L.fill = 0;
+      L.top = L.heapVol = L.lumps = 0;
+      L.sizes.length = 0;
+      return;
+    }
+    if (Math.abs(fill - L.fill) < 0.006 && key === L.key) return;
+    L.fill = fill;
+    L.key = key;
+    const B = EX30_BUCKET_SHAPE;
+    const R = EX30_BUCKET_RATING;
+    const w = B.width / 2 - 0.03;
+    const struck = Math.min(1, fill / R.struck);
+    const poly = fillTo(B, struck);
+    this.load.geometry.dispose();
+    this.load.geometry = poly.length >= 3 ? prismX(poly, -w, w) : new BufferGeometry();
+    this.load.visible = poly.length >= 3;
+    const slope = Math.max(0, (fill - R.struck) / R.heap);
+    L.top = (slope * Math.min(B.length, 2 * w)) / 2;
+    this.heap.geometry.dispose();
+    this.heap.visible = slope > 0.01;
+    if (this.heap.visible) {
+      const g = heapGeometry(B, w, slope, seed);
+      this.heap.geometry = g.geo;
+      L.heapVol = g.volume;
+    } else {
+      this.heap.geometry = new BufferGeometry();
+      L.heapVol = 0;
+    }
+    // Rock lumps on what shows of it (only once it is most of the way up): sizes as blasted rock breaks
+    // (Rosin–Rammler about its d50, none past its top size), as many as cover about a third of the opening.
+    L.sizes.length = 0;
+    let n = 0;
+    if (lumps && struck > 0.6) {
+      let rng = (seed * 9301 + 49297) % 233280 || 1;
+      const rand = () => {
+        rng = (rng * 9301 + 49297) % 233280;
+        return rng / 233280;
+      };
+      const room = B.length * 2 * w * 0.35 * Math.min(1, (fill / R.struck - 0.6) / 0.4);
+      let covered = 0;
+      const q = new Quaternion();
+      const m = new Matrix4();
+      const sc = new Vector3();
+      const at = new Vector3();
+      while (n < LUMPS_MAX && covered < room) {
+        const d = Math.min(lumps.max, lumps.d50 * Math.pow(-Math.log(1 - rand() * 0.98) / Math.LN2, 1 / 1.5));
+        const r = Math.max(0.04, d / 2);
+        const s = r + rand() * Math.max(0, B.length - 2 * r);
+        const x = (rand() * 2 - 1) * Math.max(0, w - r);
+        const h = slope * Math.max(0, Math.min(s, B.length - s, w - Math.abs(x)));
+        const under = fill >= R.struck ? 0 : struckDepth(B, struck);
+        at.set(x, B.lip[1] + (B.back[1] - B.lip[1]) * (s / B.length) + B.normal[1] * (h - under + r * 0.35), B.lip[0] + (B.back[0] - B.lip[0]) * (s / B.length) + B.normal[0] * (h - under + r * 0.35));
+        q.setFromAxisAngle(sc.set(rand(), rand(), rand()).normalize(), rand() * 6.28);
+        m.compose(at, q, sc.set(r, r * (0.7 + 0.3 * rand()), r * (0.8 + 0.3 * rand())));
+        this.lumps.setMatrixAt(n++, m);
+        L.sizes.push(Math.round(d * 100) / 100);
+        covered += Math.PI * r * r;
+      }
+      this.lumps.instanceMatrix.needsUpdate = true;
+    }
+    this.lumps.count = n;
+    this.lumps.visible = n > 0;
+    L.lumps = n;
   }
 
   /** How far the bucket's mouth faces up (the y of its outward normal in the world, -1..1): a load stays in while it is up. */
@@ -516,6 +630,11 @@ export class Excavator30 {
   }
   teethDir(out = new Vector3()): Vector3 {
     return out.set(...EX30.tooth).transformDirection(this.bucket.matrixWorld);
+  }
+
+  /** The middle of the load in the bucket, in the world: what its acceleration is taken at. */
+  loadCentre(out = new Vector3()): Vector3 {
+    return out.set(0, EX30_LOAD_C[1], EX30_LOAD_C[0]).applyMatrix4(this.bucket.matrixWorld);
   }
 
   /** The middle of the bucket's mouth in the world: where a load pours from. */
@@ -611,4 +730,60 @@ export class Excavator30 {
       eye: r(EX30.upperY + EX30_EYE[1]),
     };
   }
+}
+
+/** The most rock lumps drawn in the bucket. */
+const LUMPS_MAX = 28;
+
+/** How far under the strike plane the load's level is, filled to `share` of the struck space (m). */
+function struckDepth(B: BucketShape, share: number): number {
+  const p = fillTo(B, share);
+  let top = -Infinity;
+  for (const q of p) top = Math.max(top, (q[0] - B.lip[0]) * B.normal[0] + (q[1] - B.lip[1]) * B.normal[1]);
+  return p.length ? -top : 0;
+}
+
+/**
+ * The heap on the bucket's opening (its own frame): a hip roof of this slope over the opening (half-width w),
+ * a little uneven, and its volume as drawn (m^3).
+ */
+function heapGeometry(B: BucketShape, w: number, slope: number, seed: number): { geo: BufferGeometry; volume: number } {
+  const ni = 11;
+  const nj = 9;
+  const pos = new Float32Array(ni * nj * 3);
+  const hs = new Float32Array(ni * nj);
+  const half = Math.min(B.length, 2 * w) / 2;
+  for (let i = 0; i < ni; i++) {
+    for (let j = 0; j < nj; j++) {
+      const s = (B.length * i) / (ni - 1);
+      const x = -w + (2 * w * j) / (nj - 1);
+      const m = Math.max(0, Math.min(s, B.length - s, w - Math.abs(x)));
+      // Lumpy, more so at the top, nothing at its edges.
+      const bump = Math.sin(i * 2.3 + seed * 1.7) * Math.cos(j * 1.9 + seed * 0.9) * 0.035 * (m / half);
+      const h = Math.max(0, slope * m + bump);
+      const k = i * nj + j;
+      hs[k] = h;
+      pos[k * 3] = x;
+      pos[k * 3 + 1] = B.lip[1] + (B.back[1] - B.lip[1]) * (s / B.length) + B.normal[1] * h;
+      pos[k * 3 + 2] = B.lip[0] + (B.back[0] - B.lip[0]) * (s / B.length) + B.normal[0] * h;
+    }
+  }
+  const idx: number[] = [];
+  let volume = 0;
+  const cell = (B.length / (ni - 1)) * ((2 * w) / (nj - 1));
+  for (let i = 0; i < ni - 1; i++) {
+    for (let j = 0; j < nj - 1; j++) {
+      const a = i * nj + j;
+      const b = a + 1;
+      const c = a + nj;
+      const d = c + 1;
+      idx.push(a, c, b, b, c, d);
+      volume += (cell * (hs[a] + hs[b] + hs[c] + hs[d])) / 4;
+    }
+  }
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return { geo, volume };
 }

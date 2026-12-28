@@ -115,8 +115,8 @@ export async function statics(page, r) {
   const arms = { boom: arm(m.arms.boom), stick: arm(m.arms.stick), bucket: arm(m.arms.bucket) };
   r.check(m.mass > 29 && m.mass < 32 && m.cw > 5 && m.cw < 6.5, `its weight is the class's: ${m.mass.toFixed(1)} t in all, ${m.cw} t of counterweight`, J(m.mass));
   r.check(
-    Object.values(arms).every((a) => a.sign !== '±' && +a.min >= 0.2) && m.curlPushes && m.bucketStroke < 1.75,
-    `no cylinder passes over centre over its joint's travel (least moment arms: boom ${arms.boom.min}, stick ${arms.stick.min}, bucket through its linkage ${arms.bucket.min} m); the bucket's turns 170° on a stroke of ${m.bucketStroke.toFixed(2)} × its length, curling on the head side`,
+    Object.values(arms).every((a) => a.sign !== '±') && +arms.boom.min >= 0.2 && +arms.stick.min >= 0.2 && +arms.bucket.min >= 0.15 && m.curlPushes && m.bucketStroke < 1.75,
+    `no cylinder passes over centre over its joint's travel (least moment arms: boom ${arms.boom.min}, stick ${arms.stick.min}, bucket through its linkage ${arms.bucket.min} m); the bucket turns about 190° on a stroke of ${m.bucketStroke.toFixed(2)} × its length, curling on the head side`,
     J({ arms, stroke: m.bucketStroke }),
   );
   r.check(
