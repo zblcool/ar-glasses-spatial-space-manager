@@ -88,6 +88,56 @@ const EX30_MOUTH: V3 = bk3(0, -0.375, -0.675);
 const C30 = EX30.cab;
 export const EX30_ROOF_GLASS = { x0: -0.38, x1: 0.38, z0: C30.z0 + 0.12, z1: -0.15 };
 
+/**
+ * The bucket's linkage, in the stick's frame ([x, y, z]; y up the stick at 0): the bucket cylinder doesn't
+ * reach the bucket itself but the pin joining two links, the side links (pivoting on the stick just above
+ * the bucket's pin) and the connecting link (to a pin on the bucket's back, `pin` in the bucket's frame).
+ * A four-bar, as a backhoe's: it turns the bucket through its 170° on a cylinder that grows only 1.6
+ * times, never passing over centre, and curling is the cylinder pushing (its head side).
+ */
+export const EX30_LINK = {
+  side: [0, -2.804, -0.506] as V3,
+  sideLen: 0.8,
+  linkLen: 0.6,
+  pin: [0, -0.208, -0.455] as V3,
+  /** The bucket cylinder's other pin, on the stick. */
+  cyl: [0, 0.35, -0.25] as V3,
+};
+
+/**
+ * The linkage at a bucket angle (rad, curled +): the bucket's link pin and the links' joint (where the
+ * cylinder's rod pins), in the stick's frame [y, z]; and the cylinder's pin-to-pin length.
+ */
+export function bucketLinkage(bucket: number): { pin: [number, number]; joint: [number, number]; length: number } {
+  const L = EX30_LINK;
+  const B = EX30.bucketPin;
+  // The bucket turns -bucket about x at its pin.
+  const c = Math.cos(-bucket);
+  const s = Math.sin(-bucket);
+  const ey = B[1] + L.pin[1] * c - L.pin[2] * s;
+  const ez = B[2] + L.pin[1] * s + L.pin[2] * c;
+  const dy = ey - L.side[1];
+  const dz = ez - L.side[2];
+  const d = Math.max(1e-6, Math.hypot(dy, dz));
+  const a = (L.sideLen * L.sideLen - L.linkLen * L.linkLen + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, L.sideLen * L.sideLen - a * a));
+  const uy = dy / d;
+  const uz = dz / d;
+  // The branch on the stick's outer side.
+  const jy = L.side[1] + a * uy - h * uz;
+  const jz = L.side[2] + a * uz + h * uy;
+  return { pin: [ey, ez], joint: [jy, jz], length: Math.hypot(jy - L.cyl[1], jz - L.cyl[2]) };
+}
+
+/** How fast the bucket cylinder grows as the bucket curls (m/rad): its moment arm through the linkage. */
+export function bucketArm(bucket: number): number {
+  const e = 1e-3;
+  return (bucketLinkage(bucket + e).length - bucketLinkage(bucket - e).length) / (2 * e);
+}
+
+/** The stick cylinder's pin on the stick's tail (its own frame): up and a little forward of the stick's pivot. */
+const STICK_LUG: V3 = [0, 0.77, -0.36];
+
 /** The cab as cabshade.ts sees it: glass all round down to the sills, the roof window above. */
 /**
  * The cab monitor (right front corner, turned to the seat) and the cameras it shows, in the upper's frame:
@@ -140,6 +190,10 @@ export class Excavator30 {
   /** The two joysticks (pivots at their bases) and the two travel levers, for the hands to move. */
   readonly sticks: [Object3D, Object3D] = [new Object3D(), new Object3D()];
   readonly travel: [Object3D, Object3D] = [new Object3D(), new Object3D()];
+  /** The bucket's linkage: the side links (pivot on the stick), the connecting link, their joint (the cylinder's rod pin). */
+  readonly sideLink = new Object3D();
+  readonly hLink = new Object3D();
+  readonly linkJoint = new Object3D();
   /** The soil in the bucket (shown scaled to how full it is). */
   readonly load: Mesh;
   /** The rear and right cameras and their pictures on the cab monitor (cabcam.ts). */
@@ -289,6 +343,10 @@ export class Excavator30 {
     this.stick.position.set(...E.tip);
     const st = new Builder(1.5);
     st.beam(k.yellow, [0, 0.55, 0.35], E.bucketPin, 0.36, 0.48, 0.05);
+    // The tail's lug over the pin, leaning forward: the stick cylinder's rod end. Its pin stays well off the
+    // cylinder's line over the stick's whole travel (the arm never passes over centre; statics.ts).
+    st.beam(k.yellow, [0, 0.42, 0.22], STICK_LUG, 0.3, 0.34, 0.05);
+    st.cyl(k.darkSteel, 0.1, 0.1, 0.36, STICK_LUG, [0, 0, Math.PI / 2]);
     st.cyl(k.darkSteel, 0.15, 0.15, 0.48, [0, 0, 0], [0, 0, Math.PI / 2]);
     st.cyl(k.darkSteel, 0.13, 0.13, 0.5, E.bucketPin, [0, 0, Math.PI / 2]);
     for (const x of [-0.09, 0.09]) st.rod(k.hose, [x, 0.4, 0.42], [x, -0.4, 0.38], 0.03, 6);
@@ -336,6 +394,24 @@ export class Excavator30 {
     this.bucket.add(this.load);
     this.stick.add(this.bucket);
 
+    // ---- the bucket's linkage: two side links outside the stick's plates, the connecting link between them ----
+    const LK = EX30_LINK;
+    const sl = new Builder(1.5);
+    for (const x of [-0.25, 0.25]) sl.box(k.yellow, [0.05, LK.sideLen + 0.16, 0.16], [x, LK.sideLen / 2, 0], [0, 0, 0], 0.03);
+    sl.cyl(k.darkSteel, 0.08, 0.08, 0.6, [0, 0, 0], [0, 0, Math.PI / 2]);
+    this.sideLink.add(sl.build('excavator30-sidelink', false));
+    this.sideLink.position.set(...LK.side);
+    const hl = new Builder(1.5);
+    for (const x of [-0.15, 0.15]) hl.box(k.yellow, [0.06, LK.linkLen + 0.16, 0.18], [x, LK.linkLen / 2, 0], [0, 0, 0], 0.03);
+    hl.cyl(k.darkSteel, 0.08, 0.08, 0.6, [0, 0, 0], [0, 0, Math.PI / 2]);
+    hl.cyl(k.darkSteel, 0.08, 0.08, 0.4, [0, LK.linkLen, 0], [0, 0, Math.PI / 2]);
+    this.hLink.add(hl.build('excavator30-hlink', false));
+    this.stick.add(this.sideLink, this.hLink, this.linkJoint);
+    // The bucket's ears for the link's pin, on its back.
+    const ear = new Builder(1.5);
+    for (const x of [-0.15, 0.15]) ear.box(k.yellow, [0.05, 0.26, 0.62], [x * 1.4, LK.pin[1] / 2, LK.pin[2] / 2], [Math.atan2(-LK.pin[1], LK.pin[2]), 0, 0], 0.03);
+    this.bucket.add(ear.build('excavator30-ears', false));
+
     // ---- cylinders: two lifting the boom, one on the stick, one on the bucket; each sized for its pins' travel ----
     const pin = (parent: Object3D, p: V3) => {
       const o = new Object3D();
@@ -363,9 +439,10 @@ export class Excavator30 {
       const [barrel, rod] = fit(a, b, joint);
       this.struts.push(new Strut(k, this.group, a, b, r, barrel, rod, name));
     };
-    for (const x of [-0.32, 0.32]) strut(pin(this.upper, [0.15 + x, 0.45, -1.2]), pin(this.boom, [x, 1.6, -2.8]), 'boom', 0.1, x < 0 ? 'boom-left' : 'boom-right');
-    strut(pin(this.boom, [0, 2.75, -2.7]), pin(this.stick, [0, 0.62, 0.42]), 'stick', 0.1, 'stick');
-    strut(pin(this.stick, [0, 0.35, -0.25]), pin(this.bucket, bk3(0, 0.32, 0.28)), 'bucket', 0.085, 'bucket');
+    // (The boom cylinders' foot pins low on the upper's front: their arm about the boom's foot stays 0.5–0.8 m from boom down to up.)
+    for (const x of [-0.32, 0.32]) strut(pin(this.upper, [0.15 + x, 0.25, -1.0]), pin(this.boom, [x, 1.6, -2.8]), 'boom', 0.1, x < 0 ? 'boom-left' : 'boom-right');
+    strut(pin(this.boom, [0, 2.75, -2.7]), pin(this.stick, STICK_LUG), 'stick', 0.1, 'stick');
+    strut(pin(this.stick, EX30_LINK.cyl), this.linkJoint, 'bucket', 0.085, 'bucket');
     this.setPose(0, 0, 0, 0);
   }
 
@@ -375,6 +452,13 @@ export class Excavator30 {
     this.boom.rotation.x = boom;
     this.stick.rotation.x = stick;
     this.bucket.rotation.x = -bucket;
+    // The linkage follows the bucket: each link turned from its pin towards the next.
+    const lk = bucketLinkage(bucket);
+    const S = EX30_LINK.side;
+    this.linkJoint.position.set(0, lk.joint[0], lk.joint[1]);
+    this.sideLink.rotation.x = Math.atan2(lk.joint[1] - S[2], lk.joint[0] - S[1]);
+    this.hLink.position.set(0, lk.joint[0], lk.joint[1]);
+    this.hLink.rotation.x = Math.atan2(lk.pin[1] - lk.joint[1], lk.pin[0] - lk.joint[0]);
     this.group.updateMatrixWorld(true);
     if (struts) for (const s of this.struts) s.update();
   }

@@ -98,6 +98,11 @@ const SUN_AZIMUTH = 38; // degrees from straight behind (+Z) toward the left (-X
 // At dusk: low (7° up) and further round, so it rakes across the benches and the machines' sides.
 const DUSK_ELEVATION = 7;
 const DUSK_AZIMUTH = 64;
+/**
+ * The excavator's balance this close (m) to an edge of its tracks: the tipping warning (block E2). About 90 %
+ * of the tipping load stretched out over the side (the load chart's rated load is 75 %).
+ */
+const TIP_MARGIN = 0.12;
 
 /** Stars on a dome (a couple of thousand, brighter ones fewer), for clear nights; it follows the eye. */
 function starField(): Points {
@@ -127,6 +132,20 @@ function starField(): Points {
   p.name = 'stars';
   return p;
 }
+
+/** The arm cylinders' head and rod pressures (bar) as flat state fields. */
+function cylinders(c: Record<'boom' | 'stick' | 'bucket', { head: number; rod: number; force: number }>): Record<string, number> {
+  const o: Record<string, number> = {};
+  for (const j of ['boom', 'stick', 'bucket'] as const) {
+    const J = j[0].toUpperCase() + j.slice(1);
+    o[`cyl${J}Head`] = Math.round(c[j].head);
+    o[`cyl${J}Rod`] = Math.round(c[j].rod);
+    o[`cyl${J}Force`] = Math.round(c[j].force);
+  }
+  return o;
+}
+/** A load (t) for the state: -1 where it is unlimited. */
+const fin = (t: number) => (Number.isFinite(t) ? Math.round(t * 100) / 100 : -1);
 
 function sunVector(azimuth: number, elevation: number): Vector3 {
   const az = (azimuth * Math.PI) / 180;
@@ -481,6 +500,10 @@ export class MineScene {
   private gasHintAt = -10;
   private digHitAt = -10;
   private digLockAt = -10;
+  /** Over the load chart / close to tipping (block E2), and when each was last said. */
+  private digOver = false;
+  private digTip = false;
+  private digChartAt = -10;
   /** The next 'stop' is the refused start's own (no toast). */
   private digQuietStop = false;
   /** When each machine was last left (its moving parts and screens settle, then stop being drawn). */
@@ -1579,6 +1602,29 @@ export class MineScene {
         pressure: Math.round(Math.max(d.hyd.pump.pa, d.hyd.pump.pb)),
         relief: [...d.hyd.relieving].join(' '),
         hydPower: r(d.hyd.power),
+        // The arm's statics and the sensors (block E2): each cylinder's head and rod pressure (bar), the links'
+        // inclinometers, the swing angle and the upper's pitch and roll (deg), the balance and the load chart.
+        ...cylinders(d.statics.cyl),
+        sensBoom: r(d.sensors.boom),
+        sensStick: r(d.sensors.stick),
+        sensBucket: r(d.sensors.bucket),
+        sensSwing: r(d.sensors.swing),
+        sensPitch: r(d.sensors.pitch),
+        sensRoll: r(d.sensors.roll),
+        toothHeight: r(d.sensors.toothHeight),
+        toothForce: r(d.toothForce.length()),
+        toothUp: r(d.toothForce.y),
+        cgX: r(d.statics.stab.x),
+        cgZ: r(d.statics.stab.z),
+        stabMargin: r(d.statics.stab.margin),
+        stabEdge: d.statics.stab.edge,
+        loadRadius: r(d.statics.stab.radius),
+        tippingLoad: fin(d.statics.stab.tipping),
+        hydLoad: fin(d.statics.stab.hydraulic),
+        ratedLoad: fin(d.statics.stab.rated),
+        ratedBy: d.statics.stab.limit,
+        overLoad: this.digOver,
+        tipWarn: this.digTip,
         driving: this.input.driving,
       };
     }
@@ -2762,6 +2808,17 @@ export class MineScene {
         this.digHitAt = t;
         this.onToast('Something in the way of the tracks: back off, or swing round it');
       }
+      // The load chart and the balance (block E2): over the rated load where the bucket is, or the centre of
+      // gravity close to an edge of the tracks. Said once as it starts (again after 6 s of it), and beeped.
+      const st = d.statics.stab;
+      const over = d.engine === 'running' && st.load > 0.2 && st.load > st.rated;
+      const tip = d.engine === 'running' && st.margin < TIP_MARGIN;
+      if ((over && !this.digOver) || (tip && !this.digTip) || ((over || tip) && t - this.digChartAt > 6)) {
+        this.digChartAt = t;
+        this.onToast(tip ? `Near tipping: the balance ${Math.max(0, st.margin).toFixed(2)} m from the ${st.edge} of the tracks · bring the load in and down` : `Over the load chart: ${st.load.toFixed(1)} t at ${st.radius.toFixed(1)} m, rated ${st.rated.toFixed(1)} t here · bring it in, or put it down`);
+      }
+      this.digOver = over;
+      this.digTip = tip;
       if (d.lockedTry && t - this.digLockAt > 5) {
         this.digLockAt = t;
         this.onToast(`The safety lock lever is up: nothing moves · ${this.input.source === 'pad' ? 'LB' : 'Q'} lowers it`);
@@ -3479,6 +3536,14 @@ export class MineScene {
         });
         if (h.locked) lines.push({ text: `Safety lock lever UP: nothing moves · ${this.input.source === 'pad' ? 'LB' : 'Q'} lowers it`, colour: '#ffb21a' });
         else if (h.relieving.size) lines.push({ text: `Over relief (${HYD.relief} bar): ${[...h.relieving].join(', ')} held against something`, colour: '#ffb21a' });
+        // The load chart, once there is something to weigh against it (or the balance is getting close).
+        const st = d.statics.stab;
+        if (this.digTip) lines.push({ text: `NEAR TIPPING: balance ${Math.max(0, st.margin).toFixed(2)} m from the ${st.edge} of the tracks`, colour: '#ff6a5a' });
+        else if (st.load > 0.2 && (this.digOver || st.load > 0.6 * st.rated))
+          lines.push({
+            text: `Load chart: ${st.load.toFixed(1)} t at ${st.radius.toFixed(1)} m · rated ${st.rated.toFixed(1)} t here (${st.limit === 'tipping' ? 'stability' : 'hydraulics'})${this.digOver ? ' · OVER' : ''}`,
+            colour: this.digOver ? '#ff6a5a' : '#ffb21a',
+          });
         if (h.overheated) lines.push({ text: `Hydraulic oil ${Math.round(h.oilT)} °C: ease off, idle to cool it`, colour: '#ff6a5a' });
         else if (h.coldFactor < 0.97) lines.push({ text: `Hydraulic oil cold (${Math.round(h.oilT)} °C): slow until it warms`, colour: '#41f0ff' });
       }
@@ -4594,7 +4659,7 @@ export class MineScene {
     this.hornHeld = !this.replay && this.input.horn && d.engine !== 'off';
     sp.horn = this.hornHeld ? 1 : 0;
     const prox = this.workers.detection ? this.workers.level : -1;
-    sp.beep = d.engine === 'off' || this.replay ? 0 : prox >= 2 ? 2 : prox >= 1 || d.hydraulicFault || d.overheat ? 1 : 0;
+    sp.beep = d.engine === 'off' || this.replay ? 0 : prox >= 2 || this.digTip ? 2 : prox >= 1 || d.hydraulicFault || d.overheat || this.digOver ? 1 : 0;
     if (d.shake > this.lastShake + 0.15) this.sound.hit(d.shake - this.lastShake);
     this.lastShake = d.shake;
   }

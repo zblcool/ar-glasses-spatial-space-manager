@@ -2,6 +2,7 @@ import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { EX30, EX30_BUCKET_M3, isoControls, type Excavator30 } from './excavator30';
 import { HYD, HYD_FNS, Hydraulics, leverCurve, type HydFn, type HydLoads } from './hydraulics';
 import { SOILS } from './soil';
+import { ARM_JOINTS, ArmStatics, ExSensors } from './statics';
 import { boxesOverlap, IDLE, type Controls, type EngineState, type Obstacle, type World } from './vehicle';
 
 /**
@@ -21,6 +22,8 @@ import { boxesOverlap, IDLE, type Controls, type EngineState, type Obstacle, typ
  * Joint speeds at full stick with the pumps giving all the oil each asks for (rad/s): swing about 10 rpm; boom,
  * stick, bucket over their travel in 3.2, 3.6 and 2.6 s. The hydraulics (hydraulics.ts) give each its share.
  */
+const TF = new Vector3();
+
 export const DIG_RATE = {
   swing: EX30.swingRate,
   boom: (EX30.boom[1] - EX30.boom[0]) / 3.2,
@@ -64,6 +67,8 @@ const HALF_W = EX30.bucketWidth / 2;
 const HOLD_UP = 0.2;
 /** How fast a load pours with the bucket tipped right over (m^3/s): a full bucket in about a second. */
 const POUR_RATE = 1.8;
+/** The teeth's digging resistance (kN) cutting as fast as the pumps let it in ordinary ground (bite 1). */
+const DIG_F = 140;
 
 /** Where the excavator cuts and lets go of soil (the mine's ground and the truck). */
 export interface DigSoil {
@@ -158,6 +163,16 @@ export class Digger {
   /** What each function works against (bar), and the functions held against something (at relief): from the last step. */
   readonly loads: HydLoads = { boom: 0, stick: 0, bucket: 0, swing: 0, left: 0, right: 0 };
   private readonly stalled = new Set<HydFn>();
+  /** The arm's statics (block E2): each cylinder's force and pressures, the balance and the load chart. */
+  readonly statics = new ArmStatics();
+  /** The sensors: the links' inclinometers, the swing angle, the upper's pitch and roll. */
+  readonly sensors = new ExSensors();
+  /** The ground's push on the teeth this step (kN, world): digging, or holding the arm against it. */
+  readonly toothForce = new Vector3();
+  /** Pressing the arm on the ground has lifted the machine onto an edge of its tracks (the push is all it can take). */
+  lifting = false;
+  private bite = 1;
+  private readonly digDir = new Vector3();
   private readonly lever: DigControls = { swing: 0, boom: 0, stick: 0, bucket: 0, left: 0, right: 0 };
   private readonly q = new Quaternion();
   private readonly e = new Euler(0, 0, 0, 'YXZ');
@@ -323,6 +338,8 @@ export class Digger {
       const press = dp.y < -0.8 * len;
       if (press) way = Math.min(way, SLAB);
       const bite = Math.min(1.3, Math.max(0.05, w.bank(was.x, was.z).bite));
+      this.bite = bite;
+      if (len > 1e-6) this.digDir.copy(dp).divideScalar(len);
       const free = Math.max(0, (press ? PRESS_FILL : EX30_BUCKET_M3) - this.fill);
       const room = Math.min(free, CUT_RATE * bite * way * dt);
       const ahead = this.carve(model, soil, 0).refused;
@@ -469,6 +486,57 @@ export class Digger {
     this.rpm += (rpmT - this.rpm) * (1 - Math.exp(-dt * rate));
     this.updateMatrix();
     this.pose(model);
+    this.weigh(model, lv, dt);
+  }
+
+  /**
+   * The arm's statics where it now is (block E2): the weights, the load, and the ground's push on the
+   * teeth: the digging resistance against the way they move while cutting; the arm held still against the
+   * ground (its levers pushing, nothing moving), as hard as the weakest held cylinder pushes at the
+   * pressure it gets (the relief, or its pump's working pressure while the oil goes to something else
+   * that moves). Then the sensors.
+   */
+  private weigh(model: Excavator30, lv: DigControls, dt: number): void {
+    const S = this.statics;
+    const H = this.hyd;
+    S.relief = HYD.relief;
+    const F = this.toothForce.set(0, 0, 0);
+    const r = this.rate;
+    const still = Math.abs(r.boom) + Math.abs(r.stick) + Math.abs(r.bucket) < 0.03;
+    if (this.blocked === 'ground' && still) {
+      S.update(model, this.fillMass);
+      let best = Infinity;
+      for (const j of ARM_JOINTS) {
+        if (!this.stalled.has(j) || lv[j] === 0) continue;
+        const p = H.relieving.has(j) ? HYD.relief : Math.max(HYD.standby, j === 'stick' ? H.pump.pb : H.pump.pa);
+        const f = S.held(j, Math.sign(lv[j]), TF, p);
+        const n = f.length();
+        if (n > 0 && n < best) {
+          best = n;
+          F.copy(f);
+        }
+      }
+    } else if (this.cutRate > 0.02) {
+      F.copy(this.digDir).multiplyScalar(-DIG_F * Math.min(1, this.cutRate / CUT_RATE) * Math.max(0.4, Math.min(1.3, this.bite)));
+    }
+    S.update(model, this.fillMass, F);
+    // The ground can push no harder than lifts the machine onto an edge of its tracks: past that it tips up
+    // instead (the push the most that keeps the balance on the edge).
+    this.lifting = false;
+    if (S.stab.margin < 0 && F.lengthSq() > 0) {
+      let lo = 0;
+      let hi = 1;
+      TF.copy(F);
+      for (let i = 0; i < 8; i++) {
+        const k = (lo + hi) / 2;
+        S.update(model, this.fillMass, F.copy(TF).multiplyScalar(k));
+        if (S.stab.margin < 0) hi = k;
+        else lo = k;
+      }
+      S.update(model, this.fillMass, F.copy(TF).multiplyScalar(lo));
+      this.lifting = lo < 0.999;
+    }
+    this.sensors.read(model, dt);
   }
 
   /** The oil each function gets this step, signed (-1..1 of its full speed). */
@@ -492,17 +560,19 @@ export class Digger {
   }
 
   /**
-   * What each function works against (bar), for the pumps: the arm's weight and the load, the digging
-   * (how hard the teeth are cutting), the tracks' pull. A first estimate: block E2 works these out
-   * from the arm's statics, cylinder by cylinder.
+   * What each function works against (bar), for the pumps: each arm cylinder's pressure from the arm's
+   * statics (its weight, the load, the teeth's digging resistance) on the side that drives it the way its
+   * lever says, or the valve's back pressure where the load runs ahead of it; the swing's start; the
+   * tracks' pull.
    */
   private workLoads(): void {
     const ld = this.loads;
     const t = this.fillMass;
-    const dig = Math.min(1, this.cutRate / CUT_RATE);
-    ld.boom = this.controls.boom >= 0 ? 140 + 30 * t + 200 * dig : 60 + 180 * dig;
-    ld.stick = 110 + 230 * dig;
-    ld.bucket = 90 + 250 * dig;
+    const S = this.statics;
+    const lv = this.controls;
+    ld.boom = S.pressure('boom', Math.sign(lv.boom) || 1);
+    ld.stick = S.pressure('stick', Math.sign(lv.stick) || 1);
+    ld.bucket = S.pressure('bucket', Math.sign(lv.bucket) || 1);
     ld.swing = 120 + 15 * t;
     const tr = this.trackPress() * (this.hyd.range === 'hi' && this.travelHi ? HI_PRESS : 1);
     ld.left = ld.right = tr;
