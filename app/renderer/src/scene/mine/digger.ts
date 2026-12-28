@@ -467,7 +467,9 @@ export class Digger {
       // bites in (a few tenths of a cubic metre), then the stick and the curl have to do the work.
       const press = dp.y < -0.8 * len;
       if (press) way = Math.min(way, SLAB);
-      const bank = w.bank(was.x, was.z);
+      // (In loose material over the ground in place, a muckpile of shot rock on a rock floor, it is the loose
+      // material that bites: block E8.)
+      const bank = was.y > w.firm(was.x, was.z) - 0.05 ? w.surface(was.x, was.z) : w.bank(was.x, was.z);
       const bite = Math.min(1.3, Math.max(0.05, bank.bite));
       this.bite = bite;
       if (len > 1e-6) this.digDir.copy(dp).divideScalar(len);

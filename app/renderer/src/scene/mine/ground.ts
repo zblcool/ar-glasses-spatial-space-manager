@@ -96,6 +96,15 @@ class Tile {
  * loose soil then slides until no slope is steeper than its angle of repose,
  * except through the blade, so it heaps in front and spills off the ends.
  */
+/** What sculpt() lays at a corner: the firm ground's height, the loose soil on it, what they are made of. */
+export interface Sculpted {
+  firm: number;
+  loose: number;
+  soil?: number;
+  lsoil?: number;
+  tint?: number;
+}
+
 export class Ground {
   readonly mesh: Mesh;
   private readonly tiles = new Map<number, Tile>();
@@ -357,9 +366,11 @@ export class Ground {
    * Lay out ground over a box: for each corner, shape(x, z, generated height)
    * gives the firm ground's height and the loose soil on it, or null to leave
    * it be. Whatever was pushed there before is replaced (a training drill
-   * starting over). `soil` (soil.ts), if given, is what both are made of.
+   * starting over). `soil` (soil.ts), if given, is what both are made of;
+   * `lsoil`, if given, is what the loose soil is made of (a muckpile of shot
+   * rock on a rock floor).
    */
-  sculpt(x0: number, z0: number, x1: number, z1: number, shape: (x: number, z: number, base: number) => { firm: number; loose: number; soil?: number; tint?: number } | null): void {
+  sculpt(x0: number, z0: number, x1: number, z1: number, shape: (x: number, z: number, base: number) => Sculpted | null): void {
     const i0 = Math.floor(x0 / CELL);
     const i1 = Math.ceil(x1 / CELL);
     const j0 = Math.floor(z0 / CELL);
@@ -380,6 +391,7 @@ export class Ground {
           t.lmat[k] = looseOf(s.soil);
           t.tint[k] = s.tint ?? 1;
         }
+        if (s.lsoil !== undefined) t.lmat[k] = s.lsoil;
       }
     }
     this.touch(i0, i1, j0, j1);

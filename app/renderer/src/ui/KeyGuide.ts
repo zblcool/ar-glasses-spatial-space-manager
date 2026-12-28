@@ -152,6 +152,12 @@ const COLUMNS: Section[][] = [
         { keys: ['C'], codes: ['KeyC'], label: 'Seat belt', pad: '', value: (s) => onOff(s.belt) },
         { keys: ['F'], codes: ['KeyF'], label: 'Work lights', pad: '', value: (s) => onOff(s.lights) },
       ],
+      // (At the work face the excavator's horn calls the trucks: block E8.)
+      excavator: [
+        { keys: ['Space'], codes: ['Space'], label: 'Horn: 1 call truck · 2 send off', pad: 'L3' },
+        { keys: ['C'], codes: ['KeyC'], label: 'Seat belt', pad: '', value: (s) => onOff(s.belt) },
+        { keys: ['F'], codes: ['KeyF'], label: 'Work lights', pad: '', value: (s) => onOff(s.lights) },
+      ],
     },
     {
       title: '360° & AR GUIDANCE',
