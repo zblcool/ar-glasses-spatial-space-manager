@@ -28,6 +28,9 @@ export type DriveEvent =
   | 'digger'
   | 'neutral'
   | 'parked'
+  /** ⇧E: the excavator's work mode (P / S / E); ⇧Q: its auto-idle. The other machines take them as E / Q. */
+  | 'workMode'
+  | 'autoIdle'
   /** The walk-around's report on the checkpoint just looked at (1 / 2, while one awaits it). */
   | 'walkOk'
   | 'walkFault'
@@ -285,9 +288,9 @@ export class DriveInput {
   private action(c: string, e: KeyboardEvent): DriveEvent | null {
     switch (c) {
       case 'KeyQ':
-        return 'gearDown';
+        return e.shiftKey ? 'autoIdle' : 'gearDown';
       case 'KeyE':
-        return 'gearUp';
+        return e.shiftKey ? 'workMode' : 'gearUp';
       case 'Backspace':
         return 'reset';
       case 'KeyN':

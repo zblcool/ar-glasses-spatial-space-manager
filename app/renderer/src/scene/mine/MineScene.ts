@@ -58,6 +58,7 @@ import { LiveView, lookWords, POINT_FOR, type LiveFrame } from './live';
 import { DOZER_WALKAROUND, EXCAVATOR_WALKAROUND, SopRun, TRUCK_WALKAROUND, type SopProcedure } from './sop';
 import { buildDozerChecks, buildExcavatorChecks, buildTruckChecks, type SopChecks } from './sopfaults';
 import { Digger, DIG_RATE, TRAVEL_TOP, type DigControls, type DigSoil } from './digger';
+import { HYD, MODES } from './hydraulics';
 import { EXC, EXC_PASSES, TRUCK, truckSideAt, type Strut } from './vehicles';
 import { silhouettes, type Silhouette, type SilhouetteView } from './silhouette';
 import { DISPLAY_H, DISPLAY_W, LAYER_MACHINE, LAYER_OVERLAY, SurroundView, type SurroundState } from './surround';
@@ -479,6 +480,9 @@ export class MineScene {
   /** Last "selector in N" hint (the accelerator pressed in N). */
   private gasHintAt = -10;
   private digHitAt = -10;
+  private digLockAt = -10;
+  /** The next 'stop' is the refused start's own (no toast). */
+  private digQuietStop = false;
   /** When each machine was last left (its moving parts and screens settle, then stop being drawn). */
   private dozerLeft = -1;
   private truckLeft = 0;
@@ -1472,7 +1476,14 @@ export class MineScene {
     g.machine = this.machine;
     g.travel = this.digger.travel;
     g.walk = this.walk.active ? (this.walk.pending >= 0 ? 'Report' : 'On foot') : '';
-    if (this.machine === 'excavator') g.gear = this.digger.travel ? 'Travel' : 'Dig';
+    if (this.machine === 'excavator') {
+      const h = this.digger.hyd;
+      g.gear = this.digger.travel ? 'Travel' : 'Dig';
+      g.lock = h.locked;
+      g.mode = h.mode;
+      g.autoIdle = h.autoIdle;
+      g.range = h.range === 'hi' ? 'High' : 'Low';
+    }
     if (this.machine === 'truck') {
       const k = this.truck;
       g.gear = k.gearLabel;
@@ -1503,6 +1514,10 @@ export class MineScene {
     replaying: false,
     machine: 'dozer',
     travel: false,
+    lock: true,
+    mode: 'P',
+    autoIdle: true,
+    range: 'Low',
     body: 0,
     payload: 0,
     retarder: false,
@@ -1553,6 +1568,17 @@ export class MineScene {
         loadScore: this.digLoad.result?.score ?? -1,
         mouthUp: r(this.ex30.mouthUp()),
         cutting: d.cutRate > 0.05,
+        hydMode: d.hyd.mode,
+        hydLocked: d.hyd.locked,
+        autoIdle: d.hyd.autoIdle,
+        idling: d.hyd.idling,
+        travelRange: d.hyd.range,
+        travelHi: d.travelHi,
+        oilT: r(d.hyd.oilT),
+        flow: Math.round(d.hyd.pump.a + d.hyd.pump.b),
+        pressure: Math.round(Math.max(d.hyd.pump.pa, d.hyd.pump.pb)),
+        relief: [...d.hyd.relieving].join(' '),
+        hydPower: r(d.hyd.power),
         driving: this.input.driving,
       };
     }
@@ -1697,8 +1723,11 @@ export class MineScene {
       this.switchMachine(this.machine === 'excavator' ? 'dozer' : 'excavator');
       return;
     }
-    if (this.machine === 'truck' && this.truckEvent(e)) return;
     if (this.machine === 'excavator' && this.digEvent(e)) return;
+    // ⇧E / ⇧Q are the excavator's (its work mode, its auto-idle): the others take them as E / Q.
+    if (e === 'workMode') e = 'gearUp';
+    else if (e === 'autoIdle') e = 'gearDown';
+    if (this.machine === 'truck' && this.truckEvent(e)) return;
     switch (e) {
       case 'start': {
         const starting = v.startEngine();
@@ -1827,15 +1856,32 @@ export class MineScene {
     switch (e) {
       case 'start': {
         const starting = d.startEngine();
-        const how =
-          this.input.source === 'pad'
-            ? 'Excavator (gamepad, ISO): left stick swing ↔ and stick ↕ · right stick boom ↕ and bucket ↔ · R3: travel · Start: park'
-            : 'Excavator (ISO): A/D swing · W/S stick out/in · ↑↓ boom · ←→ bucket curl/dump · R: travel (W/S, A/D drive the tracks) · Esc: park';
-        this.onToast(starting ? `Starting the engine… · ${how}` : how);
+        const pad = this.input.source === 'pad';
+        if (d.startRefused) {
+          // Back to parked (quietly), so raising the lever and Enter again starts it.
+          this.digQuietStop = true;
+          this.input.stop();
+          this.onToast(`The starter won't turn with the safety lock lever down: ${pad ? 'LB' : 'Q'} raises it, then ${pad ? 'Start' : 'Enter'}`);
+          return true;
+        }
+        const how = pad
+          ? 'Excavator (gamepad, ISO): left stick swing ↔ and stick ↕ · right stick boom ↕ and bucket ↔ · R3: travel · Start: park'
+          : 'Excavator (ISO): A/D swing · W/S stick out/in · ↑↓ boom · ←→ bucket curl/dump · R: travel (W/S, A/D drive the tracks) · Esc: park';
+        const lock = d.hyd.locked ? ` · ${pad ? 'LB' : 'Q'}: lower the safety lock lever to work` : '';
+        this.onToast(starting ? `Starting the engine… · ${how}${lock}` : `${how}${lock}`);
         return true;
       }
       case 'stop':
-        this.onToast('Excavator parked: levers locked · Enter to drive');
+        if (this.digQuietStop) {
+          this.digQuietStop = false;
+          return true;
+        }
+        // Letting go of the levers: the lock lever is the operator's to raise (nothing moves if a sleeve catches a lever).
+        this.onToast(
+          d.hyd.locked
+            ? 'Excavator parked: safety lock lever up · Enter to drive'
+            : `Excavator parked · the safety lock lever is still down: ${this.input.source === 'pad' ? 'LB' : 'Q'} raises it before you leave the seat · Enter to drive`,
+        );
         return true;
       case 'ripper':
         // R: the travel pedals (the left stick and W / S / A / D drive the tracks) or back to digging.
@@ -1846,10 +1892,47 @@ export class MineScene {
             : 'Dig: the left stick swings and works the stick again · R: travel',
         );
         return true;
-      case 'gearUp':
-      case 'gearDown':
-        this.onToast('The excavator has no gears: R switches between digging and travel');
+      case 'gearDown': {
+        // Q / LB: the safety lock lever (the pilot oil cut-off) beside the seat.
+        const h = d.hyd;
+        h.locked = !h.locked;
+        const pad = this.input.source === 'pad';
+        this.onToast(
+          h.locked
+            ? `Safety lock lever up: the hydraulics are locked, no lever moves anything · ${pad ? 'LB' : 'Q'}: lower it to work`
+            : `Safety lock lever down: the levers work · raise it (${pad ? 'LB' : 'Q'}) before you leave the seat`,
+        );
         return true;
+      }
+      case 'gearUp': {
+        // E / RB: the travel speed switch (the two-speed track motors).
+        const h = d.hyd;
+        h.range = h.range === 'hi' ? 'lo' : 'hi';
+        this.onToast(
+          h.range === 'hi'
+            ? `Travel speed high: up to ${HYD.travel.hi} km/h, it shifts itself to low on a climb or a turn · ${this.input.source === 'pad' ? 'RB' : 'E'}: low`
+            : `Travel speed low: up to ${HYD.travel.lo} km/h, the most pull · ${this.input.source === 'pad' ? 'RB' : 'E'}: high`,
+        );
+        return true;
+      }
+      case 'workMode': {
+        // ⇧E: the work mode, P → S → E.
+        const h = d.hyd;
+        h.mode = h.mode === 'P' ? 'S' : h.mode === 'S' ? 'E' : 'P';
+        const m = MODES[h.mode];
+        this.onToast(`Work mode ${m.label}: ${m.rpm} rpm, ${Math.round(m.power * 100)}% of the engine's power to the pumps · ⇧E: next`);
+        return true;
+      }
+      case 'autoIdle': {
+        const h = d.hyd;
+        h.autoIdle = !h.autoIdle;
+        this.onToast(
+          h.autoIdle
+            ? `Auto-idle on: ${HYD.autoIdleAfter} s with every lever in neutral and the engine drops to ${HYD.autoIdleRpm} rpm; a lever brings it back · ⇧Q: off`
+            : 'Auto-idle off: the engine holds the work mode\'s speed · ⇧Q: on',
+        );
+        return true;
+      }
       case 'neutral':
       case 'sound':
         this.sound.muted = !this.sound.muted;
@@ -2534,6 +2617,7 @@ export class MineScene {
     } else if (this.machine === 'excavator') {
       const d = this.digger;
       d.stopEngine();
+      d.hyd.locked = true;
       this.digLoad.stop();
       d.travel = false;
       this.digLeft = this.t;
@@ -2669,6 +2753,7 @@ export class MineScene {
     } else if (digging) {
       const d = this.digger;
       Digger.map(c, d.travel, this.digCmd);
+      d.analog = this.input.source === 'pad' && !this.input.override;
       const n = Math.max(1, Math.ceil(dt * 60 - 1e-6));
       for (let i = 0; i < n; i++) d.step(dt / n, this.digCmd, this.world, this.ex30, this.digSoil);
       const done = this.digLoad.update(t, d.fill, d.bumps, k.payload);
@@ -2676,6 +2761,10 @@ export class MineScene {
       if (d.blocked === 'machine' && t - this.digHitAt > 4) {
         this.digHitAt = t;
         this.onToast('Something in the way of the tracks: back off, or swing round it');
+      }
+      if (d.lockedTry && t - this.digLockAt > 5) {
+        this.digLockAt = t;
+        this.onToast(`The safety lock lever is up: nothing moves · ${this.input.source === 'pad' ? 'LB' : 'Q'} lowers it`);
       }
     } else {
       // Drive in steps of at most 1/60 s; the soil moves at a steady 30 Hz whatever the frame rate,
@@ -3382,6 +3471,17 @@ export class MineScene {
       const deg = (r: number) => Math.round((r * 180) / Math.PI);
       const sw = ((deg(d.swing) % 360) + 540) % 360 - 180;
       lines.push({ text: `${d.travel ? 'TRAVEL' : 'DIG'} · swing ${sw > 0 ? '+' : ''}${sw}° · boom ${deg(d.boom)}° · stick ${deg(d.stick)}° · bucket ${deg(d.bucket)}°` });
+      const h = d.hyd;
+      if (d.engine === 'running') {
+        lines.push({
+          text: `Mode ${h.mode} · ${Math.round(d.rpm)} rpm${h.idling ? ' (auto-idle)' : ''} · pumps ${Math.round(h.pump.a + h.pump.b)} L/min at ${Math.round(Math.max(h.pump.pa, h.pump.pb))} bar · oil ${Math.round(h.oilT)} °C${d.travel ? ` · travel ${d.travelHi ? 'high' : h.range === 'hi' ? 'high→low' : 'low'}` : ''}`,
+          colour: h.relieving.size ? '#ffb21a' : '#9fb8c4',
+        });
+        if (h.locked) lines.push({ text: `Safety lock lever UP: nothing moves · ${this.input.source === 'pad' ? 'LB' : 'Q'} lowers it`, colour: '#ffb21a' });
+        else if (h.relieving.size) lines.push({ text: `Over relief (${HYD.relief} bar): ${[...h.relieving].join(', ')} held against something`, colour: '#ffb21a' });
+        if (h.overheated) lines.push({ text: `Hydraulic oil ${Math.round(h.oilT)} °C: ease off, idle to cool it`, colour: '#ff6a5a' });
+        else if (h.coldFactor < 0.97) lines.push({ text: `Hydraulic oil cold (${Math.round(h.oilT)} °C): slow until it warms`, colour: '#41f0ff' });
+      }
       if (d.travel && d.reversedTravel) lines.push({ text: 'Drive end in front: the travel levers work backwards', colour: '#ffb21a' });
       if (!d.travel) {
         const full = d.fill >= EX30_BUCKET_M3 - 0.05;
@@ -3409,7 +3509,7 @@ export class MineScene {
           colour: '#9fb8c4',
         });
       }
-      lines.push({ text: d.travel ? 'R: back to digging · W/S, A/D: the tracks' : 'ISO: A/D swing · W/S stick · ↑↓ boom · ←→ bucket · R: travel', colour: '#9fb8c4' });
+      lines.push({ text: d.travel ? 'R: back to digging · W/S, A/D: the tracks · E: travel speed' : 'ISO: A/D swing · W/S stick · ↑↓ boom · ←→ bucket · R: travel · Q: lock lever · ⇧E: mode', colour: '#9fb8c4' });
       lines.push({ text: 'M: back to the dozer · T: training menu', colour: '#9fb8c4' });
     } else if (this.training.current >= 0) {
       const tr = this.training;

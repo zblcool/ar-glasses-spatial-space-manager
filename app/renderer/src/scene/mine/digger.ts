@@ -1,5 +1,6 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { EX30, EX30_BUCKET_M3, isoControls, type Excavator30 } from './excavator30';
+import { HYD, HYD_FNS, Hydraulics, leverCurve, type HydFn, type HydLoads } from './hydraulics';
 import { SOILS } from './soil';
 import { boxesOverlap, IDLE, type Controls, type EngineState, type Obstacle, type World } from './vehicle';
 
@@ -16,15 +17,24 @@ import { boxesOverlap, IDLE, type Controls, type EngineState, type Obstacle, typ
  * the levers takes the machine towards the operator's back, as on the real machine.
  */
 
-/** Joint speeds at full stick (rad/s): swing about 10 rpm; boom, stick, bucket over their travel in 3.2, 3.6 and 2.6 s. */
+/**
+ * Joint speeds at full stick with the pumps giving all the oil each asks for (rad/s): swing about 10 rpm; boom,
+ * stick, bucket over their travel in 3.2, 3.6 and 2.6 s. The hydraulics (hydraulics.ts) give each its share.
+ */
 export const DIG_RATE = {
   swing: EX30.swingRate,
   boom: (EX30.boom[1] - EX30.boom[0]) / 3.2,
   stick: (EX30.stick[1] - EX30.stick[0]) / 3.6,
   bucket: (EX30.bucket[1] - EX30.bucket[0]) / 2.6,
 };
-/** Travel: the class's high range is about 5.5 km/h (m/s); it reaches it in about a second. */
-export const TRAVEL_TOP = 5.5 / 3.6;
+/** Travel: the class's high range is about 5.5 km/h (m/s), its low 3.2; it reaches it in about a second. */
+export const TRAVEL_TOP = HYD.travel.hi / 3.6;
+export const TRAVEL_LO = HYD.travel.lo / 3.6;
+/** A track motor in high range needs this much more pressure for the same pull; over `HI_SHIFT` bar it shifts itself to low. */
+const HI_PRESS = 1.6;
+const HI_SHIFT = 300;
+/** The engine's speed drop at full hydraulic load (rpm). */
+const DROOP = 170;
 const TRAVEL_ACCEL = 1.6;
 /** How quickly a joint follows its stick (1/s): hydraulics take a moment to come up and to stop. */
 const JOINT_LAG = 7;
@@ -132,8 +142,23 @@ export class Digger {
   private pendingMass = 0;
   private readonly outlinePts: Vector3[] = [];
   private readonly mouthAt = new Vector3();
-  /** The commands this step (for the levers in the cab and the sound). */
+  /** The levers this step (for the levers in the cab and the sound): where they are, whether the oil moves anything or not. */
   readonly controls: DigControls = { swing: 0, boom: 0, stick: 0, bucket: 0, left: 0, right: 0 };
+  /** The hydraulics: the pumps, the work mode, auto-idle, the safety lock lever, the oil (block E1). */
+  readonly hyd = new Hydraulics();
+  /**
+   * The levers are a pad's sticks (analog): the pilot valves' progressive response applies. Keys are on or
+   * off and the mine already eases them in as a lever pushed over a moment, so they pass straight through.
+   */
+  analog = false;
+  /** A lever moved with the safety lock lever up, this step (nothing moved: the mine says why). */
+  lockedTry = false;
+  /** The tracks working in high range this step (selected high, and not shifted down by the load). */
+  travelHi = false;
+  /** What each function works against (bar), and the functions held against something (at relief): from the last step. */
+  readonly loads: HydLoads = { boom: 0, stick: 0, bucket: 0, swing: 0, left: 0, right: 0 };
+  private readonly stalled = new Set<HydFn>();
+  private readonly lever: DigControls = { swing: 0, boom: 0, stick: 0, bucket: 0, left: 0, right: 0 };
   private readonly q = new Quaternion();
   private readonly e = new Euler(0, 0, 0, 'YXZ');
   private readonly one = new Vector3(1, 1, 1);
@@ -185,19 +210,31 @@ export class Digger {
     this.updateMatrix();
   }
 
+  /** False if it is running or cranking already, or the safety lock lever is down (the start interlock: see `startRefused`). */
   startEngine(): boolean {
+    this.startRefused = false;
     if (this.engine !== 'off') return false;
+    if (!this.hyd.locked) {
+      // As on the class's machines: the starter turns only with the lock lever up, so nothing moves as it fires.
+      this.startRefused = true;
+      return false;
+    }
     this.engine = 'cranking';
     this.engineT = 0;
     return true;
   }
+
+  /** The last start was refused: the safety lock lever was down. */
+  startRefused = false;
 
   stopEngine(): void {
     this.engine = 'off';
     this.vL = this.vR = 0;
   }
 
+  /** Dev and tests (the mine's drive()): running, with the lock lever down, at once. */
   runEngine(): void {
+    this.hyd.locked = false;
     if (this.engine === 'running') return;
     this.engine = 'running';
     this.engineT = CATCH_T;
@@ -219,12 +256,24 @@ export class Digger {
     this.puff *= Math.exp(-dt * 1.6);
     this.groundAt = w.support;
     const running = this.engine === 'running';
-    const c = this.controls;
-    if (running && this.engaged) Object.assign(c, cmd);
-    else c.swing = c.boom = c.stick = c.bucket = c.left = c.right = 0;
+    // The levers: where the hands put them (pilot valves: a dead band, then progressive). They move with
+    // the lock lever up too; only the oil doesn't.
+    const L = this.lever;
+    if (this.engaged) Object.assign(L, cmd);
+    else L.swing = L.boom = L.stick = L.bucket = L.left = L.right = 0;
+    const lv = this.controls;
+    for (const f of HYD_FNS) lv[f] = this.analog ? leverCurve(L[f]) : Math.max(-1, Math.min(1, L[f]));
+    const H = this.hyd;
+    this.lockedTry = H.locked && running && HYD_FNS.some((f) => Math.abs(lv[f]) > 0.3);
+    // The pumps share their oil among what the levers ask for, against what each works against.
+    this.workLoads();
+    H.step(dt, lv, this.loads, this.stalled, running, this.rpm);
+    const c = this.oil;
+    for (const f of HYD_FNS) c[f] = Math.sign(lv[f]) * H.speed[f];
+    this.stalled.clear();
     this.blocked = null;
 
-    // The joints: each follows its stick, then stops at its travel's end.
+    // The joints: each follows the oil it gets, then stops at its travel's end.
     const k = 1 - Math.exp(-dt * JOINT_LAG);
     const fault = this.hydraulicFault ? 0.35 : 1;
     const r = this.rate;
@@ -238,9 +287,15 @@ export class Digger {
     this.boom = clamp(this.boom + r.boom * dt, EX30.boom);
     this.stick = clamp(this.stick + r.stick * dt, EX30.stick);
     this.bucket = clamp(this.bucket + r.bucket * dt, EX30.bucket);
-    if (this.boom === EX30.boom[0] || this.boom === EX30.boom[1]) r.boom = 0;
-    if (this.stick === EX30.stick[0] || this.stick === EX30.stick[1]) r.stick = 0;
-    if (this.bucket === EX30.bucket[0] || this.bucket === EX30.bucket[1]) r.bucket = 0;
+    // At the end of its travel the cylinder bottoms out: the lever still pushing, the oil goes over the relief.
+    const atEnd = (f: 'boom' | 'stick' | 'bucket', v: number, a: [number, number]) => {
+      if (v !== a[0] && v !== a[1]) return;
+      r[f] = 0;
+      if ((v === a[1] && lv[f] > 0) || (v === a[0] && lv[f] < 0)) this.stalled.add(f);
+    };
+    atEnd('boom', this.boom, EX30.boom);
+    atEnd('stick', this.stick, EX30.stick);
+    atEnd('bucket', this.bucket, EX30.bucket);
 
     // The bucket in the ground: what stands above its underside goes into it (as much as it holds); what
     // won't go (it's full, or it's rock) stops the move, as does anything else under the teeth.
@@ -279,7 +334,10 @@ export class Digger {
         this.bucket = keep[3] + (this.bucket - keep[3]) * f;
         this.pose(model);
         // The pumps at their relief: the levers ask for more than the arm gives.
-        if (f < 0.5) this.blocked = 'ground';
+        if (f < 0.5) {
+          this.blocked = 'ground';
+          this.stallArm(lv);
+        }
       }
       const res = this.carve(model, soil, room);
       cut = res.loose;
@@ -302,6 +360,7 @@ export class Digger {
     } else if (!stop && depth > 0.05 && depth > before + 1e-4) stop = true;
     if (stop) {
       [this.swing, this.boom, this.stick, this.bucket] = keep;
+      this.stallArm(lv);
       r.boom = Math.max(0, r.boom);
       r.stick = r.stick * 0.2;
       r.bucket = r.bucket * 0.2;
@@ -320,6 +379,8 @@ export class Digger {
         r.stick *= 0.2;
         r.bucket *= 0.2;
         this.blocked = 'truck';
+        this.stallArm(lv);
+        if (lv.swing !== 0) this.stalled.add('swing');
         // A knock: counted once when the bucket comes up against the steel, not each step it is pushed on
         // against it or slides along it (half a second off it, the next one counts).
         if (this.offTruck > 0.5) this.bumps++;
@@ -357,8 +418,10 @@ export class Digger {
     }
     model.setLoad(this.fill / EX30_BUCKET_M3, SOILS[this.fillSoil].loose);
 
-    // The tracks: each to its lever, then the move checked.
-    const top = TRAVEL_TOP * (this.wet > 0.5 ? 0.85 : 1);
+    // The tracks: each to its lever and the oil it gets, then the move checked. High range only while the
+    // motors aren't working hard (a climb, a turn on the spot shifts them down by themselves).
+    this.travelHi = H.range === 'hi' && Math.max(this.trackPress(), 0) * HI_PRESS < HI_SHIFT;
+    const top = (this.travelHi ? TRAVEL_TOP : TRAVEL_LO) * (this.wet > 0.5 ? 0.85 : 1);
     const toward = (v: number, to: number) => v + Math.max(-TRAVEL_ACCEL * dt, Math.min(TRAVEL_ACCEL * dt, to - v));
     this.vL = toward(this.vL, c.left * top);
     this.vR = toward(this.vR, c.right * top);
@@ -371,6 +434,11 @@ export class Digger {
       const why = this.check(x, z, yaw, w);
       if (why) {
         this.blocked = why;
+        // Against a machine or up a slope too steep the motors stall at their relief; the edge is a refusal.
+        if (why === 'machine' || why === 'steep') {
+          if (c.left !== 0) this.stalled.add('left');
+          if (c.right !== 0) this.stalled.add('right');
+        }
         if (Math.abs(this.v) > 0.3) this.shake = Math.max(this.shake, 0.4);
         this.vL = this.vR = 0;
       } else {
@@ -384,9 +452,8 @@ export class Digger {
     this.settle(w, dt);
     this.shake *= Math.exp(-dt * 5);
 
-    // The engine: up with the levers (the hydraulics' demand), down at idle.
-    const demand = running && this.engaged ? Math.max(Math.abs(c.swing) * 0.8, Math.abs(c.boom), Math.abs(c.stick) * 0.8, Math.abs(c.bucket) * 0.6, Math.abs(c.left), Math.abs(c.right)) : 0;
-    let rpmT = IDLE + 1150 * demand - 300 * Math.min(1, this.cutRate);
+    // The engine: the governor holds the work mode's speed (or auto-idle's); the pumps' load pulls it down a little.
+    let rpmT = H.rpmTarget - DROOP * H.load;
     if (this.overheat) rpmT = Math.min(rpmT, 1300);
     let rate = 2.5;
     if (this.engine === 'off') {
@@ -402,6 +469,43 @@ export class Digger {
     this.rpm += (rpmT - this.rpm) * (1 - Math.exp(-dt * rate));
     this.updateMatrix();
     this.pose(model);
+  }
+
+  /** The oil each function gets this step, signed (-1..1 of its full speed). */
+  private readonly oil: DigControls = { swing: 0, boom: 0, stick: 0, bucket: 0, left: 0, right: 0 };
+
+  /**
+   * The arm's functions the levers push are held against something: their oil goes over the relief. The
+   * boom raising lifts the bucket out of what holds it, so that one is free.
+   */
+  private stallArm(lv: DigControls): void {
+    if (lv.boom < 0) this.stalled.add('boom');
+    if (lv.stick !== 0) this.stalled.add('stick');
+    if (lv.bucket !== 0) this.stalled.add('bucket');
+  }
+
+  /** The track motors' working pressure (bar) in low range: the pull to move it, the slope it climbs, the turn. */
+  private trackPress(): number {
+    const climb = Math.max(0, Math.sin(this.pitch * Math.sign(this.v || 1))) / Math.sin(CLIMB_MAX);
+    const turn = Math.min(1, Math.abs(this.w) / 0.35);
+    return 80 + 170 * climb + 140 * turn;
+  }
+
+  /**
+   * What each function works against (bar), for the pumps: the arm's weight and the load, the digging
+   * (how hard the teeth are cutting), the tracks' pull. A first estimate: block E2 works these out
+   * from the arm's statics, cylinder by cylinder.
+   */
+  private workLoads(): void {
+    const ld = this.loads;
+    const t = this.fillMass;
+    const dig = Math.min(1, this.cutRate / CUT_RATE);
+    ld.boom = this.controls.boom >= 0 ? 140 + 30 * t + 200 * dig : 60 + 180 * dig;
+    ld.stick = 110 + 230 * dig;
+    ld.bucket = 90 + 250 * dig;
+    ld.swing = 120 + 15 * t;
+    const tr = this.trackPress() * (this.hyd.range === 'hi' && this.travelHi ? HI_PRESS : 1);
+    ld.left = ld.right = tr;
   }
 
   /** Pose the model where the machine is (its group's matrix and joints). */

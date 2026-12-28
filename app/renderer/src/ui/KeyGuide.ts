@@ -30,6 +30,11 @@ export interface GuideState {
   machine: 'dozer' | 'truck' | 'excavator';
   /** The excavator: travelling (the left stick drives the tracks) or digging. */
   travel: boolean;
+  /** The excavator's hydraulics: the safety lock lever up, the work mode, auto-idle, the travel range. */
+  lock: boolean;
+  mode: string;
+  autoIdle: boolean;
+  range: string;
   body: number;
   payload: number;
   /** The truck's retarder is on. */
@@ -108,8 +113,11 @@ const COLUMNS: Section[][] = [
         { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Swing left / right · turn', pad: 'L stick ↔', drive: true },
         { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Boom up / down', pad: 'R stick ↓ ↑', drive: true },
         { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Bucket curl / dump', pad: 'R stick ↔', drive: true },
+        { keys: ['Q'], codes: ['KeyQ'], label: 'Safety lock lever', pad: 'LB', value: (s) => (s.lock ? 'Locked' : 'Down') },
+        { keys: ['E'], codes: ['KeyE'], label: 'Travel speed', pad: 'RB', value: (s) => s.range },
+        { keys: ['⇧E'], codes: [''], label: 'Work mode P · S · E', pad: '', value: (s) => s.mode },
+        { keys: ['⇧Q'], codes: [''], label: 'Auto-idle', pad: '', value: (s) => onOff(s.autoIdle) },
         { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: (s) => MACHINE_NAME[s.machine] },
-        { keys: ['⇧M'], codes: [''], label: 'Excavator', pad: 'T menu' },
         { keys: ['⌫'], codes: ['Backspace'], label: 'Back to its stand', pad: 'Back' },
         { keys: ['⇧N'], codes: [''], label: 'Sound on / off', pad: '' },
       ],

@@ -148,7 +148,8 @@ export async function excavator(page, r) {
     return { travel: d.travel, along: fwd(a, b, a.yaw), v: b.v, swingKept: b.swing, turned: c.yaw - b.yaw, backAlong: fwd(e, f, e.yaw), cabFwd: -fwd(e, f, e.yaw), rev, lines, guide: card ? { m: card.machine, travel: card.travel } : null };
   });
   r.check(tr.travel && t.some((x) => /^Travel: /.test(x)), 'R: travel (the left stick and W/S/A/D drive the tracks)', J({ tr, t }));
-  r.check(tr.along > 2.5 && tr.along < 4.6 && Math.abs(tr.swingKept) < 0.01 && tr.turned < -0.3, `travelling: W goes ${tr.along.toFixed(2)} m along the tracks in 3 s (the class's 5.5 km/h at most), the upper stays, D turns it right`, J(tr));
+  // (In low range, the default: 3.2 km/h at most. High range is in hydraulics.mjs.)
+  r.check(tr.along > 1.5 && tr.along < 2.7 && Math.abs(tr.swingKept) < 0.01 && tr.turned < -0.3, `travelling: W goes ${tr.along.toFixed(2)} m along the tracks in 3 s (low range: the class's 3.2 km/h at most), the upper stays, D turns it right`, J(tr));
   r.check(tr.rev && tr.backAlong > 1 && tr.lines.some((l) => /levers work backwards/.test(l)), `cab swung round: W still drives the tracks' way, towards the operator's back (${tr.backAlong.toFixed(2)} m), and the card says the levers work backwards`, J(tr));
   r.check(tr.guide && tr.guide.m === 'excavator' && tr.guide.travel, 'the key guide shows the excavator, in travel', J(tr.guide));
 
@@ -230,6 +231,16 @@ export async function excavator(page, r) {
       mine.drive(c);
       mine.simulate(cam, s);
     };
+    // Breaking out as an operator does: curl the bucket in (the stick easing in), then lift it clear. (The
+    // two pumps can't give a full curl, a full lift and the stick all at once: curling first fills the bucket
+    // and the boom then gets the oil.)
+    const curlOut = () => {
+      let i = 0;
+      while (mine.ex30.mouthUp() < 0.55 && d.bucket < 1.35 && i++ < 40) run({ tilt: -1, throttle: -0.5 }, 0.1);
+      i = 0;
+      const tip = () => mine.ex30.toothTip();
+      while (tip().y < mine.world.support(tip().x, tip().z) + 1.2 && i++ < 60) run({ lift: 1, tilt: -1 }, 0.1);
+    };
     mine.teleport(-14, -6, 0.4);
     d.swing = 0;
     d.boom = 0.3;
@@ -247,7 +258,7 @@ export async function excavator(page, r) {
     run({ throttle: -0.6, tilt: -1, lift: 0.3 }, 1.5);
     const full = { fill: d.fill, mass: d.fillMass, soil: mine.state().fillSoil, dug: v0 - mine.soil(...box), blocked: d.blocked, card: mine.gs.card.lines.map((l) => l.text), load: mine.ex30.load.visible };
     // Out of the ground, curled; swung a quarter turn left.
-    run({ tilt: -1, lift: 1, throttle: -0.5 }, 2);
+    curlOut();
     run({ steer: -1, lift: 0.3 }, 1.5);
     run(null, 0.5);
     const carried = { fill: d.fill, up: mine.ex30.mouthUp(), swing: d.swing };
@@ -272,7 +283,7 @@ export async function excavator(page, r) {
     run({ throttle: -1, lift: -0.3 }, 1.5);
     run({ throttle: -1, tilt: -0.6, lift: -0.2 }, 1.5);
     run({ throttle: -0.6, tilt: -1, lift: 0.3 }, 1.5);
-    run({ tilt: -1, lift: 1, throttle: -0.5 }, 2);
+    curlOut();
     run({ steer: -1, lift: 0.3 }, 1.5);
     run(null, 0.5);
     const before = { fill: d.fill, mass: d.fillMass };
@@ -434,13 +445,25 @@ export async function excavator(page, r) {
       run({ throttle: -1, lift: -0.3 }, 1.5);
       run({ throttle: -1, tilt: -0.6, lift: -0.2 }, 1.5);
       run({ throttle: -0.6, tilt: -1, lift: 0.3 }, 1.5);
-      run({ tilt: -1, lift: 1, throttle: -0.5 }, 2);
+      // Curl in, lift clear of the truck's sides, swing round to it, then the stick in or out until the bucket
+      // is over the middle of the body (as an operator lines it up by eye).
       let i = 0;
-      while (mine.ex30.toothTip().y < top + 0.8 && i++ < 60) run({ lift: 1, tilt: -1 }, 0.1);
+      while (mine.ex30.mouthUp() < 0.55 && d.bucket < 1.35 && i++ < 40) run({ tilt: -1, throttle: -0.5 }, 0.1);
+      i = 0;
+      while (mine.ex30.toothTip().y < top + 0.8 && i++ < 60) run({ lift: 1, tilt: -1, throttle: -0.3 }, 0.1);
       i = 0;
       while (d.swing < rel - 0.16 && i++ < 200) run({ steer: -1 }, 0.05);
       run(null, 0.3);
-      run({ throttle: -1 }, 0.8);
+      // (Tipped out, the load lands about 0.7 m off where the curled bucket's mouth was, towards the machine:
+      // the operator aims that much past the middle, the body's x out from the machine or back towards it.)
+      const radial = new V(mid.x - d.x, 0, mid.z - d.z).normalize();
+      const sx = Math.sign(body.localToWorld(new V(1, 1, HEAP_Z)).sub(mid).dot(radial)) || 1;
+      const out = () => {
+        const m = mine.ex30.mouth();
+        return Math.hypot(m.x - d.x, m.z - d.z) - Math.hypot(mid.x - d.x, mid.z - d.z) - 0.7 * sx;
+      };
+      i = 0;
+      while (Math.abs(out()) > 0.12 && i++ < 60) run({ throttle: out() > 0 ? -1 : 1 }, 0.05);
       run(null, 0.3);
       run({ tilt: 1 }, 3);
       run(null, 0.3);
