@@ -85,6 +85,9 @@ export async function monitor(page, r) {
     J({ data, ds: { cylBoomHead: ds.cylBoomHead, sensBoom: ds.sensBoom, toothHeight: ds.toothHeight } }),
   );
   await press(page, 'y');
+  const gp = await screen(page);
+  r.check(gp.page === 'grade' && !gp.cams && has(gp, 'GRADE') && (has(gp, 'NO TARGET') || gp.texts.some((t) => /^(CUT|OVER) \d|^ON GRADE$|^MOVED$/.test(t))), `Y: the GRADE page (the 2D grade guidance, block E7: ${gp.texts.includes('NO TARGET') ? 'no target set' : 'its reading'})`, J(gp));
+  await press(page, 'y');
   const wrap = (await screen(page)).page;
   await press(page, 'Shift+Y');
   const back = (await screen(page)).page;
@@ -95,7 +98,7 @@ export async function monitor(page, r) {
   const guide = await page.evaluate(() => window.__vow.mine.guideState().monitor);
   await page.evaluate(() => (window.__padOn = false));
   await frames(page, 3);
-  r.check(wrap === 'home' && back === 'data' && padNext === 'home' && guide === 'HOME', `Y wraps round to HOME, ⇧Y goes back (to DATA), a pad's A steps on (to HOME); the key guide shows the page (${guide})`, J({ wrap, back, padNext, guide }));
+  r.check(wrap === 'home' && back === 'grade' && padNext === 'home' && guide === 'HOME', `Y wraps round to HOME, ⇧Y goes back (to GRADE), a pad's A steps on (to HOME); the key guide shows the page (${guide})`, J({ wrap, back, padNext, guide }));
 
   // The engine's gauges: worked a while, it burns more than idling, the coolant warms from cold, the hours run.
   const gauges = await page.evaluate(() => {

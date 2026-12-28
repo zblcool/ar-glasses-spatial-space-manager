@@ -41,6 +41,9 @@ export interface SynthParams {
   /** The horn held (0/1); the cab's warning beeper: 0 off, 1 slow (caution), 2 fast (danger). */
   horn: number;
   beep: number;
+  /** The excavator's grade guidance tone (block E7): 0 off, 1 above the target (beeps `gradeRate` a second), 2 on grade (steady), 3 below (fast). */
+  gradeTone: number;
+  gradeRate: number;
   engine: Send;
   trackL: Send;
   trackR: Send;
@@ -71,6 +74,8 @@ export function silentParams(): SynthParams {
     backup: 0,
     horn: 0,
     beep: 0,
+    gradeTone: 0,
+    gradeRate: 0,
     engine: s(),
     trackL: s(),
     trackR: s(),
@@ -358,6 +363,8 @@ export class DozerSynth {
   private hiss2 = 0;
   private alarmT = 0;
   private beepT = 0;
+  private gradeT = 0;
+  private gradeOn = 0;
   private readonly impact: Reso[];
   private impactHit = 0;
   private impactNoise = 0;
@@ -406,6 +413,8 @@ export class DozerSynth {
     s.crank = p.crank;
     s.backup = p.backup;
     s.beep = p.beep;
+    s.gradeTone = p.gradeTone;
+    s.gradeRate = p.gradeRate;
     // The horn sounds at once and stops at once (with a few ms of ramp, no click).
     s.horn += (p.horn - s.horn) * (1 - Math.exp(-n / (0.008 * sr)));
     s.truck.rpm += (p.truck.rpm - s.truck.rpm) * kf;
@@ -543,9 +552,26 @@ export class DozerSynth {
         ph[12] += 2400 * dt;
         bp = sin1(ph[12]) * on * 0.035;
       } else this.beepT = 0;
+      // ---- the grade guidance's tone (block E7): beeps above, faster as it nears, steady on grade, fast below
+      let gt = 0;
+      const tone = s.gradeTone;
+      if (tone > 0) {
+        let want = 1;
+        if (tone !== 2) {
+          this.gradeT = (this.gradeT + dt * (tone === 3 ? 8 : s.gradeRate)) % 1;
+          want = this.gradeT < 0.4 ? 1 : 0;
+        }
+        // A few ms of ramp each way: no clicks.
+        this.gradeOn += (want - this.gradeOn) * Math.min(1, dt / 0.004);
+        ph[13] += (tone === 3 ? 1560 : 1040) * dt;
+        gt = sin1(ph[13]) * this.gradeOn * (tone === 2 ? 0.012 : 0.02);
+      } else {
+        this.gradeT = 0;
+        this.gradeOn = 0;
+      }
 
-      let l = bp + e * b.engine.gl + tl * b.trackL.gl + trR * b.trackR.gl + bl * b.blade.gl + al * b.rear.gl + t * b.truck.gl + x * b.exc.gl + im * b.engine.gl + this.windL2 * wg + this.fanL * fg;
-      let rr = bp + e * b.engine.gr + tl * b.trackL.gr + trR * b.trackR.gr + bl * b.blade.gr + al * b.rear.gr + t * b.truck.gr + x * b.exc.gr + im * b.engine.gr + this.windR2 * wg + this.fanR * fg;
+      let l = bp + gt + e * b.engine.gl + tl * b.trackL.gl + trR * b.trackR.gl + bl * b.blade.gl + al * b.rear.gl + t * b.truck.gl + x * b.exc.gl + im * b.engine.gl + this.windL2 * wg + this.fanL * fg;
+      let rr = bp + gt + e * b.engine.gr + tl * b.trackL.gr + trR * b.trackR.gr + bl * b.blade.gr + al * b.rear.gr + t * b.truck.gr + x * b.exc.gr + im * b.engine.gr + this.windR2 * wg + this.fanR * fg;
       // Block any offset (below ~15 Hz), then a gentle limiter: nothing ever spikes.
       this.dcL = l - this.dcxL + 0.998 * this.dcL;
       this.dcxL = l;

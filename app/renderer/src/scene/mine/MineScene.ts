@@ -86,6 +86,7 @@ import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Faul
 import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler, HOIST_TIMES } from './hauler';
 import { CAM_REGION, LAMP_AT, monitorLamps, PAGE_TITLE, type MonitorData } from './exmonitor';
+import { GRADE, GRADE_KINDS, GRADE_NAME, GradeGuide, GradeMarks, gradeBottom, gradeDesign, type GradeReading, type GradeStake, type GradeTarget } from './grade';
 import { ARM_DUMP, ARM_LOW, BUCKET_CARRY, BUCKET_DUMP, LOADER, LOADER_CAB_TOP, LOADER_CYCLE, ZBAR_LINK } from './loader';
 import { BAND, HaulDrill } from './haul';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
@@ -540,6 +541,16 @@ export class MineScene {
   wallFell = 0;
   private wallFellNow = 0;
   private wallSaidAt = -100;
+  /** The excavator's 2D grade guidance (block E7): the system, and its stakes and painted lines on the ground. */
+  readonly grade = new GradeGuide();
+  readonly gradeMarks = new GradeMarks();
+  /** Its links (m): the boom's foot to the stick's pin, to the bucket's pin, to the teeth. */
+  private gradeLinks: [number, number, number] | null = null;
+  private gradeDrapedAt = 0;
+  private readonly gv1 = new Vector3();
+  private readonly gv2 = new Vector3();
+  private readonly gv3 = new Vector3();
+  private readonly gradeOutline: Vector3[] = [];
   private digSpillSaid = 0;
   private digSpillAt = -10;
   private digStuckSaid = false;
@@ -818,7 +829,7 @@ export class MineScene {
     });
     this.training.onToast = (msg) => this.onToast(msg);
     this.training.onDone = (name, score, secs) => this.logDrill('dozer', name, score * 100, secs);
-    this.scene.add(this.training.group);
+    this.scene.add(this.training.group, this.gradeMarks.group);
     this.guidance = new Guidance(h);
     this.edges = new EdgeScan(h);
     this.scene.add(this.guidance.group, this.workers.group, this.lightVehicles.group, this.rain.lines);
@@ -1543,7 +1554,8 @@ export class MineScene {
     g.lights = this.lights;
     g.belt = this.belt;
     g.guidance = this.guidance.enabled;
-    g.grade = this.guidance.grade === null ? '' : `${this.guidance.grade.toFixed(2)} m`;
+    if (this.machine === 'excavator') g.grade = this.grade.target ? `${GRADE_NAME[this.grade.target.kind]} ${this.grade.depth.toFixed(2)} m` : '';
+    else g.grade = this.guidance.grade === null ? '' : `${this.guidance.grade.toFixed(2)} m`;
     g.assessing = this.assessment.active;
     g.replaying = !!this.replay;
     g.machine = this.machine;
@@ -1648,6 +1660,23 @@ export class MineScene {
         wallFell: r(this.wallFell),
         compacted: r(this.digCompacted),
         settling: this.settling.length,
+        // The 2D grade guidance (block E7): what it shows (gradeShown: lit, gradeErr m above the target), reads, and the truth.
+        gradeSet: !!this.grade.target,
+        gradeKind: this.grade.target?.kind ?? this.grade.kind,
+        gradeDepth: this.grade.depth,
+        gradeSlope: this.grade.slope,
+        gradeShown: this.grade.err !== null,
+        gradeErr: r(this.grade.err ?? 0),
+        gradeRaw: r(this.grade.raw ?? 0),
+        gradeTrue: r(this.gradeTrue()),
+        gradeLamp: this.grade.lamp,
+        gradeTone: this.grade.tone,
+        gradeRate: r(this.grade.rate),
+        gradeToneOn: this.grade.toneOn,
+        gradeMoved: this.grade.moved,
+        gradeMissed: r(this.grade.missed),
+        gradeReach: r(this.grade.reach),
+        gradeStakes: this.gradeMarks.stakes.length,
         swingInertia: Math.round(d.statics.swingInertia),
         dug: r(d.dug),
         poured: r(d.poured),
@@ -1796,6 +1825,180 @@ export class MineScene {
     return this.ground.account(x0, z0, x1, z1);
   }
 
+  /**
+   * Dev: the grade guidance (block E7): the target, its stakes as marked, the painted lines (and how far off
+   * the ground they lie at most), the light bar's lamps as lit, the design's height and the target's bottom
+   * under a point (the teeth by default), the teeth, the way the upper faces.
+   */
+  gradeInfo(x?: number, z?: number): {
+    target: GradeTarget | null;
+    stakes: GradeStake[];
+    lines: Array<Array<[number, number]>>;
+    paintOff: number;
+    bar: string[];
+    lit: number;
+    design: number | null;
+    bottom: number | null;
+    teeth: [number, number, number];
+    heading: [number, number];
+  } {
+    const t = this.grade.target;
+    const paint = this.gradeMarks.group.getObjectByName('grade-paint') as Mesh | undefined;
+    let off = 0;
+    if (paint) {
+      const a = paint.geometry.getAttribute('position').array as Float32Array;
+      for (let i = 0; i < a.length; i += 3) off = Math.max(off, Math.abs(a[i + 1] - 0.015 - this.ground.height(a[i], a[i + 2])));
+    }
+    const T = this.ex30.toothTip(new Vector3());
+    const px = x ?? T.x;
+    const pz = z ?? T.z;
+    return {
+      target: t ? { ...t, bm: [...t.bm], dir: [...t.dir] } : null,
+      stakes: this.gradeMarks.stakes.map((s) => ({ ...s, label: [...s.label] as [string, string] })),
+      lines: this.gradeMarks.lines.map((l) => l.map((p) => [...p] as [number, number])),
+      paintOff: off,
+      bar: this.ex30.gradeBar.map((m) => `#${m.color.getHexString()}`),
+      lit: this.grade.lamp,
+      design: t ? gradeDesign(t, px, pz) : null,
+      bottom: t ? gradeBottom(t, px, pz) : null,
+      teeth: [T.x, T.y, T.z],
+      heading: this.gradeHeading(),
+    };
+  }
+
+  /** The way the upper faces, out over the bucket (world x, z; unit). */
+  private gradeHeading(): [number, number] {
+    const e = this.ex30.upper.matrixWorld.elements;
+    // (Its forward is -Z.)
+    const x = -e[8];
+    const z = -e[10];
+    const n = Math.hypot(x, z) || 1;
+    return [x / n, z / n];
+  }
+
+  /**
+   * What the 2D guidance reads (block E7): the teeth's height over the machine's own reference (the swing
+   * centre) from the boom's, the stick's and the bucket's angle sensors (noise and all) and the boom's foot as
+   * the upper's pitch and roll put it; how far out the teeth reach. It knows nothing of the world.
+   */
+  private gradeRead(): GradeReading {
+    const m = this.ex30;
+    const s = this.digger.sensors;
+    const A = this.gv1.setFromMatrixPosition(m.boom.matrixWorld);
+    const O = this.gv2.setFromMatrixPosition(m.upper.matrixWorld);
+    if (!this.gradeLinks) {
+      const B = new Vector3().setFromMatrixPosition(m.stick.matrixWorld);
+      const C = new Vector3().setFromMatrixPosition(m.bucket.matrixWorld);
+      this.gradeLinks = [A.distanceTo(B), B.distanceTo(C), C.distanceTo(m.toothTip(new Vector3()))];
+    }
+    const [l1, l2, l3] = this.gradeLinks;
+    const r = Math.PI / 180;
+    const y = A.y - O.y + l1 * Math.sin(s.boom * r) + l2 * Math.sin(s.stick * r) + l3 * Math.sin(s.bucket * r);
+    const T = m.toothTip(this.gv3);
+    const [hx, hz] = this.gradeHeading();
+    return { y, reach: (T.x - O.x) * hx + (T.z - O.z) * hz };
+  }
+
+  /** The teeth over the target's bottom, as they truly are (m; 0 with none). */
+  private gradeTrue(): number {
+    const t = this.grade.target;
+    if (!t) return 0;
+    const T = this.ex30.toothTip(this.gv3);
+    return T.y - gradeBottom(t, T.x, T.z);
+  }
+
+  /** The target in words. */
+  private gradeSays(): string {
+    const G = this.grade;
+    const sl = `${G.slope >= 0 ? '+' : ''}${G.slope.toFixed(1)} %`;
+    if (G.kind === 'flat') return `flat, ${G.depth.toFixed(2)} m below the benchmark`;
+    if (G.kind === 'slope') return `a slope ${sl} away from the machine, ${G.depth.toFixed(2)} m below the benchmark at it`;
+    return `a trench ${GRADE.trenchWidth.toFixed(1)} m wide, ${G.depth.toFixed(2)} m below the benchmark at it, its bottom ${sl} away from the machine`;
+  }
+
+  /** X in the excavator: the teeth on a benchmark: a new one set there, or the one set touched again (carried over). */
+  private gradeBench(): void {
+    const G = this.grade;
+    const d = this.digger;
+    const T = this.ex30.toothTip(new Vector3());
+    const read = this.gradeRead();
+    const pose = { x: d.x, z: d.z, yaw: d.yaw };
+    const t = G.target;
+    if (t) {
+      const off = Math.hypot(T.x - t.bm[0], T.z - t.bm[2]);
+      if (off > GRADE.benchReach) {
+        this.onToast(`Rest the teeth on the benchmark hub (the blue top, ${off.toFixed(1)} m from them), then X · ⇧X clears the target`);
+        return;
+      }
+      G.rebench(read, T.y - t.bm[1], pose);
+      this.onToast(
+        Math.abs(G.missed) > 0.02
+          ? `Benchmark touched again, but the teeth were ${Math.abs(G.missed).toFixed(2)} m ${G.missed > 0 ? 'over' : 'under'} its top: every reading is out by that · touch it squarely, X again`
+          : 'Benchmark touched again: the readings carried over to where the machine stands now',
+      );
+      return;
+    }
+    const over = T.y - this.ground.height(T.x, T.z);
+    if (over > GRADE.benchOver || over < -GRADE.benchIn) {
+      this.onToast(`To set a benchmark, rest the teeth on the ground (they are ${Math.abs(over).toFixed(2)} m ${over > 0 ? 'above' : 'into'} it), then X`);
+      return;
+    }
+    G.bench(read, [T.x, T.y, T.z], this.gradeHeading(), pose);
+    this.gradeStake();
+    this.ex30.showPage('grade');
+    this.digMonitor(this.t, true);
+    this.onToast(`Benchmark set at the teeth, its hub and the stakes out · target ${this.gradeSays()} · [ ] depth · ⇧[ ⇧] slope · ' flat / slope / trench · ⇧X clear`);
+  }
+
+  /** Stake the target out (again: it changed). */
+  private gradeStake(): void {
+    const t = this.grade.target;
+    if (!t) return;
+    this.gradeMarks.build(t, (x, z) => this.ground.height(x, z), [this.digger.x, this.digger.z]);
+    this.gradeDrapedAt = this.t;
+  }
+
+  /** Each frame: the guidance reads the teeth (lit in the excavator with its engine running); the painted lines laid on the ground as it changes. */
+  private gradeStep(dt: number, t: number): void {
+    const d = this.digger;
+    const G = this.grade;
+    if (G.target || this.machine === 'excavator') G.step(this.gradeRead(), { x: d.x, z: d.z, yaw: d.yaw }, dt, this.machine === 'excavator' && d.engine === 'running');
+    this.ex30.showGradeLamp(G.lamp);
+    if (G.target && t - this.gradeDrapedAt > 1) {
+      this.gradeDrapedAt = t;
+      this.gradeMarks.drape((x, z) => this.ground.height(x, z));
+    }
+  }
+
+  /** The GRADE page's picture: the bucket's side and the stick about the teeth, in the boom's plane. */
+  private gradeView(): MonitorData['grade'] {
+    const G = this.grade;
+    const m = this.ex30;
+    const O = this.gv2.setFromMatrixPosition(m.upper.matrixWorld);
+    const [hx, hz] = this.gradeHeading();
+    const T = m.toothTip(this.gv3);
+    const rT = (T.x - O.x) * hx + (T.z - O.z) * hz;
+    const yT = T.y;
+    const rel = (p: Vector3): [number, number] => [(p.x - O.x) * hx + (p.z - O.z) * hz - rT, p.y - yT];
+    const outline = m.outline(this.gradeOutline).map(rel);
+    const pin = rel(this.gv1.setFromMatrixPosition(m.bucket.matrixWorld));
+    const pivot = rel(this.gv1.setFromMatrixPosition(m.stick.matrixWorld));
+    return {
+      set: !!G.target,
+      kind: GRADE_NAME[G.target?.kind ?? G.kind],
+      depth: G.depth,
+      slope: G.slope,
+      moved: G.moved,
+      err: G.err,
+      raw: G.raw,
+      lamp: G.lamp,
+      tone: G.toneOn,
+      reach: G.reach,
+      outline,
+      stick: [pivot, pin],
+    };
+  }
+
   /** The ground round a dig at (x, z) settles for the next while (merged with one nearby). */
   private settleAt(x: number, z: number): void {
     const until = this.t + SETTLE_FOR;
@@ -1904,6 +2107,10 @@ export class MineScene {
     if (this.machine === 'excavator' && this.digEvent(e)) return;
     if (e === 'scaleZero' || e === 'scaleNext') {
       this.onToast("The payload scale's keys (, and .) are the excavator's · ⇧M: the excavator");
+      return;
+    }
+    if (e.startsWith('grade') && e !== 'grade') {
+      this.onToast("The grade guidance's keys ([ ] and ') are the excavator's · ⇧M: the excavator");
       return;
     }
     // ⇧E / ⇧Q are the excavator's (its work mode, its auto-idle): the others take them as E / Q.
@@ -2064,6 +2271,7 @@ export class MineScene {
       tip: this.digTip,
       hydFault: d.hydraulicFault,
       outOfFuel: d.outOfFuel,
+      grade: this.gradeView(),
     };
   }
 
@@ -2221,6 +2429,36 @@ export class MineScene {
         this.onToast('Excavator back at its stand');
         return true;
       case 'grade':
+        // X: the teeth on a benchmark (a new one, or the one set: carried over); ⇧X: the target cleared.
+        if (!this.input.shiftHeld) this.gradeBench();
+        else if (this.grade.target) {
+          this.grade.clear();
+          this.gradeMarks.clear();
+          this.onToast('Grade target cleared, its stakes pulled · X: rest the teeth on a benchmark to set one');
+        } else this.onToast('No grade target · X: rest the teeth on a benchmark to set one');
+        return true;
+      case 'gradeDeeper':
+      case 'gradeShallower':
+      case 'gradeSlopeUp':
+      case 'gradeSlopeDown':
+      case 'gradeKind': {
+        // [ ] the target's depth, ⇧[ ⇧] its slope, ' its kind: the stakes marked again.
+        const G = this.grade;
+        const c = (v: number, r: readonly [number, number]) => Math.min(r[1], Math.max(r[0], v));
+        const slope = e === 'gradeSlopeUp' || e === 'gradeSlopeDown';
+        if (e === 'gradeDeeper' || e === 'gradeShallower') G.depth = c(Math.round((G.depth + (e === 'gradeDeeper' ? 1 : -1) * GRADE.depthStep) * 100) / 100, GRADE.depth);
+        else if (e === 'gradeKind') G.kind = GRADE_KINDS[(GRADE_KINDS.indexOf(G.kind) + 1) % GRADE_KINDS.length];
+        else G.slope = c(Math.round((G.slope + (e === 'gradeSlopeUp' ? 1 : -1) * GRADE.slopeStep) * 10) / 10, GRADE.slope);
+        G.apply();
+        if (G.target) this.gradeStake();
+        const note = slope && G.kind === 'flat' ? ` · slope ${G.slope >= 0 ? '+' : ''}${G.slope.toFixed(1)} % kept for SLOPE and TRENCH (')` : '';
+        this.onToast(`Grade target: ${this.gradeSays()}${note}${G.target ? '' : ' · X: rest the teeth on a benchmark to set it'}`);
+        this.digMonitor(this.t, true);
+        return true;
+      }
+      case 'gradeTone':
+        this.grade.toneOn = !this.grade.toneOn;
+        this.onToast(this.grade.toneOn ? "Grade tone on: slow beeps above the target, faster as the teeth near it, steady on grade, fast below · ⇧': off" : "Grade tone off: the light bar and the monitor still show it · ⇧': on");
         return true;
       case 'seeThrough':
       case 'camera': {
@@ -3136,6 +3374,7 @@ export class MineScene {
       this.ground.warmPlaces = pit ? [{ x: v.x, z: v.z }, { x: this.truck.x, z: this.truck.z }, { x: this.digger.x, z: this.digger.z }, ...drills] : [];
     }
     this.settleGround(dt);
+    this.gradeStep(dt, t);
     this.ground.update(a.x, a.z);
     this.terrain.updateLod(a.x, a.z);
     if (pit) this.traffic.update(dt, this.machineBoxes());
@@ -3811,6 +4050,20 @@ export class MineScene {
         else if (h.coldFactor < 0.97) lines.push({ text: `Hydraulic oil cold (${Math.round(h.oilT)} °C): slow until it warms`, colour: '#41f0ff' });
       }
       if (d.travel && d.reversedTravel) lines.push({ text: 'Drive end in front: the travel levers work backwards', colour: '#ffb21a' });
+      // The grade guidance (block E7), while a target is set.
+      const GG = this.grade;
+      if (GG.target) {
+        const e = GG.err;
+        const sl = GG.target.kind === 'flat' ? '' : ` · ${GG.slope >= 0 ? '+' : ''}${GG.slope.toFixed(1)} %`;
+        lines.push(
+          e === null
+            ? { text: GG.moved ? 'Grade: moved since the bench · rest the teeth on the benchmark hub, X' : `Grade ${GRADE_NAME[GG.target.kind]}: —`, colour: '#ffb21a' }
+            : {
+                text: `Grade ${GRADE_NAME[GG.target.kind]}: ${Math.abs(e) <= GRADE.tol ? 'on grade' : e > 0 ? `cut ${e.toFixed(2)} m` : `${(-e).toFixed(2)} m too deep`} · ${GG.depth.toFixed(2)} m below the benchmark${sl}`,
+                colour: Math.abs(e) <= GRADE.tol ? '#41f08a' : e > 0 ? '#ffd36a' : '#ff6a5a',
+              },
+        );
+      }
       if (!d.travel) {
         // Against the rated heaped volume (ISO 7451); full is what this material comes up to (its fill factor).
         const cap = d.capacity;
@@ -4863,6 +5116,7 @@ export class MineScene {
     const prox = this.workers.detection ? this.workers.level : -1;
     const near = this.edges.nearest < 6.5 && Math.abs(v.speed) > 0.1;
     sp.beep = v.engine === 'off' || this.replay ? 0 : prox >= 2 ? 2 : prox >= 1 || v.hydraulicFault || v.overheat || near ? 1 : 0;
+    sp.gradeTone = 0;
     if (v.shake > this.lastShake + 0.15) this.sound.hit(v.shake - this.lastShake);
     this.lastShake = v.shake;
     this.hearAround(head, v.matrix);
@@ -4902,6 +5156,7 @@ export class MineScene {
     const near = this.edges.nearest < 8 && Math.abs(k.v) > 0.1;
     const bodyUp = k.tip > BODY_UP && k.speed > 0.3;
     sp.beep = k.engine === 'off' || this.replay ? 0 : prox >= 2 || bodyUp ? 2 : prox >= 1 || k.hydraulicFault || k.overheat || near ? 1 : 0;
+    sp.gradeTone = 0;
     if (k.shake > this.lastShake + 0.15) this.sound.hit(k.shake - this.lastShake);
     this.lastShake = k.shake;
   }
@@ -4939,6 +5194,9 @@ export class MineScene {
     sp.horn = this.hornHeld ? 1 : 0;
     const prox = this.workers.detection ? this.workers.level : -1;
     sp.beep = d.engine === 'off' || this.replay ? 0 : prox >= 2 || this.digTip ? 2 : prox >= 1 || d.hydraulicFault || d.overheat || d.coolant >= LAMP_AT.coolant || this.digOver ? 1 : 0;
+    // The grade guidance's tone (block E7).
+    sp.gradeTone = d.engine === 'running' && !this.replay ? this.grade.tone : 0;
+    sp.gradeRate = this.grade.rate;
     if (d.shake > this.lastShake + 0.15) this.sound.hit(d.shake - this.lastShake);
     this.lastShake = d.shake;
   }

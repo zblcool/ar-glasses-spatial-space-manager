@@ -33,6 +33,13 @@ export type DriveEvent =
   | 'scaleZero'
   | 'scaleNext'
   | 'autoIdle'
+  /** The excavator's grade guidance (block E7): [ ] its depth, ⇧[ ⇧] its slope, ' the target's kind, ⇧' its tone (X / ⇧X: 'grade'). */
+  | 'gradeDeeper'
+  | 'gradeShallower'
+  | 'gradeSlopeUp'
+  | 'gradeSlopeDown'
+  | 'gradeKind'
+  | 'gradeTone'
   /** The walk-around's report on the checkpoint just looked at (1 / 2, while one awaits it). */
   | 'walkOk'
   | 'walkFault'
@@ -84,6 +91,9 @@ const DRIVE_KEYS = new Set([
   'KeyC',
   'Comma',
   'Period',
+  'BracketLeft',
+  'BracketRight',
+  'Quote',
   'Space',
   'ArrowUp',
   'ArrowDown',
@@ -314,6 +324,12 @@ export class DriveInput {
         return 'scaleZero';
       case 'Period':
         return 'scaleNext';
+      case 'BracketRight':
+        return e.shiftKey ? 'gradeSlopeUp' : 'gradeDeeper';
+      case 'BracketLeft':
+        return e.shiftKey ? 'gradeSlopeDown' : 'gradeShallower';
+      case 'Quote':
+        return e.shiftKey ? 'gradeTone' : 'gradeKind';
       case 'KeyX':
         this.shiftHeld = e.shiftKey;
         return 'grade';

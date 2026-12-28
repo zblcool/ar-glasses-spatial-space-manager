@@ -1,9 +1,10 @@
-import { Box3, BufferAttribute, BufferGeometry, Color, DoubleSide, Group, IcosahedronGeometry, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, Quaternion, Vector3 } from 'three';
+import { Box3, BoxGeometry, BufferAttribute, BufferGeometry, Color, DoubleSide, Group, IcosahedronGeometry, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, Quaternion, Vector3 } from 'three';
 import { bucketRating, fillTo, type BucketShape } from './bucketload';
 import { Builder, prismX, type V3 } from './build';
 import { shadeCab, type CabBox } from './cabshade';
 import { CabCams, type CabCamMonitor, type CabCamSpec } from './cabcam';
 import { CAM_REGION, ExMonitor, MONITOR_PX, type MonitorPage } from './exmonitor';
+import { GRADE_LAMPS, GRADE_LAMPS_OFF } from './grade';
 import type { Kit } from './materials';
 import { Strut } from './vehicles';
 
@@ -244,6 +245,9 @@ export class Excavator30 {
   readonly cams: CabCams;
   /** The cab monitor's screen and its pages (exmonitor.ts); the cameras' pictures go over it where a page shows them. */
   readonly monitor: ExMonitor;
+  /** The grade guidance's light bar on the cab's front right post (block E7): its lamps, top to bottom. */
+  readonly gradeBar: MeshBasicMaterial[] = [];
+  private gradeLit = -2;
   private readonly v = new Vector3();
 
   constructor(k: Kit) {
@@ -359,6 +363,24 @@ export class Excavator30 {
     this.monitor.mesh.rotation.y = MON_YAW;
     this.upper.add(this.monitor.mesh);
     this.showPage('home');
+    // The grade guidance's light bar (block E7): on the front right post, where the eye passes on its way to the bucket.
+    {
+      const bar = new Group();
+      bar.name = 'excavator30-lightbar';
+      const x = C30.x1 - 0.075;
+      const z = C30.z0 + 0.085;
+      bar.position.set(x, C30.floor + 1.3, z);
+      bar.rotation.y = Math.atan2(EX30_EYE[0] - x, EX30_EYE[2] - z);
+      bar.add(new Mesh(new BoxGeometry(0.045, 0.31, 0.025), k.black));
+      for (let i = 0; i < GRADE_LAMPS.length; i++) {
+        const mat = new MeshBasicMaterial({ color: GRADE_LAMPS_OFF[i], toneMapped: false });
+        const led = new Mesh(new BoxGeometry(0.03, 0.032, 0.006), mat);
+        led.position.set(0, 0.12 - i * 0.04, 0.0135);
+        bar.add(led);
+        this.gradeBar.push(mat);
+      }
+      this.upper.add(bar);
+    }
     // The joysticks: a grip on a short rod, each on a pivot on its console; the travel levers in front.
     const ctl = (o: Object3D, p: V3, grip: number) => {
       o.position.set(...p);
@@ -534,6 +556,13 @@ export class Excavator30 {
 
   get pose(): [number, number, number, number] {
     return [this.upper.rotation.y, this.boom.rotation.x, this.stick.rotation.x, -this.bucket.rotation.x];
+  }
+
+  /** The grade guidance's light bar: lamp `i` lit (0 the top, far above the target .. 3 on grade .. 6 the bottom; -1 dark). */
+  showGradeLamp(i: number): void {
+    if (i === this.gradeLit) return;
+    this.gradeLit = i;
+    this.gradeBar.forEach((m, k) => m.color.set(k === i ? GRADE_LAMPS[k] : GRADE_LAMPS_OFF[k]));
   }
 
   /** The middle tooth's tip in the group's parent frame. */

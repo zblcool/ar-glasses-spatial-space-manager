@@ -166,7 +166,13 @@ const COLUMNS: Section[][] = [
         { keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) },
         { keys: ['Y'], codes: ['KeyY'], label: '360° (dozer only)', pad: '' },
       ],
-      excavator: [{ keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) }],
+      excavator: [
+        { keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) },
+        { keys: ['X', '⇧X'], codes: ['KeyX', ''], label: 'Grade: benchmark / clear', pad: '', value: (s) => s.grade },
+        { keys: ['[', ']'], codes: ['BracketLeft', 'BracketRight'], label: 'Grade: depth − / +', pad: '' },
+        { keys: ['⇧[', '⇧]'], codes: ['', ''], label: 'Grade: slope − / +', pad: '' },
+        { keys: ["'", "⇧'"], codes: ['Quote', ''], label: 'Grade: type · tone', pad: '' },
+      ],
     },
     {
       title: 'TRAINING',
@@ -200,7 +206,7 @@ const HEAD_H = 122;
 const SEC_HEAD = 50;
 const SEC_GAP = 16;
 const FOOT_H = 66;
-const colH = (c: Section[]) => c.reduce((a, s) => a + SEC_HEAD + Math.max(s.rows.length, s.truck?.length ?? 0) * ROW_H + SEC_GAP, 0);
+const colH = (c: Section[]) => c.reduce((a, s) => a + SEC_HEAD + Math.max(s.rows.length, s.truck?.length ?? 0, s.excavator?.length ?? 0) * ROW_H + SEC_GAP, 0);
 const H = HEAD_H + Math.max(...COLUMNS.map(colH)) + FOOT_H;
 const PANEL_W = 0.74;
 const PILL_W = 240;

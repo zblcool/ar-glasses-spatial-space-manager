@@ -1,4 +1,5 @@
 import { CanvasTexture, DoubleSide, Mesh, MeshStandardMaterial, PlaneGeometry, SRGBColorSpace } from 'three';
+import { GRADE, GRADE_LAMPS } from './grade';
 
 /**
  * The excavator's cab monitor (block E4), as the class's machines have one in the right front corner: pages
@@ -12,15 +13,17 @@ import { CanvasTexture, DoubleSide, Mesh, MeshStandardMaterial, PlaneGeometry, S
  *    still to go, the last pass, the zero;
  *  - CAMERA: the two cameras large;
  *  - DATA: each cylinder's head and rod pressure against the relief, the pumps', each link's angle, the
- *    swing, the upper's pitch and roll, the teeth's height, where the load is on the load chart.
+ *    swing, the upper's pitch and roll, the teeth's height, where the load is on the load chart;
+ *  - GRADE: the 2D grade guidance (block E7, grade.ts): the bucket from the side over the target line, how far
+ *    the teeth are above it (CUT) or below it (OVER), the target's kind, depth and slope, the light bar.
  *
  * It is drawn into a canvas (`draw`), a few times a second and only while it can be seen (MineScene); every
  * text it draws is kept in `texts`, so the tests can read the screen.
  */
 
-export type MonitorPage = 'home' | 'load' | 'camera' | 'data';
-export const MONITOR_PAGES: MonitorPage[] = ['home', 'load', 'camera', 'data'];
-export const PAGE_TITLE: Record<MonitorPage, string> = { home: 'HOME', load: 'LOAD', camera: 'CAMERA', data: 'DATA' };
+export type MonitorPage = 'home' | 'load' | 'camera' | 'data' | 'grade';
+export const MONITOR_PAGES: MonitorPage[] = ['home', 'load', 'camera', 'data', 'grade'];
+export const PAGE_TITLE: Record<MonitorPage, string> = { home: 'HOME', load: 'LOAD', camera: 'CAMERA', data: 'DATA', grade: 'GRADE' };
 
 export type LampLevel = 'red' | 'amber' | 'info';
 export interface Lamp {
@@ -71,6 +74,26 @@ export interface MonitorData {
   tip: boolean;
   hydFault: boolean;
   outOfFuel: boolean;
+  /**
+   * The 2D grade guidance (block E7): a target set, its kind (as shown), depth (m) and slope (%); moved since the
+   * bench; the error shown (m, + above the target; null: dark) and what it reads all the same; the lamp lit (-1
+   * none); the tone on; the teeth's reach (m); the bucket's side and the stick down to its pin, about the teeth
+   * (m: out, up).
+   */
+  grade: {
+    set: boolean;
+    kind: string;
+    depth: number;
+    slope: number;
+    moved: boolean;
+    err: number | null;
+    raw: number | null;
+    lamp: number;
+    tone: boolean;
+    reach: number;
+    outline: Array<[number, number]>;
+    stick: [[number, number], [number, number]];
+  };
 }
 
 /** Thresholds the lamps light at. */
@@ -191,6 +214,7 @@ export class ExMonitor {
     } else if (this.page === 'home') this.home(d);
     else if (this.page === 'load') this.load(d);
     else if (this.page === 'camera') this.camera();
+    else if (this.page === 'grade') this.grade(d);
     else this.data(d);
     // The lamps.
     g.fillStyle = '#0a141c';
@@ -284,6 +308,128 @@ export class ExMonitor {
     // A row of the passes' mean.
     this.text(s.passes ? `mean bucket ${s.mean.toFixed(2)} t` : '', L, HEAD + 198, 15, '#9fb7c4');
     this.text('. next truck', R, H - FOOT - 14, 14, '#5a7888', 'right');
+  }
+
+  private grade(d: MonitorData): void {
+    const G = d.grade;
+    const g = this.g;
+    // The side view, on the left: the bucket over the target line.
+    const VX = 10;
+    const VY = HEAD + 8;
+    const VW = 376;
+    const VH = H - HEAD - FOOT - 34;
+    g.fillStyle = '#081218';
+    g.fillRect(VX, VY, VW, VH);
+    if (!G.set) {
+      this.text('NO TARGET', VX + VW / 2, VY + VH / 2 - 16, 26, '#5a7888', 'center', 700);
+      this.text('rest the teeth on a benchmark, then X', VX + VW / 2, VY + VH / 2 + 16, 15, '#7a98a8', 'center');
+    } else {
+      const err = G.err ?? G.raw ?? 0;
+      // Scaled so the teeth and the target are both in it; the teeth a little right of the middle.
+      const span = Math.max(2.6, Math.abs(err) * 1.5 + 1.8);
+      const k = VH / span;
+      const cx = VX + VW * 0.58;
+      const cy = VY + VH / 2 - (err * k) / 2;
+      const s = G.kind === 'FLAT' ? 0 : G.slope / 100;
+      const px = (r: number) => cx + r * k;
+      const py = (y: number) => cy - y * k;
+      const lineY = (r: number) => -err + s * r;
+      g.save();
+      g.beginPath();
+      g.rect(VX, VY, VW, VH);
+      g.clip();
+      const r0 = (VX - cx) / k;
+      const r1 = (VX + VW - cx) / k;
+      // Below the target: the ground as it is to be left.
+      g.fillStyle = '#2c2216';
+      g.beginPath();
+      g.moveTo(px(r0), py(lineY(r0)));
+      g.lineTo(px(r1), py(lineY(r1)));
+      g.lineTo(VX + VW, VY + VH);
+      g.lineTo(VX, VY + VH);
+      g.closePath();
+      g.fill();
+      // The tolerance band and the line.
+      const tol = GRADE.tol;
+      g.fillStyle = 'rgba(61, 220, 132, 0.22)';
+      g.beginPath();
+      g.moveTo(px(r0), py(lineY(r0) + tol));
+      g.lineTo(px(r1), py(lineY(r1) + tol));
+      g.lineTo(px(r1), py(lineY(r1) - tol));
+      g.lineTo(px(r0), py(lineY(r0) - tol));
+      g.closePath();
+      g.fill();
+      g.strokeStyle = G.err !== null && Math.abs(err) <= tol ? '#3ddc84' : '#e8f2f8';
+      g.lineWidth = 3;
+      g.beginPath();
+      g.moveTo(px(r0), py(lineY(r0)));
+      g.lineTo(px(r1), py(lineY(r1)));
+      g.stroke();
+      // The stick down to the bucket's pin, the bucket's side.
+      g.strokeStyle = '#d9a417';
+      g.lineWidth = 9;
+      g.beginPath();
+      g.moveTo(px(G.stick[0][0]), py(G.stick[0][1]));
+      g.lineTo(px(G.stick[1][0]), py(G.stick[1][1]));
+      g.stroke();
+      if (G.outline.length) {
+        g.fillStyle = '#5c666c';
+        g.strokeStyle = '#c8d4da';
+        g.lineWidth = 2;
+        g.beginPath();
+        G.outline.forEach(([r, y], i) => (i ? g.lineTo(px(r), py(y)) : g.moveTo(px(r), py(y))));
+        g.closePath();
+        g.fill();
+        g.stroke();
+      }
+      // The teeth, and from them to the target.
+      if (G.err !== null) {
+        g.strokeStyle = err > tol ? '#ffb21a' : err < -tol ? '#ff4030' : '#3ddc84';
+        g.lineWidth = 2;
+        g.setLineDash([6, 4]);
+        g.beginPath();
+        g.moveTo(px(0), py(0));
+        g.lineTo(px(0), py(-err));
+        g.stroke();
+        g.setLineDash([]);
+      }
+      g.fillStyle = '#ffffff';
+      g.beginPath();
+      g.arc(px(0), py(0), 4, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+    // The reading, on the right.
+    const X = 398;
+    this.text(G.set ? G.kind : 'GRADE', X, HEAD + 22, 18, '#ffffff', 'left', 700);
+    if (G.set && G.err === null) {
+      this.text(G.moved ? 'MOVED' : '— —', X, HEAD + 70, 34, G.moved ? '#ffb21a' : '#5a7888', 'left', 700);
+      this.text(G.moved ? 'touch the benchmark again' : '', X, HEAD + 100, 14, '#ffb21a');
+    } else if (G.set && G.err !== null) {
+      const e = G.err;
+      const tol = GRADE.tol;
+      if (Math.abs(e) <= tol) this.text('ON GRADE', X, HEAD + 70, 30, '#3ddc84', 'left', 700);
+      else if (e > 0) this.text(`CUT ${e.toFixed(2)}`, X, HEAD + 70, 32, '#ffb21a', 'left', 700);
+      else this.text(`OVER ${(-e).toFixed(2)}`, X, HEAD + 70, 32, '#ff4030', 'left', 700);
+      this.text(Math.abs(e) <= tol ? `within ±${tol.toFixed(2)} m` : e > 0 ? 'm still to dig' : 'm dug too deep', X, HEAD + 100, 14, '#9fb7c4');
+    }
+    if (G.set) {
+      this.text(`DEPTH ${G.depth.toFixed(2)} m`, X, HEAD + 136, 16, '#c8d8e0');
+      this.text('below the benchmark', X, HEAD + 156, 13, '#7a98a8');
+      this.text(G.kind === 'FLAT' ? 'SLOPE —' : `SLOPE ${G.slope >= 0 ? '+' : ''}${G.slope.toFixed(1)} %`, X, HEAD + 184, 16, '#c8d8e0');
+      this.text(`REACH ${G.reach.toFixed(1)} m`, X, HEAD + 210, 16, '#c8d8e0');
+      this.text(G.tone ? 'TONE ON' : 'TONE OFF', X, HEAD + 236, 14, G.tone ? '#7fd4ff' : '#5a7888');
+    }
+    // The light bar, at the right edge: the same as the one on the post.
+    const LX = W - 38;
+    const LH = 30;
+    const LY = HEAD + 12;
+    for (let i = 0; i < GRADE_LAMPS.length; i++) {
+      const lit = i === G.lamp;
+      g.fillStyle = lit ? GRADE_LAMPS[i] : '#16242c';
+      g.fillRect(LX, LY + i * (LH + 6), 26, LH);
+    }
+    this.text("X bench · [ ] depth · ⇧[ ] slope · ' type", VX, H - FOOT - 14, 13, '#5a7888');
   }
 
   private data(d: MonitorData): void {
