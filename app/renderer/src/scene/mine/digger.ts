@@ -2,6 +2,7 @@ import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { EX30, EX30_BUCKET_M3, isoControls, type Excavator30 } from './excavator30';
 import { HYD, HYD_FNS, Hydraulics, leverCurve, type HydFn, type HydLoads } from './hydraulics';
 import { SOILS } from './soil';
+import { PayloadScale } from './payload';
 import { ARM_JOINTS, ArmStatics, ExSensors } from './statics';
 import { boxesOverlap, IDLE, type Controls, type EngineState, type Obstacle, type World } from './vehicle';
 
@@ -167,6 +168,15 @@ export class Digger {
   readonly statics = new ArmStatics();
   /** The sensors: the links' inclinometers, the swing angle, the upper's pitch and roll. */
   readonly sensors = new ExSensors();
+  /** The payload scale (block E3): each bucket weighed on the lift, the truck's total. */
+  readonly scale = new PayloadScale();
+  /** What the scale did, since the mine last looked (weighed, thrown out, an empty bucket). */
+  readonly scaleEvents: Array<'weighed' | 'void' | 'empty'> = [];
+  /** The boom's actual speed (rad/s) and angular acceleration (rad/s^2), smoothed. */
+  boomVel = 0;
+  boomAcc = 0;
+  private boomWas = NaN;
+  private velWas = 0;
   /** The ground's push on the teeth this step (kN, world): digging, or holding the arm against it. */
   readonly toothForce = new Vector3();
   /** Pressing the arm on the ground has lifted the machine onto an edge of its tracks (the push is all it can take). */
@@ -215,6 +225,8 @@ export class Digger {
   }
 
   place(x: number, z: number, yaw: number, w: World): void {
+    this.boomWas = NaN;
+    this.boomVel = this.boomAcc = this.velWas = 0;
     this.x = x;
     this.z = z;
     this.yaw = yaw;
@@ -537,6 +549,18 @@ export class Digger {
       this.lifting = lo < 0.999;
     }
     this.sensors.read(model, dt);
+    // The boom's own motion (as the angle sensors see it), for the scale.
+    const k = 1 - Math.exp(-dt * 30);
+    const vel = Number.isFinite(this.boomWas) && dt > 0 ? (this.boom - this.boomWas) / dt : 0;
+    const acc = dt > 0 && Number.isFinite(this.boomWas) ? (vel - this.velWas) / dt : 0;
+    this.boomWas = this.boom;
+    this.velWas = vel;
+    this.boomVel += (vel - this.boomVel) * k;
+    this.boomAcc += (acc - this.boomAcc) * k;
+    if (this.engine === 'running') {
+      const ev = this.scale.step({ dt, statics: S, load: this.fillMass, boomRate: this.boomVel, boomAcc: this.boomAcc, inGround: this.grounded || this.cutRate > 0.05 });
+      if (ev && this.scaleEvents.length < 8) this.scaleEvents.push(ev);
+    }
   }
 
   /** The oil each function gets this step, signed (-1..1 of its full speed). */

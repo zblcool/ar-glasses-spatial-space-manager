@@ -500,6 +500,8 @@ export class MineScene {
   private gasHintAt = -10;
   private digHitAt = -10;
   private digLockAt = -10;
+  /** The most the bucket has held (m^3, loose) since it last emptied, -1 while it empties (for the payload scale: it adds a bucket when it empties into the truck). */
+  private digPeak = 0;
   /** Over the load chart / close to tipping (block E2), and when each was last said. */
   private digOver = false;
   private digTip = false;
@@ -754,6 +756,8 @@ export class MineScene {
     this.vehicle.place(0, 0, 0, this.world);
     this.truck.place(TRUCK_PARK.x, TRUCK_PARK.z, TRUCK_PARK.yaw, this.world);
     this.digger.place(DIG_PARK.x, DIG_PARK.z, DIG_PARK.yaw, this.world);
+    // The payload scale's target: the truck's rated payload (the loading drill sets its own).
+    this.digger.scale.target = ADT.rated;
     this.digger.pose(this.ex30);
     const v = this.vehicle;
     this.subject = { x: 0, y: 0, z: 0, yaw: 0, matrix: v.matrix, height: (x, z) => ground.drawnHeight(x, z) };
@@ -1506,6 +1510,8 @@ export class MineScene {
       g.mode = h.mode;
       g.autoIdle = h.autoIdle;
       g.range = h.range === 'hi' ? 'High' : 'Low';
+      const sc = this.digger.scale;
+      g.scale = `${sc.total.toFixed(1)} / ${sc.target} t`;
     }
     if (this.machine === 'truck') {
       const k = this.truck;
@@ -1541,6 +1547,7 @@ export class MineScene {
     mode: 'P',
     autoIdle: true,
     range: 'Low',
+    scale: '',
     body: 0,
     payload: 0,
     retarder: false,
@@ -1623,6 +1630,18 @@ export class MineScene {
         hydLoad: fin(d.statics.stab.hydraulic),
         ratedLoad: fin(d.statics.stab.rated),
         ratedBy: d.statics.stab.limit,
+        scaleStatus: d.scale.status,
+        scaleBucket: r(d.scale.bucket),
+        scaleLive: r(d.scale.live),
+        scalePending: d.scale.pending,
+        scaleTotal: r(d.scale.total),
+        scaleTarget: d.scale.target,
+        scalePasses: d.scale.passes,
+        scaleUnweighed: d.scale.unweighed,
+        scaleVoids: d.scale.voids,
+        scaleRemaining: r(d.scale.remaining),
+        scaleLast: d.scale.lastPass === null ? -1 : r(d.scale.lastPass),
+        scaleTare: r(d.scale.tare),
         overLoad: this.digOver,
         tipWarn: this.digTip,
         driving: this.input.driving,
@@ -1770,6 +1789,10 @@ export class MineScene {
       return;
     }
     if (this.machine === 'excavator' && this.digEvent(e)) return;
+    if (e === 'scaleZero' || e === 'scaleNext') {
+      this.onToast("The payload scale's keys (, and .) are the excavator's · ⇧M: the excavator");
+      return;
+    }
     // ⇧E / ⇧Q are the excavator's (its work mode, its auto-idle): the others take them as E / Q.
     if (e === 'workMode') e = 'gearUp';
     else if (e === 'autoIdle') e = 'gearDown';
@@ -1967,6 +1990,21 @@ export class MineScene {
         h.mode = h.mode === 'P' ? 'S' : h.mode === 'S' ? 'E' : 'P';
         const m = MODES[h.mode];
         this.onToast(`Work mode ${m.label}: ${m.rpm} rpm, ${Math.round(m.power * 100)}% of the engine's power to the pumps · ⇧E: next`);
+        return true;
+      }
+      case 'scaleZero': {
+        // , : zero (tare) the payload scale on the empty bucket's last weighing.
+        const sc = d.scale;
+        if (d.fill > 0.05) this.onToast('Scale: empty the bucket first, lift it steadily (it weighs it on the lift), then , to zero');
+        else if (sc.zero()) this.onToast(`Scale zeroed: the empty bucket read ${sc.tare.toFixed(2)} t, now 0.00 t`);
+        else this.onToast('Scale: lift the empty bucket steadily first (it weighs it on the lift), then , to zero');
+        return true;
+      }
+      case 'scaleNext': {
+        // . : the next truck: the total cleared.
+        const was = d.scale.total;
+        d.scale.clear(this.digLoad.active ? LOAD_TARGET : ADT.rated);
+        this.onToast(`Scale: next truck · the last one had ${was.toFixed(1)} t · target ${d.scale.target} t`);
         return true;
       }
       case 'autoIdle': {
@@ -2411,6 +2449,7 @@ export class MineScene {
     this.truckLeft = this.t;
     this.digPourTo = '';
     this.digLoad.start(this.t, d.bumps);
+    d.scale.clear(LOAD_TARGET);
     this.digLoadShown = -100;
     this.onToast(`Loading drill: dig ahead, swing left to the truck, load it to ${LOAD_TARGET} t · full passes, no knocks, keep it even`);
   }
@@ -2819,6 +2858,23 @@ export class MineScene {
       }
       this.digOver = over;
       this.digTip = tip;
+      // The payload scale (block E3): what it weighed, and each bucket tipped into the truck added to its total.
+      for (const ev of d.scaleEvents.splice(0)) {
+        if (ev === 'void')
+          this.onToast(`Weighing void: ${d.scale.why === 'jerk' ? 'the boom jerked' : 'the lift stopped short'} · lift steadily through a metre or so to weigh the bucket`);
+      }
+      // Emptied: what is left in it under a sixth of the most it held since it last emptied (a little sticks);
+      // then it waits for the last of it to go before it counts what goes in next.
+      if (this.digPeak < 0) {
+        if (d.fill < 0.05) this.digPeak = 0;
+      } else this.digPeak = Math.max(this.digPeak, d.fill);
+      if (this.digPeak > 0.15 && d.fill < Math.max(0.05, this.digPeak / 6)) {
+        this.digPeak = -1;
+        const sc = d.scale;
+        const res = sc.emptied(this.digPourTo === 'truck');
+        if (res === 'added' && sc.remaining <= 0.05) this.onToast(`Scale: the truck is at its target · ${sc.total.toFixed(1)} t in ${sc.passes} passes · . for the next truck`);
+        else if (res === 'unweighed') this.onToast('Scale: that bucket went in unweighed (lift steadily to weigh it): the total is short of the load');
+      }
       if (d.lockedTry && t - this.digLockAt > 5) {
         this.digLockAt = t;
         this.onToast(`The safety lock lever is up: nothing moves · ${this.input.source === 'pad' ? 'LB' : 'Q'} lowers it`);
@@ -3558,6 +3614,18 @@ export class MineScene {
         if (d.blocked === 'truck') lines.push({ text: "Bucket on the truck's side: lift it clear, then swing over the body", colour: '#ffb21a' });
         else if (d.blocked === 'ground') lines.push({ text: full ? 'Bucket full: curl it in, lift, swing to the truck or the pile' : 'Too hard for the bucket here: dig elsewhere, or rip it first', colour: '#ffb21a' });
         else if (this.digPourTo === 'truck' && d.fill < 0.05) lines.push({ text: `Into the truck: payload ${this.truck.payload.toFixed(1)} t`, colour: '#41f0ff' });
+        // The payload scale: the bucket weighed on the lift, the truck's total, what is still to go, the last pass.
+        const sc = d.scale;
+        if (sc.status !== 'idle' || sc.total > 0 || sc.unweighed > 0) {
+          const now = sc.status === 'weighing' ? `weighing… ${Math.max(0, sc.live).toFixed(2)} t` : sc.status === 'void' ? 'bucket not weighed' : sc.pending ? `bucket ${sc.bucket.toFixed(2)} t` : 'bucket —';
+          const go = sc.remaining > 0.05 ? `${sc.remaining.toFixed(1)} t to go` : sc.remaining < -0.05 ? `${(-sc.remaining).toFixed(1)} t over` : 'at target';
+          lines.push({
+            text: `Scale: ${now} · truck ${sc.total.toFixed(1)} of ${sc.target} t, ${sc.passes} pass${sc.passes === 1 ? '' : 'es'}${sc.unweighed ? ` (+${sc.unweighed} unweighed)` : ''} · ${go}`,
+            colour: sc.status === 'void' ? '#ffb21a' : '#9fe8ff',
+          });
+          const lp = sc.lastPass;
+          if (lp !== null) lines.push({ text: `Last pass: ${lp.toFixed(1)} t (${Math.round((100 * lp) / Math.max(0.1, sc.mean))}% of a bucket)`, colour: '#41f0ff' });
+        }
       }
       const L = this.digLoad;
       if (L.active) {

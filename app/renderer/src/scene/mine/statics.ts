@@ -109,6 +109,16 @@ export class ArmStatics {
   private readonly t1 = v();
   private readonly t2 = v();
   private readonly moments: Record<ArmJoint, number> = { boom: 0, stick: 0, bucket: 0 };
+  /**
+   * About the boom's foot pin (for the payload scale, block E3): the moment of everything it holds (kN m,
+   * the weights' sense: - holds it down), the moment of 1 t more in the bucket (kN m per t), and the arm's
+   * moment of inertia, the load's in it (t m^2: kN m per rad/s^2 of the boom's angular acceleration), and
+   * the load's lever squared (m^2: its inertia per tonne).
+   */
+  boomMoment = 0;
+  perTonne = 0;
+  boomInertia = 0;
+  loadR2 = 0;
 
   /**
    * Work it out for the model as it is posed: `load` t in the bucket (its centre with the bucket's), `tooth` the
@@ -182,6 +192,12 @@ export class ArmStatics {
       c.rod = Math.max(0, -c.force) / ar.rod / 100;
       this.moments[j] = M;
     }
+    this.boomMoment = this.moments.boom;
+    this.perTonne = moment(P.boom, A.boom, C.load, W(1));
+    let I = 0;
+    for (const [at, t] of beyond.boom) I += t * this.t1.subVectors(at, P.boom).cross(A.boom).lengthSq();
+    this.boomInertia = I;
+    this.loadR2 = this.t1.subVectors(C.load, P.boom).cross(A.boom).lengthSq();
     this.stability(m, load, tooth);
     // The hydraulic capacity at the bucket's pin: what more the boom's and the stick's cylinders hold at the
     // relief, each against the moment it holds now (a load at the pin adds its weight × the pin's reach out from the joint).

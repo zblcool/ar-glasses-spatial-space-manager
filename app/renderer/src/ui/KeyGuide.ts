@@ -35,6 +35,8 @@ export interface GuideState {
   mode: string;
   autoIdle: boolean;
   range: string;
+  /** The excavator's payload scale: this truck's total and target (t). */
+  scale: string;
   body: number;
   payload: number;
   /** The truck's retarder is on. */
@@ -117,6 +119,8 @@ const COLUMNS: Section[][] = [
         { keys: ['E'], codes: ['KeyE'], label: 'Travel speed', pad: 'RB', value: (s) => s.range },
         { keys: ['⇧E'], codes: [''], label: 'Work mode P · S · E', pad: '', value: (s) => s.mode },
         { keys: ['⇧Q'], codes: [''], label: 'Auto-idle', pad: '', value: (s) => onOff(s.autoIdle) },
+        { keys: [','], codes: ['Comma'], label: 'Scale: zero (bucket empty)', pad: '' },
+        { keys: ['.'], codes: ['Period'], label: 'Scale: next truck', pad: '', value: (s) => s.scale },
         { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: (s) => MACHINE_NAME[s.machine] },
         { keys: ['⌫'], codes: ['Backspace'], label: 'Back to its stand', pad: 'Back' },
         { keys: ['⇧N'], codes: [''], label: 'Sound on / off', pad: '' },

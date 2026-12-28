@@ -470,7 +470,11 @@ export async function excavator(page, r) {
       if (p === 2) during = mine.gs.card.lines.map((l) => l.text);
     }
     const after = mine.menuItems().find((i) => i.id === 'digload');
-    return { setup, during, res: mine.digLoad.result, active: mine.digLoad.active, card: mine.gs.card.lines.map((l) => l.text), best: after.value, payload: k.payload };
+    // The payload scale weighed each bucket on the way (not zeroed: it reads the calibration bucket's difference heavy, each bucket).
+    const { CAL_BUCKET_ERR } = await import('/src/scene/mine/payload.ts');
+    const sc = d.scale;
+    const scale = { passes: sc.passes, unweighed: sc.unweighed, voids: sc.voids, total: +sc.total.toFixed(3), tare: sc.tare, cal: CAL_BUCKET_ERR };
+    return { scale, setup, during, res: mine.digLoad.result, active: mine.digLoad.active, card: mine.gs.card.lines.map((l) => l.text), best: after.value, payload: k.payload };
   });
   r.check(
     load.setup.row && load.setup.active && load.setup.machine === 'excavator' && Math.abs(load.setup.reach - 6.3) < 0.2 && Math.abs(load.setup.bearing - 90) < 3 && load.setup.payload === 0,
@@ -483,6 +487,13 @@ export async function excavator(page, r) {
     !load.active && res && res.payload >= 19.9 && res.passes >= 9 && res.passes <= 12 && res.fill > 0.9 && res.bumps === 0 && res.score >= 85 && load.card.some((l) => /Truck loaded: .* score \d+\/100/.test(l)) && /^Best \d+/.test(load.best),
     `loaded to ${res?.payload} t in ${res?.passes} full passes (${Math.round((res?.fill ?? 0) * 100)}%), ${res?.cycle} s a cycle, no knocks, the load ${res?.along} m along and ${res?.across} m across the middle: ${res?.score}/100, on the card and the menu (${load.best})`,
     J({ res, card: load.card, best: load.best }),
+  );
+  const W = load.scale;
+  const scaleErr = (W.total - W.passes * W.cal - load.payload) / load.payload;
+  r.check(
+    res && W.passes === res.passes && W.unweighed === 0 && W.tare === 0 && Math.abs(scaleErr) < 0.02,
+    `the payload scale weighed every one of the ${W.passes} buckets on the lift: ${W.total.toFixed(1)} t, against the truck's own ${load.payload.toFixed(1)} t (not zeroed, ${W.cal} t a bucket heavy; less that, ${(scaleErr * 100).toFixed(1)}%)`,
+    J({ W, payload: load.payload }),
   );
   // The score's parts: the same truck loaded badly (half buckets, a minute a cycle, two knocks, half a cube
   // dropped beside it, the load at its tail) against well.

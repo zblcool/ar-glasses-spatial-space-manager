@@ -30,6 +30,8 @@ export type DriveEvent =
   | 'parked'
   /** ⇧E: the excavator's work mode (P / S / E); ⇧Q: its auto-idle. The other machines take them as E / Q. */
   | 'workMode'
+  | 'scaleZero'
+  | 'scaleNext'
   | 'autoIdle'
   /** The walk-around's report on the checkpoint just looked at (1 / 2, while one awaits it). */
   | 'walkOk'
@@ -80,6 +82,8 @@ const DRIVE_KEYS = new Set([
   'KeyF',
   'KeyX',
   'KeyC',
+  'Comma',
+  'Period',
   'Space',
   'ArrowUp',
   'ArrowDown',
@@ -306,6 +310,10 @@ export class DriveInput {
         return 'horn';
       case 'KeyC':
         return 'belt';
+      case 'Comma':
+        return 'scaleZero';
+      case 'Period':
+        return 'scaleNext';
       case 'KeyX':
         this.shiftHeld = e.shiftKey;
         return 'grade';
