@@ -2,6 +2,7 @@ import { CylinderGeometry, DoubleSide, Group, Mesh, MeshBasicMaterial, MeshStand
 import { canvasTexture, makeCanvas } from '../../ui/canvasKit';
 import { AiHauler, rearAxle, type Path } from './aitruck';
 import { GradeMarks, type GradeTarget } from './grade';
+import { slopeBank, SLOPE } from './slope';
 import { ADT, type Hauler } from './hauler';
 import type { Kit } from './materials';
 import type { Sculpted } from './ground';
@@ -27,6 +28,8 @@ import type { Obstacle, World } from './vehicle';
  *  - The bench's own safety berm (terrain.ts: the windrow behind every crest) keeps the trucks' way out off the edge.
  *  - A stretch of trench to dig (block E10), staked out from a benchmark hub: rest the teeth by the hub and X takes
  *    the design (grade.ts). A spoil area marked out on the other side of it from the stakes.
+ *  - A bank of fill east of the bays (block E12), against the foot of the face: pushed up by a dozer and left
+ *    proud of its batter for the excavator to trim (slope.ts), its benchmark hub at the batter's toe.
  */
 export const FACE = {
   /** The excavator's slew centre and heading (facing +Z, the face). */
@@ -58,6 +61,8 @@ export const FACE = {
   trench: { x: -24, z: -30.5, dir: [-1, 0] as [number, number], depth: 1.5, slope: 0 },
   /** The spoil area (x0, x1, z0, z1). */
   spoil: { x0: -34, x1: -22, z0: -38.5, z1: -33.5 },
+  /** The bank to trim: its benchmark hub (the batter's toe, on its middle line), the way the batter rises, its slope (%). */
+  slope: { x: 28, z: -29, dir: [0, 1] as [number, number], depth: 0, slope: 50 },
   /** The payload each truck is loaded to (t: the middle of the class's band). */
   target: 38,
   /** A truck's round trip, from pulling out loaded to being back at the hold point empty (s). */
@@ -115,6 +120,9 @@ export class FaceSite {
   /** The design trench's stakes (until X takes it into the guidance), and the target itself. */
   readonly marks = new GradeMarks();
   design: GradeTarget | null = null;
+  /** The bank's batter (block E12): its stakes and its design. */
+  readonly slopeMarks = new GradeMarks();
+  slope: GradeTarget | null = null;
   /** Counts: calls answered, trucks sent off, and the last one's payload (t). */
   calls = 0;
   sent = 0;
@@ -145,7 +153,7 @@ export class FaceSite {
       return { ai, fleet: f, state: 'away' as FaceState, bay: 0 as const, timer: 0, stopX: FACE.hold, body: ai.model.group.getObjectByName('adt-body') ?? null };
     });
     this.props.name = 'work-face-props';
-    this.group.add(this.props, this.marks.group);
+    this.group.add(this.props, this.marks.group, this.slopeMarks.group);
     // The big rocks.
     const rockMat = new MeshStandardMaterial({ color: '#9a8e80', roughness: 0.95, vertexColors: true });
     FACE.rocks.forEach(([x, z, r], i) => {
@@ -232,6 +240,17 @@ export class FaceSite {
     const T = FACE.trench;
     const S = FACE.spoil;
     ground.sculpt(Math.min(T.x - 12, S.x0) - 1, S.z0 - 1, Math.max(T.x + 3, S.x1) + 1, T.z + 4, (_x, _z, base) => (base > F + 0.6 ? null : { firm: base, loose: 0, soil: SOIL }));
+    // The bank of fill against the face's foot, its batter left proud and a little rough by the dozer that pushed it up; earth in front of it.
+    const B = FACE.slope;
+    const D: GradeTarget = { kind: 'slope', bm: [B.x, F, B.z], dir: [B.dir[0], B.dir[1]], depth: B.depth, slope: B.slope };
+    const w = SLOPE.width + 4;
+    const far = SLOPE.top + SLOPE.crest + 4;
+    const n2 = new Simplex(31);
+    ground.sculpt(B.x - w, B.z - 3, B.x + w, B.z + far, (x, z, base) => {
+      const y = slopeBank(D, x, z, 0.08 * n2.noise(x * 0.7, z * 0.7));
+      if (y <= base + 0.02 && base > F + 0.3) return null;
+      return { firm: Math.max(base, y), loose: 0, soil: SOIL };
+    });
   }
 
   /** The design trench staked out (its hub flush with the ground: rest the teeth beside it). */
@@ -241,6 +260,11 @@ export class FaceSite {
     this.marks.build(this.design, h, [FACE.stand.x, FACE.stand.z]);
     this.marks.drape(h);
     this.marks.group.visible = true;
+    const B = FACE.slope;
+    this.slope = { kind: 'slope', bm: [B.x, h(B.x, B.z), B.z], dir: [B.dir[0], B.dir[1]], depth: B.depth, slope: B.slope };
+    this.slopeMarks.build(this.slope, h, [B.x, B.z - SLOPE.back]);
+    this.slopeMarks.drape(h);
+    this.slopeMarks.group.visible = true;
   }
 
   /** The spoil area's corner cones and its board; the hold point's board. */

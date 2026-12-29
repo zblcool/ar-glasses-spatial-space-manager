@@ -366,7 +366,7 @@ export async function face(page, r) {
   );
   await press(page, 'Shift+X');
   const cleared = await page.evaluate(() => ({ toasts: window.__toasts.splice(0), set: window.__vow.mine.state().gradeSet, shown: window.__vow.mine.state().faceDesignShown }));
-  r.check(!cleared.set && cleared.shown && cleared.toasts.some((x) => /^Grade target cleared.*the trench's hub: its design/.test(x)), '⇧X: the target cleared, the design\'s stakes back by the trench', J(cleared));
+  r.check(!cleared.set && cleared.shown && cleared.toasts.some((x) => /^Grade target cleared.*the trench's or the batter's hub: its design/.test(x)), '⇧X: the target cleared, the designs\' stakes back by the trench and the bank', J(cleared));
 
   // Back to free work: the face packed up, its trucks gone; the menu no longer says "Now".
   const stop = await page.evaluate(() => {

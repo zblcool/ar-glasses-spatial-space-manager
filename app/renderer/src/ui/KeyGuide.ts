@@ -117,6 +117,7 @@ const COLUMNS: Section[][] = [
         { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Swing left / right · turn', pad: 'L stick ↔', drive: true },
         { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Boom up / down', pad: 'R stick ↓ ↑', drive: true },
         { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Bucket curl / dump', pad: 'R stick ↔', drive: true },
+        { keys: ['⇧Enter'], codes: [''], label: 'Engine off (the key)', pad: 'Start held' },
         { keys: ['Q'], codes: ['KeyQ'], label: 'Safety lock lever', pad: 'LB', value: (s) => (s.lock ? 'Locked' : 'Down') },
         { keys: ['E'], codes: ['KeyE'], label: 'Travel speed', pad: 'RB', value: (s) => s.range },
         { keys: ['⇧E'], codes: [''], label: 'Work mode P · S · E', pad: '', value: (s) => s.mode },

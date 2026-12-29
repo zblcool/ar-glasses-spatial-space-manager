@@ -1,4 +1,5 @@
 import { gradeBottom, gradeFrame, type GradeTarget } from './grade';
+import { SLOPE, slopeStand, surveySlope, type SlopeSurvey } from './slope';
 import { surveyTrench, TRENCH, trenchStand, trenchStations, trenchTopHalf, type TrenchGround, type TrenchSurvey } from './trench';
 
 /**
@@ -26,8 +27,15 @@ import { surveyTrench, TRENCH, trenchStand, trenchStations, trenchTopHalf, type 
  *      bucket and no wider than the design), the spoil (in its area, a metre back from the edge), a wall
  *      fallen in, the time;
  *   7. backfill over the pipe the crew lays in it: the first of the fill placed low over the pipe, not
- *      dropped on it, filled back to the ground and not heaped, tracked over to settle it.
- * Later blocks add the stages that follow (trimming a slope, shutting down).
+ *      dropped on it, filled back to the ground and not heaped, tracked over to settle it;
+ *   8. trim the batter (block E12, slope.ts): over to the bank of fill east of the bays, set up facing it, its
+ *      design taken from the hub at its toe (X), its face trimmed to grade and not under it, the trimmings
+ *      taken away from its toe; scored on the face (on grade, left high, over-cut) and the time;
+ *   9. park and shut down: a blast of the horn, travel to the parking mark (level ground, clear of the face
+ *      and the trucks' way), the bucket down on the ground, the safety lock lever up, idled to cool (the
+ *      turbocharger: the manuals ask for a few minutes at low idle after work; shortened here), then the
+ *      engine off. Scored on what was done before the key was turned.
+ * At the end, the shift's report (`ExShift.report`): each stage's score, its time and every point off.
  *
  * The figures are the class's operating manuals' and site rules', commonly: warm the hydraulic oil to about
  * 20 °C before full work (a few minutes at low idle first; here shortened), travel with the sprockets at the
@@ -61,6 +69,9 @@ export const SHIFT = {
   level: (3 * Math.PI) / 180,
   hold: 3,
 };
+
+/** Shutting down (block E12): parked on the mark within (m); the bucket down, its teeth under this over the ground (m); idled this long (s); the engine off this long (s) before the stage ends. */
+export const SHUT = { park: 2, bucket: 0.25, cool: 30, off: 2 };
 
 /**
  * Loading the trucks (block E11). The band is the usual dispatch rule for a payload scale (within 5 % of the
@@ -132,15 +143,16 @@ export interface ShiftFrame {
   pad: boolean;
   /** The teeth (world, m). */
   teeth: [number, number, number];
-  /** The grade guidance: its target taken from the work face's trench hub; tracked or turned since its benchmark. */
-  grade: { hub: boolean; moved: boolean };
+  /** The grade guidance: its target taken from the work face's trench hub, or from the bank's (its batter); tracked or turned since its benchmark. */
+  grade: { hub: boolean; slope: boolean; moved: boolean };
   /** Soil let go onto the ground this frame: where (the bucket's mouth) and how much (m^3 loose). */
   pours: Array<{ x: number; y: number; z: number; vol: number }>;
   /** Cut faces fallen in so far (m^3, a running total). */
   fell: number;
-  /** The work face's design trench and the ground, for the trench's stages (null away from the face). */
+  /** The work face's design trench and the ground, for the trench's stages (null away from the face); the bank's batter (block E12). */
   design: GradeTarget | null;
   ground: TrenchGround | null;
+  slope: GradeTarget | null;
   /** The work face's loading (block E11). */
   load: ShiftLoad;
 }
@@ -194,6 +206,8 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 export abstract class ShiftStage {
   abstract readonly id: string;
   abstract readonly title: string;
+  /** A word for it (the report's summary line). */
+  abstract readonly short: string;
   /** What to do, said as the stage starts. */
   abstract readonly brief: string;
   readonly checks: ShiftCheck[] = [];
@@ -258,6 +272,7 @@ export abstract class ShiftStage {
 /** 1. The walk-around, scored as the walk-around scores itself. */
 class WalkStage extends ShiftStage {
   readonly id = 'walk';
+  readonly short = 'Walk-around';
   readonly title = 'Pre-start walk-around';
   readonly brief = 'engine off, round the machine on foot: look at each ring until it fills, then 1 OK or 2 fault · J / L go round';
   private skipped = false;
@@ -311,6 +326,7 @@ const MOTIONS: Array<{ j: 'boom' | 'stick' | 'bucket' | 'swing'; sign: 1 | -1; n
 /** 2. Into the seat, start it, idle it, warm the oil, try each motion. */
 class StartStage extends ShiftStage {
   readonly id = 'start';
+  readonly short = 'Start';
   readonly title = 'Start and warm up';
   readonly brief = `into the seat, belt on, start it with the safety lock lever up and idle it ${SHIFT.idle} s; warm the oil to ${SHIFT.warmTo} °C (hold the bucket curled against its stop, a few seconds at a time); then try each motion slowly, both ways`;
   /** How far each motion has gone (rad), the joints last frame, how long the engine has run (s). */
@@ -386,6 +402,7 @@ class StartStage extends ShiftStage {
 /** 3. To the face: horn, sprockets behind, low range, bucket low, nothing hit. */
 class TravelStage extends ShiftStage {
   readonly id = 'travel';
+  readonly short = 'Travel';
   readonly title = 'Travel to the work face';
   readonly brief = 'a blast of the horn, then travel (R) to the mark at the face: the drive sprockets behind you, low range, the bucket carried low (0.3 to 1 m), nothing hit';
   /** Distance travelled (m): in all, with the sprockets leading or the cab the wrong way, in high range, the bucket too high or dragging. */
@@ -477,6 +494,7 @@ class TravelStage extends ShiftStage {
 /** 4. On the mark, square to the face, sprockets at the back, level, stopped. */
 class SetupStage extends ShiftStage {
   readonly id = 'setup';
+  readonly short = 'Set-up';
   readonly title = 'Set up at the face';
   readonly brief = 'on the mark, the tracks square to the face with the drive sprockets at the back, standing level, then stop';
   private held = 0;
@@ -552,6 +570,7 @@ function inTrench(t: GradeTarget, x: number, z: number): boolean {
 /** 5. Three trucks loaded to their target on the scale, weighed, clear of the cabs, clean; the bays cleaned after. */
 class LoadStage extends ShiftStage {
   readonly id = 'load';
+  readonly short = 'Loading';
   readonly title = 'Load three trucks';
   readonly brief: string;
   /** The trucks sent off (fleet, payload); the buckets in (when, which truck, share of a full one); those unweighed. */
@@ -706,6 +725,7 @@ class LoadStage extends ShiftStage {
 /** 5. The trench (block E10): a stretch of the design trench dug to grade on the guidance, its spoil in its area. */
 class TrenchStage extends ShiftStage {
   readonly id = 'trench';
+  readonly short = 'Trench';
   readonly title = 'Dig the trench to grade';
   readonly brief = `over to the trench west of the face: set up on its line behind the hub (the outline on the ground), the teeth on the hub and X takes its design; dig the first ${TRENCH.to - TRENCH.from} m of it to grade on the guidance, the spoil in the coned area, ${TRENCH.edge} m back from the edge at least`;
   survey: TrenchSurvey | null = null;
@@ -815,6 +835,7 @@ class TrenchStage extends ShiftStage {
 /** 6. The backfill (block E10): over the pipe laid in the trench, placed and not dropped, filled back, tracked over. */
 class BackfillStage extends ShiftStage {
   readonly id = 'backfill';
+  readonly short = 'Backfill';
   readonly title = 'Backfill over the pipe';
   readonly brief = `the crew has laid the pipe: the spoil back over it, the first of it placed low over the pipe (the bucket under ${TRENCH.drop} m above it), not dropped; the trench filled back to the ground, not heaped; then tracked over to settle it`;
   survey: TrenchSurvey | null = null;
@@ -900,9 +921,181 @@ class BackfillStage extends ShiftStage {
     return 'Stop the tracks: done';
   }
 }
+/** 8. The batter (block E12): the bank's face trimmed to its design slope on the guidance, the trimmings off its toe. */
+class SlopeStage extends ShiftStage {
+  readonly id = 'slope';
+  readonly short = 'Batter';
+  readonly title = 'Trim the batter';
+  readonly brief = `over to the bank east of the bays: set up facing it on its middle line, the teeth on the hub at its toe and X takes its design (a batter of 1 up for 2 across); trim its face to grade (±${SLOPE.tol * 100} cm) and not under it, the trimmings taken away from its toe`;
+  survey: SlopeSurvey | null = null;
+  private surveyed = -1;
+  private lined = false;
+  private benched = false;
+  private off = 0;
+  private skew = 0;
+  private wrongEnd = false;
+  private up = 0;
+
+  constructor() {
+    super();
+    this.checks.push(
+      { id: 'line', label: 'Set up facing it, on its middle line', done: false },
+      { id: 'bm', label: 'Its design from the hub at its toe (X)', done: false },
+      { id: 'grade', label: `The face trimmed to grade (±${SLOPE.tol * 100} cm)`, done: false },
+      { id: 'toe', label: 'The trimmings cleared from its toe', done: false },
+    );
+  }
+
+  update(f: ShiftFrame): boolean {
+    const D = f.slope;
+    const G = f.ground;
+    if (!D || !G) return false;
+    const st = slopeStand(D);
+    this.off = Math.hypot(f.x - st.x, f.z - st.z);
+    const e = wrap(f.yaw - st.yaw);
+    this.skew = Math.abs(wrap(2 * e) / 2);
+    this.wrongEnd = Math.cos(e) < 0;
+    if (!this.lined) this.lined = this.off <= SLOPE.spot && this.skew <= SHIFT.square && !this.wrongEnd && f.track < 0.02;
+    const line = this.check('line');
+    line.done = this.lined;
+    line.note = this.lined ? undefined : `${this.off.toFixed(1)} m`;
+    const bm = this.check('bm');
+    bm.done = f.grade.slope && !f.grade.moved;
+    bm.note = f.grade.slope && f.grade.moved ? 'moved: touch the hub again' : undefined;
+    if (bm.done) this.benched = true;
+    if (!this.survey || f.t - this.surveyed >= 0.5) {
+      this.survey = surveySlope(D, G);
+      this.surveyed = f.t;
+    }
+    const S = this.survey;
+    const gr = this.check('grade');
+    gr.done = S.trimmed >= SLOPE.trimmed;
+    gr.note = `${Math.round(S.trimmed * 100)}% trimmed${gr.done ? '' : ` · ${S.left.toFixed(1)} m³ to go`}${S.low ? ` · ${S.low} under` : ''}`;
+    const toe = this.check('toe');
+    toe.done = gr.done && S.toe <= SLOPE.toeLeft;
+    toe.note = S.toe > 0.05 ? `${S.toe.toFixed(1)} m³ at it` : undefined;
+    // Done once it is trimmed, its toe clear, and the bucket lifted clear of it a moment.
+    const clear = f.teeth[1] > G.surface(f.teeth[0], f.teeth[2]) + 0.3;
+    this.up = toe.done && clear ? this.up + f.dt : 0;
+    return this.up >= 2;
+  }
+
+  protected settle(f: ShiftFrame): void {
+    if (!f.slope || !f.ground) return;
+    const S = (this.survey = surveySlope(f.slope, f.ground));
+    if (!this.benched) this.take('bm', "Trimmed without the batter's design from its hub (X)", 15);
+    if (S.low) this.take('under', `Cut under the batter: ${S.low} of ${S.n} readings more than ${SLOPE.tol * 100} cm under (worst ${Math.round(S.worstLow * 100)} cm)`, (40 * S.low) / S.n + (S.worstLow > 0.25 ? 5 : 0), 25);
+    if (S.high) this.take('high', `Left high: ${S.high} of ${S.n} readings (worst ${Math.round(S.worstHigh * 100)} cm)`, (30 * S.high) / S.n, 15);
+    const el = f.t - this.startT;
+    if (el > SLOPE.par) this.take('time', `Took ${mmss(el)} (par ${mmss(SLOPE.par)})`, (2 * (el - SLOPE.par)) / 60, 15);
+  }
+
+  hint(f: ShiftFrame): string {
+    if (!f.slope) return 'The bank is east of the bays, against the foot of the face';
+    if (!this.lined) {
+      if (this.off <= SLOPE.spot && this.wrongEnd) return 'Facing the wrong way: the idlers towards the bank, the sprockets behind';
+      if (this.off <= SLOPE.spot && this.skew > SHIFT.square) return `${(this.skew * DEG).toFixed(1)}° off square to it: turn a little (A / D)`;
+      if (this.off <= SLOPE.spot) return 'Stop the tracks on the mark';
+      return `To the bank: ${this.off.toFixed(1)} m to its set-up mark, on its middle line, facing it`;
+    }
+    if (!this.check('bm').done) return f.grade.slope ? 'Moved since the benchmark: the teeth on the hub again, X' : "The teeth on the batter's hub (the blue top at its toe), then X";
+    const S = this.survey;
+    if (S && !this.check('grade').done) {
+      const under = S.low ? ' · under the design in places: no deeper there (loose soil tipped back slips off)' : '';
+      return `Trim it: ${Math.round((1 - S.trimmed) * 100)}% still high, ${S.left.toFixed(1)} m³ · draw the bucket up the face on the light bar${under}`;
+    }
+    if (S && S.toe > SLOPE.toeLeft) return `The trimmings at its toe: ${S.toe.toFixed(1)} m³ · bucket them away, clear of it`;
+    return 'Trimmed: lift the bucket clear';
+  }
+}
+
+/** 9. Park and shut down (block E12): on the parking mark, the bucket down, the lever up, idled to cool, the engine off. */
+class ShutdownStage extends ShiftStage {
+  readonly id = 'shutdown';
+  readonly short = 'Shutdown';
+  readonly title = 'Park and shut down';
+  readonly brief = `a blast of the horn, then travel to the parking mark east of the face (level, clear of the face and the trucks' way); the bucket down on the ground, the safety lock lever up, idle it ${SHUT.cool} s with the levers still to cool it, then the engine off (⇧Enter; on a pad, hold Start)`;
+  private horned = false;
+  private movedOff = false;
+  /** Idled with the levers still (s, since they last moved). */
+  cool = 0;
+  private offAt = -1;
+  /** As it was when the engine was turned off. */
+  private at: { dist: number; up: number; locked: boolean; cool: number } | null = null;
+  private dist = 0;
+
+  constructor() {
+    super();
+    this.checks.push(
+      { id: 'park', label: 'On the parking mark, stopped', done: false },
+      { id: 'bucket', label: 'The bucket down on the ground', done: false },
+      { id: 'lock', label: 'The safety lock lever up', done: false },
+      { id: 'cool', label: `Idled ${SHUT.cool} s to cool it, the levers still`, done: false },
+      { id: 'off', label: 'The engine off', done: false },
+    );
+  }
+
+  update(f: ShiftFrame): boolean {
+    const P = SHIFT.park;
+    this.dist = Math.hypot(f.x - P.x, f.z - P.z);
+    if (f.horn) this.horned = true;
+    if (!this.horned && !this.movedOff && f.track > 0.05) {
+      this.movedOff = true;
+      this.take('horn', 'Moved off without a blast of the horn', 5);
+    }
+    const running = f.engine !== 'off';
+    const L = f.lever;
+    const still = Math.max(Math.abs(L.boom), Math.abs(L.stick), Math.abs(L.bucket), Math.abs(L.swing), Math.abs(L.left), Math.abs(L.right)) < 0.05 && f.track < 0.02;
+    if (running) this.cool = still ? this.cool + f.dt : 0;
+    const park = this.check('park');
+    park.done = this.dist <= SHUT.park && f.track < 0.02;
+    park.note = park.done ? undefined : `${this.dist.toFixed(1)} m`;
+    const b = this.check('bucket');
+    b.done = f.teethUp < SHUT.bucket;
+    b.note = b.done ? undefined : `${f.teethUp.toFixed(1)} m up`;
+    this.check('lock').done = f.locked;
+    const c = this.check('cool');
+    c.done = this.cool >= SHUT.cool;
+    c.note = c.done || !running ? undefined : `${Math.floor(this.cool)} s`;
+    const off = this.check('off');
+    if (!running && this.offAt < 0) {
+      this.offAt = f.t;
+      this.at = { dist: this.dist, up: f.teethUp, locked: f.locked, cool: this.cool };
+    } else if (running) {
+      // Started again: judged at the next turn of the key.
+      this.offAt = -1;
+      this.at = null;
+    }
+    off.done = !running;
+    return !running && f.t - this.offAt >= SHUT.off;
+  }
+
+  protected settle(_f: ShiftFrame): void {
+    const A = this.at;
+    if (!A) return;
+    if (A.dist > SHUT.park) this.take('park', `Shut down ${A.dist.toFixed(1)} m from the parking mark`, 10);
+    if (A.up >= SHUT.bucket) this.take('bucket', `Shut down with the bucket ${A.up.toFixed(1)} m up: lower it to the ground first`, 10);
+    if (!A.locked) this.take('lock', 'Shut down with the safety lock lever down', 10);
+    if (A.cool < SHUT.cool) this.take('cool', `Stopped after ${Math.floor(A.cool)} s at idle (${SHUT.cool} s to cool it)`, 15 * (1 - A.cool / SHUT.cool), 15);
+  }
+
+  hint(f: ShiftFrame): string {
+    const pad = f.pad;
+    if (f.engine === 'off') return 'Engine off: the shift is done';
+    if (!this.check('park').done) {
+      const go = `travel (R) to the parking mark: ${this.dist.toFixed(0)} m`;
+      if (this.dist > SHUT.park + 1) return this.horned ? `T${go.slice(1)}` : `A blast of the horn (${pad ? 'L3' : 'Space'}), then ${go}`;
+      return 'Stop the tracks on the mark';
+    }
+    if (!this.check('bucket').done) return 'Lower the bucket to the ground (the boom down)';
+    if (!this.check('lock').done) return `The safety lock lever up (${pad ? 'LB' : 'Q'})`;
+    if (!this.check('cool').done) return `Hands off the levers: idling to cool it · ${Math.floor(this.cool)} of ${SHUT.cool} s`;
+    return `The engine off: ${pad ? 'hold Start' : '⇧Enter'}`;
+  }
+}
 
 /** The stages a shift can have, in order (`ExShift.start` takes a run of them). */
-export const SHIFT_STAGES = ['walk', 'start', 'travel', 'setup', 'load', 'trench', 'backfill'] as const;
+export const SHIFT_STAGES = ['walk', 'start', 'travel', 'setup', 'load', 'trench', 'backfill', 'slope', 'shutdown'] as const;
 export type ShiftStageId = (typeof SHIFT_STAGES)[number];
 
 export interface ShiftStageView {
@@ -926,6 +1119,39 @@ export interface ShiftSnapshot {
   checks: ShiftCheck[];
   hint: string;
   marks: string[];
+  /** Once it is done: its report. */
+  report: ShiftReport | null;
+}
+
+/** The shift's report (block E12): each stage's score, how long it took and every point off; the whole. */
+export interface ShiftReport {
+  name: 'Shift' | 'Drill';
+  /** When it ended (ISO), how long it took (s), its score (the stages' mean). */
+  at: string;
+  secs: number;
+  score: number;
+  stages: Array<{ id: string; title: string; score: number; secs: number; marks: Array<{ text: string; pts: number }> }>;
+}
+
+/** The report as a page to keep or print (HTML): who, when, the score, a row a stage with its time and points off. */
+export function shiftReportHtml(r: ShiftReport, who: string): string {
+  const e = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const rows = r.stages
+    .map((s, i) => `<tr><td>${i + 1}. ${e(s.title)}</td><td class="n">${s.score}</td><td class="n">${mmss(s.secs)}</td><td>${s.marks.map((m) => `−${m.pts} ${e(m.text)}`).join('<br>') || '—'}</td></tr>`)
+    .join('');
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Excavator ${r.name.toLowerCase()} · ${e(who)}</title><style>body{font:14px system-ui,sans-serif;margin:24px;color:#111}table{border-collapse:collapse;width:100%}td,th{border:1px solid #bbb;padding:4px 8px;vertical-align:top;text-align:left}.n{text-align:right;white-space:nowrap}h1{font-size:20px}</style></head><body><h1>Excavator ${r.name.toLowerCase()}: ${r.score}/100</h1><p>${e(who)} · ended ${e(r.at.replace('T', ' ').slice(0, 16))} UTC · ${mmss(r.secs)} in all</p><table><tr><th>Stage</th><th>Score</th><th>Time</th><th>Points off</th></tr>${rows}</table></body></html>\n`;
+}
+
+/** The report as a spreadsheet's rows (CSV): a row a stage, a row a point off under it. */
+export function shiftReportCsv(r: ShiftReport): string {
+  const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  const rows = ['stage,score,time (s),points off,what'];
+  for (const s of r.stages) {
+    rows.push(`${q(s.title)},${s.score},${Math.round(s.secs)},,`);
+    for (const m of s.marks) rows.push(`${q(s.title)},,,${m.pts},${q(m.text)}`);
+  }
+  rows.push(`${q(`${r.name} (${r.at})`)},${r.score},${Math.round(r.secs)},,`);
+  return rows.join('\n') + '\n';
 }
 
 export class ExShift {
@@ -949,7 +1175,7 @@ export class ExShift {
     private readonly target = 38,
   ) {}
 
-  /** A shift: all its stages, or only those named (the drills: the loading; the trench and the backfill). */
+  /** A shift: all its stages, or only those named (the drills: the loading; the trench and the backfill; the batter and the shutdown). */
   start(t: number, only: readonly ShiftStageId[] = SHIFT_STAGES): void {
     const make: Record<ShiftStageId, () => ShiftStage> = {
       walk: () => new WalkStage(),
@@ -959,6 +1185,8 @@ export class ExShift {
       load: () => new LoadStage(this.target),
       trench: () => new TrenchStage(this.area),
       backfill: () => new BackfillStage(),
+      slope: () => new SlopeStage(),
+      shutdown: () => new ShutdownStage(),
     };
     this.stages = SHIFT_STAGES.filter((id) => only.includes(id)).map((id) => make[id]());
     this.name = this.stages.length === SHIFT_STAGES.length || this.stages[0]?.id === 'walk' ? 'Shift' : 'Drill';
@@ -1017,16 +1245,49 @@ export class ExShift {
     } else {
       this.endT = f.t;
       this.active = false;
-      this.onSay(`${done} · ${this.name} done: ${this.stages.map((x) => `${x.title.toLowerCase()} ${x.score}`).join(' · ')} · overall ${this.score}/100 · the face is yours: horn once for a truck`);
+      this.at = new Date().toISOString();
+      const after = this.stages[N - 1].id === 'shutdown' ? 'the report on the instructor\'s console' : 'the face is yours: horn once for a truck';
+      this.onSay(`${done} · ${this.name} done: ${this.stages.map((x) => `${x.title.toLowerCase()} ${x.score}`).join(' · ')} · overall ${this.score}/100 · ${after}`);
+      this.onDone(this.report()!);
     }
+  }
+
+  /** When it ended (ISO). */
+  private at = '';
+  /** The shift is done: its report. */
+  onDone: (r: ShiftReport) => void = () => {};
+
+  /** The report, once it is done (null before). */
+  report(): ShiftReport | null {
+    if (!this.finished) return null;
+    return {
+      name: this.name,
+      at: this.at,
+      secs: this.endT - this.startT,
+      score: this.score ?? 0,
+      stages: this.stages.map((s) => ({ id: s.id, title: s.title, score: s.score, secs: s.endT - s.startT, marks: s.deductions })),
+    };
   }
 
   /** The cab's card: the stage's goals, ticked, and what to do now (or, done, the stages' scores). */
   card(): { title: string; lines: Array<{ text: string; done?: boolean; colour?: string }> } {
     const N = this.stages.length;
     if (!this.active) {
-      const lines = this.stages.map((s) => ({ text: `${s.title}: ${s.score}/100${s.deductions[0] ? ` · −${s.deductions[0].pts} ${s.deductions[0].text.toLowerCase()}` : ''}`, colour: s.score >= 70 ? '#41f08a' : '#ffb21a' }));
-      return { title: `${this.name.toUpperCase()} DONE · ${this.score}/100`, lines };
+      const title = `${this.name.toUpperCase()} DONE · ${this.score}/100`;
+      if (this.stages.length <= 5) {
+        const lines = this.stages.map((s) => ({ text: `${s.title}: ${s.score}/100${s.deductions[0] ? ` · −${s.deductions[0].pts} ${s.deductions[0].text.toLowerCase()}` : ''}`, colour: s.score >= 70 ? '#41f08a' : '#ffb21a' }));
+        return { title, lines };
+      }
+      // A long one: its stages' scores three to a line, the biggest points off over it, where the report is.
+      const lines: Array<{ text: string; colour?: string }> = [];
+      for (let k = 0; k < this.stages.length; k += 3) {
+        const row = this.stages.slice(k, k + 3);
+        lines.push({ text: row.map((s) => `${s.short} ${s.score}`).join(' · '), colour: row.every((s) => s.score >= 70) ? '#41f08a' : '#ffb21a' });
+      }
+      const worst = this.stages.flatMap((s) => s.deductions.map((m) => ({ ...m, s: s.short }))).sort((a, b) => b.pts - a.pts).slice(0, Math.max(0, 5 - lines.length));
+      for (const m of worst) lines.push({ text: `−${m.pts} ${m.s}: ${m.text.charAt(0).toLowerCase()}${m.text.slice(1)}`, colour: '#ffb21a' });
+      lines.push({ text: `${mmss(this.endT - this.startT)} in all · the full report on the instructor's console (P)`, colour: '#41f0ff' });
+      return { title, lines };
     }
     const s = this.stages[this.i];
     const lines: Array<{ text: string; done?: boolean; colour?: string }> = s.checks.map((c) => ({
@@ -1052,6 +1313,7 @@ export class ExShift {
       checks: s ? s.checks.map((c) => ({ ...c })) : [],
       hint: s ? this.lastHint : '',
       marks: this.stages.flatMap((x) => x.deductions.map((m) => `${x.title}: −${m.pts} ${m.text}`)),
+      report: this.report(),
     };
   }
 }

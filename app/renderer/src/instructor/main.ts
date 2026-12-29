@@ -10,6 +10,7 @@
  */
 import type { Mark, Note, RunEvent, RunRecord } from '../scene/mine/assessment';
 import type { ConsoleMessage, InstructorCommand, MineSnapshot } from '../scene/mine/MineScene';
+import { shiftReportCsv, shiftReportHtml } from '../scene/mine/shift';
 import { COURSE_IDS, STAGES, STAGE_LABEL, backupFile, duration, exportRecord, progress, readBackup, trend, type BookData, type Course, type CourseDef, type Settings, type Trainee } from '../scene/mine/trainees';
 import { SAMPLE_SITES } from '../scene/mine/site/samples';
 import { FAULTS, SAMPLES, WEATHERS, blank, clock as mmss, describe, fileName, parse as parseScenario, type Scenario, type ScenarioAction } from '../scene/mine/scenario';
@@ -126,8 +127,10 @@ document.querySelector('#app')!.innerHTML = `
     <div class="card" id="shcard">
       <h2>Excavator shift <span id="shsub" class="sub">not started</span></h2>
       <div class="row">
-        <button id="shgo" title="Put the trainee on the excavator's shift: the walk-around, the start-up, the travel to the face, the set-up, each stage scored">Start shift</button>
+        <button id="shgo" title="Put the trainee on the excavator's shift: the walk-around, the start-up, the travel to the face, the set-up, the loading, the trench and its backfill, the batter, the shutdown, each stage scored">Start shift</button>
+        <button id="shsave" disabled title="The last shift's (or drill's) report, each stage's score, time and points off: a page and a spreadsheet, kept with the training records">Save report</button>
       </div>
+      <div id="shsaved" class="sub"></div>
       <ol id="shstages" class="shstages"></ol>
       <ul id="shchecks" class="checks"></ul>
       <div id="shhint" class="shhint"></div>
@@ -637,13 +640,19 @@ function shiftPanel(s: MineSnapshot): void {
   $('#shsub').textContent = !sh
     ? 'not started'
     : sh.active
-      ? `${sh.name === 'Drill' ? (sh.stages[0]?.id === 'load' ? 'loading drill · ' : 'trench drill · ') : ''}stage ${sh.stage + 1} of ${sh.of} · ${clock(sh.elapsed)}${sh.score !== null ? ` · ${sh.score} so far` : ''}`
+      ? `${sh.name === 'Drill' ? `${{ load: 'loading', trench: 'trench', slope: 'batter' }[sh.stages[0]?.id ?? ''] ?? 'a'} drill · ` : ''}stage ${sh.stage + 1} of ${sh.of} · ${clock(sh.elapsed)}${sh.score !== null ? ` · ${sh.score} so far` : ''}`
       : sh.finished
         ? `done · ${sh.score}/100 in ${clock(sh.elapsed)}`
         : 'ended';
   $('#shstages').innerHTML = sh
-    ? sh.stages.map((x, i) => `<li class="${x.state}"><span>${i + 1}. ${esc(x.title)}</span><b>${x.score ?? (x.state === 'now' ? '…' : '')}</b></li>`).join('')
-    : '<li class="empty">Walk-around, start and warm up, travel to the face, set up, load three trucks, dig the trench to grade, backfill it: each stage on the cab\'s card, scored here.</li>';
+    ? sh.stages
+        .map((x, i) => {
+          const secs = sh.report?.stages[i]?.secs;
+          return `<li class="${x.state}"><span>${i + 1}. ${esc(x.title)}</span><b>${x.score ?? (x.state === 'now' ? '…' : '')}${secs !== undefined ? ` <small>${clock(secs)}</small>` : ''}</b></li>`;
+        })
+        .join('')
+    : '<li class="empty">Walk-around, start and warm up, travel to the face, set up, load three trucks, dig the trench to grade, backfill it, trim the batter, park and shut down: each stage on the cab\'s card, scored here, the report at the end.</li>';
+  ($('#shsave') as HTMLButtonElement).disabled = !sh?.report;
   $('#shchecks').innerHTML = (sh?.checks ?? [])
     .map((c) => `<li class="${c.done ? 'done' : c.failed ? 'failed' : ''}">${c.done ? '✔' : c.failed ? '✖' : '○'} ${esc(c.label)}${c.note ? ` <small>${esc(c.note)}</small>` : ''}</li>`)
     .join('');
@@ -991,6 +1000,14 @@ const sendMsg = () => {
 $('#sendmsg').onclick = sendMsg;
 $('#msg').addEventListener('keydown', (e) => e.key === 'Enter' && sendMsg());
 $('#shgo').onclick = () => send({ type: 'shift', on: !snap?.shift?.active });
+$('#shsave').onclick = async () => {
+  const r = snap?.shift?.report;
+  if (!r) return;
+  const who = seated()?.name ?? 'Operator';
+  const base = `${r.at.replace(/[:.]/g, '-').slice(0, 19)}-excavator-${r.name.toLowerCase()}-${who.replace(/[^A-Za-z0-9]+/g, '-')}`;
+  const where = await vow.saveTraining(base, shiftReportHtml(r, who), shiftReportCsv(r)).catch(() => null);
+  $('#shsaved').textContent = where ? `Report saved: ${where}` : 'The report could not be saved';
+};
 $('#drillgo').onclick = () => send({ type: 'drill', i: Number(($('#drill') as HTMLSelectElement).value) });
 $('#reset').onclick = () => send({ type: 'reset' });
 $('#swap').onclick = () => send({ type: 'machine', to: snap?.machine === 'truck' ? 'dozer' : 'truck' });

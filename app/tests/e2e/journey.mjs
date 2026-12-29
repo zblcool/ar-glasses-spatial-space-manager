@@ -45,6 +45,7 @@ import { face as faceSection } from './face.mjs';
 import { shift as shiftSection } from './shift.mjs';
 import { loading as loadingSection } from './loading.mjs';
 import { trench as trenchSection } from './trench.mjs';
+import { batter as batterSection } from './batter.mjs';
 import { walkaround as walkaroundSection } from './walkaround.mjs';
 import { live as liveSection } from './live.mjs';
 import { workspace } from './workspace.mjs';
@@ -65,7 +66,7 @@ async function driveOff(page, truck) {
 }
 
 export const SECTIONS = {
-  // (How real the dozer is: realism.mjs. The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs. Scenarios: scenario.mjs. The berm, slot and ramp drills: drills.mjs. The excavator: excavator.mjs; its hydraulics: hydraulics.mjs; its statics and sensors: statics.mjs; its payload scale: weighing.mjs; its cab monitor: monitor.mjs; the load in its bucket: bucket.mjs; the ground's answer: earth.mjs; its grade guidance: grade.mjs; its work face: face.mjs; its shift, stage by stage: shift.mjs; loading the trucks: loading.mjs; the trench to grade and its backfill: trench.mjs.)
+  // (How real the dozer is: realism.mjs. The assessed run's rules: rules.mjs. The after-action review: aar.mjs. Training management: trainees.mjs. The theory quiz: quiz.mjs. Scenarios: scenario.mjs. The berm, slot and ramp drills: drills.mjs. The excavator: excavator.mjs; its hydraulics: hydraulics.mjs; its statics and sensors: statics.mjs; its payload scale: weighing.mjs; its cab monitor: monitor.mjs; the load in its bucket: bucket.mjs; the ground's answer: earth.mjs; its grade guidance: grade.mjs; its work face: face.mjs; its shift, stage by stage: shift.mjs; loading the trucks: loading.mjs; the trench to grade and its backfill: trench.mjs; trimming the batter, shutting down and the shift's report: batter.mjs.)
   rules: rulesSection,
   realism: realismSection,
   drills: drillsSection,
@@ -81,6 +82,7 @@ export const SECTIONS = {
   shift: shiftSection,
   loading: loadingSection,
   trench: trenchSection,
+  batter: batterSection,
   walkaround: walkaroundSection,
   aar: aarSection,
   trainees: traineesSection,

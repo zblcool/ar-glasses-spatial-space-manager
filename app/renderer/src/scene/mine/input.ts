@@ -4,6 +4,8 @@ import type { Controls } from './vehicle';
 export type DriveEvent =
   | 'start'
   | 'stop'
+  /** ⇧Enter (a pad: Start held): the key turned off, the engine stopped (parked first). */
+  | 'engineOff'
   | 'gearUp'
   | 'gearDown'
   | 'reset'
@@ -209,9 +211,13 @@ export class DriveInput {
     this.events.push('start');
   }
 
+  /** The controls last driven with (kept once parked: the keys a hint names). */
+  lastSource: 'keys' | 'pad' | null = null;
+
   stop(): void {
     if (!this.driving) return;
     this.driving = false;
+    this.lastSource = this.source;
     this.source = null;
     this.keys.clear();
     this.events.push('stop');
@@ -278,6 +284,16 @@ export class DriveInput {
       return;
     }
     if (!DRIVE_KEYS.has(c)) return;
+    if ((c === 'Enter' || c === 'NumpadEnter') && e.shiftKey) {
+      // ⇧Enter: the key off (parked first).
+      if (!e.repeat) {
+        this.stop();
+        this.events.push('engineOff');
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     if (!this.driving) {
       // Esc parked: the workspace's (closes the control center).
       if (c === 'Escape') return;
@@ -349,6 +365,11 @@ export class DriveInput {
       e.stopImmediatePropagation();
     }
   };
+
+  /** When the pad's Start went down (ms, 0: up), and the key turned off for this hold. */
+  private startHeld = 0;
+  private startPolls = 0;
+  private startOff = false;
 
   private onBlur = (): void => {
     this.keys.clear();
@@ -433,6 +454,24 @@ export class DriveInput {
       if (pressed(9)) {
         if (this.driving) this.stop();
         else this.start('pad');
+      }
+      // Start held 1.5 s by the clock (a slow frame's time is cut short) and over a few frames (a tap across two
+      // slow frames is not a hold): the key off (parked as it was pressed).
+      if (pad.buttons[9]?.pressed) {
+        const now = performance.now();
+        if (!this.startHeld) {
+          this.startHeld = now;
+          this.startPolls = 0;
+        }
+        this.startPolls++;
+        if (now - this.startHeld >= 1500 && this.startPolls >= 6 && !this.startOff) {
+          this.startOff = true;
+          this.stop();
+          this.events.push('engineOff');
+        }
+      } else {
+        this.startHeld = 0;
+        this.startOff = false;
       }
       this.padHorn = !!pad.buttons[10]?.pressed;
       this.padButtons = pad.buttons.map((b) => b.pressed);
