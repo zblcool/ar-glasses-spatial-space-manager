@@ -28,11 +28,11 @@ for (const s of suites) {
 }
 const want = (s) => (!suites.length && !sections.length) || suites.includes(s) || (s === 'journey' && sections.length > 0);
 
-// A whole run takes about 100 min in software WebGL; give up on a hang after 150 min.
+// A whole run takes about 150 min in software WebGL (with the excavator's sections); give up on a hang after 240 min.
 const guard = setTimeout(() => {
   console.error('e2e: timed out');
   process.exit(3);
-}, 150 * 60000);
+}, 240 * 60000);
 guard.unref();
 
 let server = null;
