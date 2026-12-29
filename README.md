@@ -213,7 +213,7 @@ A page throwing every frame is cut off at 30 entries a minute, and the file is r
 ```bash
 cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
-npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 115 min, 436 checks)
+npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 150 min, 578 checks)
 npm run test:e2e -- keys          # one part: keys · journey · haul
 npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · excavator · hydraulics · statics · weighing · monitor · bucket · earth · grade · face · shift · loading · trench · batter · exrules · exfeel · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
