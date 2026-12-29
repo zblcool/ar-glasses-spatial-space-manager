@@ -1,4 +1,5 @@
 import { EXCAVATOR_SAMPLE, type RunEvent, type RunRecord, type Sample, type Severity } from './assessment';
+import { EX_POINTS, EX_RULES, ExRules, type ExRuleEvent, type ExSafety } from './exrules';
 import { gradeBottom, gradeFrame, type GradeTarget } from './grade';
 import { SLOPE, slopeStand, surveySlope, type SlopeSurvey } from './slope';
 import { surveyTrench, TRENCH, trenchStand, trenchStations, trenchTopHalf, type TrenchGround, type TrenchSurvey } from './trench';
@@ -158,6 +159,8 @@ export interface ShiftFrame {
   load: ShiftLoad;
   /** For the shift's tape (its replay, block E12): the height, the engine speed, the operator's head relative to the cab (rad: yaw + left, pitch + up), what is in the bucket (m^3 loose) and its soil. */
   tape: { y: number; rpm: number; headYaw: number; headPitch: number; fill: number; soil: number };
+  /** For the safety rules (exrules.ts, block E13): people about, the swing, the load chart. */
+  safety?: ExSafety;
 }
 
 /** The work face's trucks and the bucket among them, as the loading stage reads them. */
@@ -270,9 +273,20 @@ export abstract class ShiftStage {
       .sort((a, b) => b.pts - a.pts);
   }
 
-  /** The same, in the order they were first taken, with when and where (the replay's marks): the stage's own figures, taken as it ends, at its end. */
+  /** A safety rule broken in this stage (exrules.ts): its points off, counted (the rule's own events go on the replay's timeline). */
+  penalise(e: ExRuleEvent): void {
+    const n = (this.broken.get(e.rule) ?? 0) + 1;
+    this.broken.set(e.rule, n);
+    const pts = EX_POINTS[e.severity];
+    this.take(`rule:${e.rule}`, `${e.text.replace(/: .*$/, '')}${n > 1 ? ` (${n}×)` : ''}`, pts, pts * EX_RULES.cap);
+  }
+  private readonly broken = new Map<string, number>();
+
+  /** The same, in the order they were first taken, with when and where (the replay's marks): the stage's own figures, taken as it ends, at its end. The safety rules' are the shift's own events. */
   get timeline(): Array<{ text: string; pts: number; t: number; x: number; z: number }> {
-    return [...this.marks.values()]
+    return [...this.marks.entries()]
+      .filter(([k]) => !k.startsWith('rule:'))
+      .map(([, m]) => m)
       .map((m) => ({ text: m.text, pts: Math.round(m.pts), t: m.t, x: m.x, z: m.z }))
       .filter((m) => m.pts > 0)
       .sort((a, b) => a.t - b.t);
@@ -1159,6 +1173,9 @@ export interface ShiftReport {
   at: string;
   secs: number;
   score: number;
+  /** Every stage at SHIFT_PASS or more, no critical rule broken (block E13); the first critical one, if any. */
+  passed: boolean;
+  critical: string | null;
   stages: Array<{ id: string; title: string; score: number; secs: number; marks: Array<{ text: string; pts: number }> }>;
 }
 
@@ -1168,7 +1185,7 @@ export function shiftReportHtml(r: ShiftReport, who: string): string {
   const rows = r.stages
     .map((s, i) => `<tr><td>${i + 1}. ${e(s.title)}</td><td class="n">${s.score}</td><td class="n">${mmss(s.secs)}</td><td>${s.marks.map((m) => `−${m.pts} ${e(m.text)}`).join('<br>') || '—'}</td></tr>`)
     .join('');
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Excavator ${r.name.toLowerCase()} · ${e(who)}</title><style>body{font:14px system-ui,sans-serif;margin:24px;color:#111}table{border-collapse:collapse;width:100%}td,th{border:1px solid #bbb;padding:4px 8px;vertical-align:top;text-align:left}.n{text-align:right;white-space:nowrap}h1{font-size:20px}</style></head><body><h1>Excavator ${r.name.toLowerCase()}: ${r.score}/100</h1><p>${e(who)} · ended ${e(r.at.replace('T', ' ').slice(0, 16))} UTC · ${mmss(r.secs)} in all</p><table><tr><th>Stage</th><th>Score</th><th>Time</th><th>Points off</th></tr>${rows}</table></body></html>\n`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Excavator ${r.name.toLowerCase()} · ${e(who)}</title><style>body{font:14px system-ui,sans-serif;margin:24px;color:#111}table{border-collapse:collapse;width:100%}td,th{border:1px solid #bbb;padding:4px 8px;vertical-align:top;text-align:left}.n{text-align:right;white-space:nowrap}h1{font-size:20px}</style></head><body><h1>Excavator ${r.name.toLowerCase()}: ${r.score}/100 · ${r.passed ? 'passed' : 'not passed'}</h1>${r.critical ? `<p><b>Failed: ${e(r.critical)}</b> (a critical safety rule)</p>` : ''}<p>${e(who)} · ended ${e(r.at.replace('T', ' ').slice(0, 16))} UTC · ${mmss(r.secs)} in all</p><table><tr><th>Stage</th><th>Score</th><th>Time</th><th>Points off</th></tr>${rows}</table></body></html>\n`;
 }
 
 /** The report as a spreadsheet's rows (CSV): a row a stage, a row a point off under it. */
@@ -1179,7 +1196,7 @@ export function shiftReportCsv(r: ShiftReport): string {
     rows.push(`${q(s.title)},${s.score},${Math.round(s.secs)},,`);
     for (const m of s.marks) rows.push(`${q(s.title)},,,${m.pts},${q(m.text)}`);
   }
-  rows.push(`${q(`${r.name} (${r.at})`)},${r.score},${Math.round(r.secs)},,`);
+  rows.push(`${q(`${r.name} (${r.at})`)},${r.score},${Math.round(r.secs)},,${q(r.passed ? 'passed' : r.critical ? `not passed: ${r.critical}` : 'not passed')}`);
   return rows.join('\n') + '\n';
 }
 
@@ -1200,6 +1217,10 @@ export class ExShift {
   readonly tape: Sample[] = [];
   private readonly stageEvents: RunEvent[] = [];
   private tapeAt = -1;
+  /** The safety rules over every stage (block E13). */
+  readonly rules = new ExRules();
+  /** The last frame's clock. */
+  private tNow = 0;
   /** When it started (ISO). */
   private began = '';
 
@@ -1233,6 +1254,7 @@ export class ExShift {
     this.tape.length = 0;
     this.stageEvents.length = 0;
     this.tapeAt = -1;
+    this.rules.reset();
     this.began = new Date().toISOString();
   }
 
@@ -1278,16 +1300,23 @@ export class ExShift {
 
   update(f: ShiftFrame): void {
     if (!this.active) return;
+    this.tNow = f.t;
     const N = this.stages.length;
     this.sample(f);
     if (this.fresh) {
       this.fresh = false;
       this.stages[this.i].begin(f);
+      this.rules.stage();
       this.mark(f, 'stage', `Stage ${this.i + 1}/${N}: ${this.stages[this.i].title}`);
       this.onSay(`${this.name} · stage ${this.i + 1} of ${N}, ${this.stages[this.i].title.toLowerCase()}: ${this.stages[this.i].brief}`);
     }
     const s = this.stages[this.i];
     s.now = { t: f.t, x: f.x, z: f.z };
+    // The safety rules, whatever the stage: points off it, said at once.
+    for (const e of this.rules.update(f, s.id)) {
+      s.penalise(e);
+      this.onSay(`⚠ ${e.text} · −${EX_POINTS[e.severity]} (${s.short.toLowerCase()})${e.severity === 'critical' ? ` · the ${this.name.toLowerCase()} is failed` : ''}`);
+    }
     if (!s.update(f)) {
       this.lastHint = s.hint(f);
       return;
@@ -1300,6 +1329,7 @@ export class ExShift {
       this.i++;
       const n = this.stages[this.i];
       n.begin(f);
+      this.rules.stage();
       this.mark(f, 'stage', `Stage ${this.i + 1}/${N}: ${n.title}`);
       this.lastHint = n.hint(f);
       this.onSay(`${done} · stage ${this.i + 1} of ${N}, ${n.title.toLowerCase()}: ${n.brief}`);
@@ -1309,7 +1339,8 @@ export class ExShift {
       this.at = new Date().toISOString();
       this.sample(f, true);
       const after = this.stages[N - 1].id === 'shutdown' ? 'the report on the instructor\'s console' : 'the face is yours: horn once for a truck';
-      this.onSay(`${done} · ${this.name} done: ${this.stages.map((x) => `${x.title.toLowerCase()} ${x.score}`).join(' · ')} · overall ${this.score}/100 · ${after}`);
+      const crit = this.rules.events.find((e) => e.severity === 'critical');
+      this.onSay(`${done} · ${this.name} done: ${this.stages.map((x) => `${x.title.toLowerCase()} ${x.score}`).join(' · ')} · overall ${this.score}/100${crit ? ` · FAILED: ${crit.text.charAt(0).toLowerCase()}${crit.text.slice(1)}` : ''} · ${after}`);
       this.onDone(this.report()!);
     }
   }
@@ -1327,6 +1358,8 @@ export class ExShift {
       at: this.at,
       secs: this.endT - this.startT,
       score: this.score ?? 0,
+      passed: this.stages.every((s) => s.score >= SHIFT_PASS) && !this.rules.critical,
+      critical: this.rules.events.find((e) => e.severity === 'critical')?.text ?? null,
       stages: this.stages.map((s) => ({ id: s.id, title: s.title, score: s.score, secs: s.endT - s.startT, marks: s.deductions })),
     };
   }
@@ -1334,12 +1367,18 @@ export class ExShift {
   /**
    * Once it is done, the shift as a record the replay plays (and the console loads): the tape for its track, the
    * stages' starts (marks on the timeline) and ends, and each point off where and when it was first taken
-   * (the stage's own figures at its end), as a deduction of its size. Passed: every stage at SHIFT_PASS or more.
+   * (the stage's own figures at its end), as a deduction of its size; each safety rule broken, of its own
+   * severity. Passed: every stage at SHIFT_PASS or more and no critical rule broken.
    */
   record(operator: string, conditions: string[] = []): RunRecord | null {
     const r = this.report();
     if (!r) return null;
     const events: RunEvent[] = [...this.stageEvents];
+    // The safety rules broken, each time, as it was taken (its severity, the stage's short name).
+    for (const e of this.rules.events) {
+      const s = this.stages.find((x) => x.startT <= e.t && (x.endT < 0 || e.t <= x.endT));
+      events.push({ t: r2(Math.max(0, e.t - this.startT)), rule: e.rule, severity: e.severity, text: `−${EX_POINTS[e.severity]} ${s?.short ?? 'Shift'}: ${e.text.charAt(0).toLowerCase()}${e.text.slice(1)}`, x: r2(e.x), z: r2(e.z) });
+    }
     for (const s of this.stages)
       for (const m of s.timeline)
         events.push({ t: r2(Math.max(0, m.t - this.startT)), rule: `shift-${s.id}`, severity: shiftSeverity(m.pts), text: `−${m.pts} ${s.short}: ${m.text.charAt(0).toLowerCase()}${m.text.slice(1)}`, x: r2(m.x), z: r2(m.z) });
@@ -1355,7 +1394,7 @@ export class ExShift {
       started: this.began,
       duration: r2(r.secs),
       score: r.score,
-      passed: r.stages.every((s) => s.score >= SHIFT_PASS),
+      passed: r.passed,
       checklist: r.stages.map((s) => ({ item: `${s.title}: ${s.score}/100`, done: s.score >= SHIFT_PASS })),
       events,
       summary,
@@ -1369,7 +1408,7 @@ export class ExShift {
   card(): { title: string; lines: Array<{ text: string; done?: boolean; colour?: string }> } {
     const N = this.stages.length;
     if (!this.active) {
-      const title = `${this.name.toUpperCase()} DONE · ${this.score}/100`;
+      const title = `${this.name.toUpperCase()} DONE · ${this.score}/100${this.rules.critical ? ' · FAILED' : ''}`;
       if (this.stages.length <= 5) {
         const lines = this.stages.map((s) => ({ text: `${s.title}: ${s.score}/100${s.deductions[0] ? ` · −${s.deductions[0].pts} ${s.deductions[0].text.toLowerCase()}` : ''}`, colour: s.score >= 70 ? '#41f08a' : '#ffb21a' }));
         return { title, lines };
@@ -1391,6 +1430,9 @@ export class ExShift {
       done: c.done,
       colour: c.failed ? '#ff6a5a' : undefined,
     }));
+    // A safety rule broken in the last few seconds: in red over the hint.
+    const e = this.rules.events[this.rules.events.length - 1];
+    if (e && this.tNow - e.t < 10) lines.push({ text: `⚠ −${EX_POINTS[e.severity]} ${e.text}`, colour: '#ff6a5a' });
     lines.push({ text: this.lastHint, colour: '#41f0ff' });
     return { title: `${this.name.toUpperCase()} ${this.i + 1}/${N} · ${s.title.toUpperCase()}`, lines };
   }

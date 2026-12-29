@@ -285,6 +285,29 @@ button small {
   color: var(--amber);
   font-size: 12px;
 }
+.shrules {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 4px 0 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.shrules li.critical,
+.shrules li.major {
+  color: #ff6a5a;
+}
+.shrules li.moderate {
+  color: var(--amber);
+}
+.shrules time {
+  color: #8a9aa2;
+}
+#shpass.ok {
+  color: #41f08a;
+}
+#shpass.no {
+  color: #ff6a5a;
+}
 .events {
   list-style: none;
   margin: 6px 0 0;

@@ -297,8 +297,10 @@ async function drill(page, r) {
     g.sculpt(D.bm[0] - 5, D.bm[2] - 0.8, D.bm[0], D.bm[2] + 0.8, (x, z, base) => (Math.abs(z - D.bm[2]) <= 0.72 ? { firm: bottom, loose: base + 0.25 - bottom } : null));
     mine.simulate(cam, 0.6);
     const mid = { checks: mine.snapshot().shift.checks, hint: mine.snapshot().shift.hint };
-    // One track over the trench's line: the machine 1.3 m to its right, driven out along it.
+    // One track over the trench's line: the machine 1.3 m to its right, driven out along it (the bucket carried
+    // low: travelling with it up is a safety rule's, exrules.ts).
     d.place(-20, -30.5 - 1.295, Math.PI / 2, mine.world);
+    mine.carryPose();
     mine.simulate(cam, 0.3);
     return { mid };
   });

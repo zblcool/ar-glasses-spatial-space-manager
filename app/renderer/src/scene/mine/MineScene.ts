@@ -83,7 +83,7 @@ import { QUIZ_PASS, Quiz } from './quiz';
 import { LightVehicles, type VehicleScript } from './lightvehicle';
 import { Rain } from './rain';
 import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type ScenarioAction } from './scenario';
-import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
+import { EX_ASSESSMENT, EX_DRILLS, HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler, HOIST_TIMES } from './hauler';
 import { bucketMaterial } from './bucketload';
 import { CAM_REGION, LAMP_AT, monitorLamps, PAGE_TITLE, type MonitorData } from './exmonitor';
@@ -369,6 +369,41 @@ export interface MineSnapshot {
   quiz: { course: Course; n: number; of: number; correct: number; done: boolean; passed: boolean } | null;
   /** The excavator's shift, stage by stage (null: none run yet). */
   shift: ShiftSnapshot | null;
+  /** In the excavator (block E13): what its monitor and the safety rules read, for the console (null: another machine). */
+  excavator: ExcavatorLive | null;
+}
+
+export interface ExcavatorLive {
+  engine: string;
+  rpm: number;
+  /** The safety lock lever up (the controls dead), the travel range, the tracks' mean speed (m/s). */
+  locked: boolean;
+  range: string;
+  track: number;
+  /** The upper's swing (rad, + left), the teeth over the ground (m). */
+  swing: number;
+  teethUp: number;
+  /** In the bucket (m^3 loose, t); the scale's truck total and its target (t). */
+  fill: number;
+  bucketT: number;
+  truckT: number;
+  target: number;
+  /** The load chart where the bucket is (t, m), the balance from the tracks' edge (m), which edge. */
+  load: number;
+  rated: number;
+  radius: number;
+  margin: number;
+  edge: string;
+  /** Hydraulic oil and coolant (°C), fuel (share of the tank). */
+  oilT: number;
+  coolant: number;
+  fuel: number;
+  /** The monitor's lamps lit now. */
+  lamps: string[];
+  /** The nearest person to the machine (m; null: none about). */
+  person: number | null;
+  /** The safety rules broken in the shift so far (exrules.ts), the last first: when (s into it), how bad, what. */
+  rules: Array<{ t: number; severity: string; text: string }>;
 }
 
 export class MineScene {
@@ -606,12 +641,15 @@ export class MineScene {
     made: (x, z) => this.ground.height(x, z) - this.ground.deltaAt(x, z),
     account: (x0, z0, x1, z1) => this.ground.account(x0, z0, x1, z1),
   };
+  /** The upper's swing angle a frame ago (its rate, for the safety rules). */
+  private swingWas = NaN;
   private readonly shiftFr: ShiftFrame = {
     t: 0, dt: 0, walk: { active: false, finished: false, count: 0, of: 0, score: 0, found: 0, faults: 0, falseAlarms: 0 }, onFoot: false, belt: false, engine: 'off', locked: true, oilT: 25,
     lever: { boom: 0, stick: 0, bucket: 0, swing: 0, left: 0, right: 0 }, joints: { swing: 0, boom: 0, stick: 0, bucket: 0 }, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, v: 0, track: 0, hi: false, cabForward: true, teethUp: 0, hit: false, horn: false, pad: false,
     teeth: [0, 0, 0], grade: { hub: false, slope: false, moved: false }, pours: [], fell: 0, design: null, ground: null, slope: null,
     load: { passes: [], sent: [], knocks: 0, spilled: 0, overCab: '', floor: 0, bays: 0, waiting: false, total: 0, target: FACE.target, scalePasses: 0, pending: false, tared: false },
     tape: { y: 0, rpm: 0, headYaw: 0, headPitch: 0, fill: 0, soil: 0 },
+    safety: { personTeeth: Infinity, personMachine: Infinity, reach: 0, swingRate: 0, over: false, tip: false, load: 0, rated: 0, radius: 0 },
   };
   /** The work face's loading (block E11): soil spilled there (m^3, running), the bucket going into a face truck now, when the bays' floor was last measured. */
   private loadSpill = 0;
@@ -874,6 +912,8 @@ export class MineScene {
       const rec = this.shift.record(this.trainees.current?.name ?? 'Operator', this.weatherNow());
       this.shiftRecord = rec;
       if (rec) this.onRecord(rec, Assessment.csv(rec));
+      // In the trainee's log (block E13): the whole shift is the excavator course's assessment, each drill its practice.
+      this.logShift(r);
     };
     this.shiftMark.position.set(FACE.stand.x, 0, FACE.stand.z);
     this.shiftMark.rotation.y = FACE.stand.yaw;
@@ -1668,7 +1708,7 @@ export class MineScene {
     g.guidance = this.guidance.enabled;
     if (this.machine === 'excavator') g.grade = this.grade.target ? `${GRADE_NAME[this.grade.target.kind]} ${this.grade.depth.toFixed(2)} m` : '';
     else g.grade = this.guidance.grade === null ? '' : `${this.guidance.grade.toFixed(2)} m`;
-    g.assessing = this.assessment.active;
+    g.assessing = this.assessment.active || (this.machine === 'excavator' && this.shift.active && this.shiftPlan === 'shift');
     g.replaying = !!this.replay;
     g.machine = this.machine;
     g.travel = this.digger.travel;
@@ -2663,7 +2703,7 @@ export class MineScene {
         return true;
       }
       case 'assess':
-        this.onToast("The assessed run is the dozer's and the truck's for now; the excavator's shift and drills are scored on its card (T) · ⇧G: replay the last one");
+        this.exAssess();
         return true;
       case 'replay':
         this.toggleReplay();
@@ -2829,28 +2869,28 @@ export class MineScene {
         label: this.shift.active ? 'End the shift' : 'Excavator · a shift, stage by stage',
         sub: 'Walk round it, start it and warm the oil, travel to the face, set up there, load three trucks, dig the trench to grade and backfill it, trim the batter, park and shut down: each stage\'s goals on the card, scored, the report at the end · the instructor follows it',
         value: this.shift.active ? `Stage ${this.shift.i + 1}/${this.shift.stages.length}` : this.shift.finished ? `${this.shift.score}/100` : '',
-        disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
+        disabled: site ?? (a ? 'End the assessed run first (G)' : this.shift.active ? undefined : held('excavator', 'assessment')),
       },
       {
         id: 'loading',
         label: this.shift.active && this.shiftPlan === 'load' ? 'End the loading drill' : 'Excavator · load three trucks at the face',
         sub: `The shift's loading on its own: set up at the face, three trucks called in and loaded to ${FACE.target} t on the scale (±${Math.round(LOAD.band * 100)} %), every bucket weighed, clear of the cabs, clean; the bays cleaned after · scored`,
-        value: this.shift.active && this.shiftPlan === 'load' ? `${Math.min(LOAD.trucks, this.face.sent)}/${LOAD.trucks} trucks` : '',
-        disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
+        value: this.shift.active && this.shiftPlan === 'load' ? `${Math.min(LOAD.trucks, this.face.sent)}/${LOAD.trucks} trucks` : did('excavator', EX_DRILLS[0]),
+        disabled: site ?? (a ? 'End the assessed run first (G)' : this.shift.active && this.shiftPlan === 'load' ? undefined : held('excavator', 'drill')),
       },
       {
         id: 'trench',
         label: this.shift.active && this.shiftPlan === 'trench' ? 'End the trench drill' : 'Excavator · trench to grade, then backfill',
         sub: 'The shift\'s trench and backfill on their own: set up on its line, take its design from the hub, dig it to grade, backfill over the pipe · scored',
-        value: this.shift.active && this.shiftPlan === 'trench' ? `Stage ${this.shift.i + 1}/${this.shift.stages.length}` : '',
-        disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
+        value: this.shift.active && this.shiftPlan === 'trench' ? `Stage ${this.shift.i + 1}/${this.shift.stages.length}` : did('excavator', EX_DRILLS[1]),
+        disabled: site ?? (a ? 'End the assessed run first (G)' : this.shift.active && this.shiftPlan === 'trench' ? undefined : held('excavator', 'drill')),
       },
       {
         id: 'batter',
         label: this.shift.active && this.shiftPlan === 'batter' ? 'End the batter drill' : 'Excavator · trim a batter, then shut down',
         sub: 'The shift\'s last two stages on their own: set up at the bank, take its batter\'s design from the hub at its toe, trim its face to grade, then park, the bucket down, the lever up, idle it and turn the key · scored',
-        value: this.shift.active && this.shiftPlan === 'batter' ? `Stage ${this.shift.i + 1}/${this.shift.stages.length}` : '',
-        disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
+        value: this.shift.active && this.shiftPlan === 'batter' ? `Stage ${this.shift.i + 1}/${this.shift.stages.length}` : did('excavator', EX_DRILLS[2]),
+        disabled: site ?? (a ? 'End the assessed run first (G)' : this.shift.active && this.shiftPlan === 'batter' ? undefined : held('excavator', 'drill')),
       },
       {
         id: 'quiz',
@@ -2859,7 +2899,15 @@ export class MineScene {
         value: tr && progress(tr, this.courseDefs[this.course]).stages[0].done ? '✓ done' : '',
         disabled: a ? 'End the assessed run first (G)' : undefined,
       },
-      { id: 'assess', label: a ? 'End the assessed run' : 'Assessed run', sub: 'Scored from the pre-start checks on, and saved for the instructor (G)', value: a ? 'On' : '', disabled: a ? undefined : held(this.course, 'assessment') },
+      this.machine === 'excavator' && !a
+        ? {
+            id: 'exassess',
+            label: this.shift.active && this.shiftPlan === 'shift' ? 'End the assessed shift' : 'Assessed shift · excavator',
+            sub: 'The course\'s assessment: the whole shift, its safety rules marked throughout · every stage 70 and nothing critical to pass, logged and saved for the instructor (G)',
+            value: this.shift.active && this.shiftPlan === 'shift' ? 'On' : '',
+            disabled: this.shift.active && this.shiftPlan === 'shift' ? undefined : site ?? held('excavator', 'assessment'),
+          }
+        : { id: 'assess', label: a ? 'End the assessed run' : 'Assessed run', sub: 'Scored from the pre-start checks on, and saved for the instructor (G)', value: a ? 'On' : '', disabled: a ? undefined : held(this.course, 'assessment') },
       { id: 'tour', label: this.tour.active ? 'End the guided tour' : 'Guided tour', sub: 'A few minutes: take the controls, drive, the blade, gears, this menu, the truck', value: this.tour.active ? 'On' : '' },
     ];
   }
@@ -2939,6 +2987,7 @@ export class MineScene {
       this.startWalkaround();
     }
     else if (id === 'assess') this.toggleAssessment();
+    else if (id === 'exassess') this.exAssess();
     else if (id === 'quiz') this.startQuiz(this.course);
     else if (id === 'tour') {
       if (this.tour.active) {
@@ -3203,6 +3252,7 @@ export class MineScene {
       this.onToast('End the assessed run first (G)');
       return;
     }
+    if (!this.gateOk('excavator', 'assessment')) return;
     if (this.haul.active) this.haul.stop();
     if (this.training.current >= 0) this.training.stop();
     if (this.machine !== 'excavator' && !this.switchMachine('excavator', true)) return;
@@ -3256,6 +3306,7 @@ export class MineScene {
       this.onToast('End the assessed run first (G)');
       return;
     }
+    if (!this.gateOk('excavator', 'drill')) return;
     if (this.haul.active) this.haul.stop();
     if (this.training.current >= 0) this.training.stop();
     if (this.machine !== 'excavator' && !this.switchMachine('excavator', true)) return;
@@ -3277,6 +3328,8 @@ export class MineScene {
     d.bucket = 0.6;
     d.empty(this.ex30);
     d.pose(this.ex30);
+    // Ready to travel to the mark: the bucket carried low.
+    this.carryPose();
     d.hyd.ambient = AIR;
     d.hyd.oilT = Math.max(d.hyd.oilT, 35);
     d.travel = false;
@@ -3288,6 +3341,8 @@ export class MineScene {
     this.digPourFleet = '';
     this.shiftMark.visible = false;
     this.trenchPipe.visible = false;
+    // In the seat, belted (the start-up, where it is fastened, is the shift's, not the drill's).
+    this.belt = true;
     this.shiftPlan = 'trench';
     this.shift.start(this.t, ['trench', 'backfill'] as ShiftStageId[]);
   }
@@ -3306,6 +3361,7 @@ export class MineScene {
       this.onToast('End the assessed run first (G)');
       return;
     }
+    if (!this.gateOk('excavator', 'drill')) return;
     if (this.haul.active) this.haul.stop();
     if (this.training.current >= 0) this.training.stop();
     if (this.machine !== 'excavator' && !this.switchMachine('excavator', true)) return;
@@ -3337,6 +3393,8 @@ export class MineScene {
     this.resetLoad();
     this.shiftMark.visible = false;
     this.trenchPipe.visible = false;
+    // In the seat, belted (the start-up, where it is fastened, is the shift's, not the drill's).
+    this.belt = true;
     this.shiftPlan = 'load';
     this.shift.start(this.t, ['load'] as ShiftStageId[]);
   }
@@ -3355,6 +3413,7 @@ export class MineScene {
       this.onToast('End the assessed run first (G)');
       return;
     }
+    if (!this.gateOk('excavator', 'drill')) return;
     if (this.haul.active) this.haul.stop();
     if (this.training.current >= 0) this.training.stop();
     if (this.machine !== 'excavator' && !this.switchMachine('excavator', true)) return;
@@ -3387,6 +3446,8 @@ export class MineScene {
     this.digPourFleet = '';
     this.shiftMark.visible = false;
     this.trenchPipe.visible = false;
+    // In the seat, belted (the start-up, where it is fastened, is the shift's, not the drill's).
+    this.belt = true;
     this.shiftPlan = 'batter';
     this.shift.start(this.t, ['slope', 'shutdown'] as ShiftStageId[]);
   }
@@ -3521,6 +3582,29 @@ export class MineScene {
     f.ground = D ? this.trenchGround : null;
     f.engine = this.digger.engine;
     Object.assign(f.tape, { y: d.y, rpm: d.rpm, headYaw: this.obs.headYaw, headPitch: this.obs.headPitch, fill: d.fill, soil: d.fillSoil });
+    // The safety rules' readings (exrules.ts): the nearest person to the teeth and to the machine, the swing,
+    // the load chart and the balance as the monitor warns of them.
+    const S = f.safety!;
+    let pT = Infinity;
+    let pM = Infinity;
+    for (const w of this.workers.list) {
+      if (w.state === 'down' || w.state === 'gone') continue;
+      pT = Math.min(pT, Math.hypot(w.x - T.x, w.z - T.z));
+      pM = Math.min(pM, Math.hypot(w.x - d.x, w.z - d.z));
+    }
+    S.personTeeth = pT;
+    S.personMachine = pM;
+    S.reach = Math.hypot(T.x - d.x, T.z - d.z);
+    let ds = Number.isNaN(this.swingWas) ? 0 : d.swing - this.swingWas;
+    ds = Math.atan2(Math.sin(ds), Math.cos(ds));
+    this.swingWas = d.swing;
+    S.swingRate = dt > 0 ? ds / dt : 0;
+    const sb = d.statics.stab;
+    S.over = d.engine === 'running' && sb.load > 0.2 && sb.load > sb.rated;
+    S.tip = d.engine === 'running' && sb.margin < TIP_MARGIN;
+    S.load = sb.load;
+    S.rated = Number.isFinite(sb.rated) ? sb.rated : 0;
+    S.radius = sb.radius;
     this.loadFrame(t);
     this.shift.update(f);
     f.pours.length = 0;
@@ -3591,7 +3675,7 @@ export class MineScene {
 
   /** The course of the machine in use. */
   private get course(): Course {
-    return this.machine === 'truck' ? 'truck' : 'dozer';
+    return this.machine === 'truck' ? 'truck' : this.machine === 'excavator' ? 'excavator' : 'dozer';
   }
 
   private saveTrainees(): void {
@@ -3621,6 +3705,50 @@ export class MineScene {
     this.saveTrainees();
     const p = progress(t, c);
     this.onToast(`${t.name}: ${name} logged · practice ${p.stages[1].detail}${p.next === 'assessment' ? ' · ready for the assessed run (G)' : ''}`);
+  }
+
+  /** The excavator's shift or a drill of it done: in the trainee's log, its course's assessment or a drill. */
+  private logShift(r: ShiftReport): void {
+    const t = this.trainees.current;
+    if (!t || this.replay) return;
+    const plan = this.shiftPlan;
+    const name = plan === 'shift' ? EX_ASSESSMENT : EX_DRILLS[plan === 'load' ? 0 : plan === 'trench' ? 1 : 2];
+    this.trainees.log({ course: 'excavator', kind: plan === 'shift' ? 'assessment' : 'drill', name, score: r.score, passed: r.passed, secs: r.secs });
+    this.saveTrainees();
+    const p = progress(t, this.courseDefs.excavator);
+    const what = plan === 'shift' ? `assessment ${r.passed ? 'passed' : 'not passed'}${r.critical ? ' (a critical rule)' : ''}` : `practice ${p.stages[1].detail}${p.next === 'assessment' ? ' · ready for the assessed shift (G)' : ''}`;
+    this.onToast(`${t.name}: ${name.toLowerCase()} logged, ${r.score}/100 · ${what} · the report on the console`);
+  }
+
+  /** The excavator's boom brought down (stick and bucket as they are) to carry the bucket's teeth `up` metres off the ground. */
+  carryPose(up = 0.6): void {
+    const d = this.digger;
+    let lo = -1.05;
+    let hi = 0.8;
+    for (let i = 0; i < 30; i++) {
+      d.boom = (lo + hi) / 2;
+      d.pose(this.ex30);
+      this.ex30.group.updateMatrixWorld(true);
+      const T = this.ex30.toothTip(this.gv3);
+      if (T.y - this.ground.height(T.x, T.z) > up) hi = d.boom;
+      else lo = d.boom;
+    }
+  }
+
+  /** G in the excavator: its assessment is the whole shift (started gated, ended unfinished). */
+  private exAssess(on = !(this.shift.active && this.shiftPlan === 'shift')): void {
+    if (!on) {
+      if (this.shift.active && this.shiftPlan === 'shift') {
+        this.endShift();
+        this.onToast('Assessed shift ended unfinished (not logged) · G: start it again');
+      }
+      return;
+    }
+    if (this.shift.active) {
+      this.onToast(`The ${this.shift.name.toLowerCase()} is on: end it first (T, the menu), then G for the assessed shift`);
+      return;
+    }
+    this.startShift();
   }
 
   /** The trainee in the seat, short (for the menu and the console); '' with none. */
@@ -3693,7 +3821,7 @@ export class MineScene {
       this.onToast('End the assessed run first (G), then T → Theory quiz');
       return;
     }
-    if (Math.abs(this.machine === 'truck' ? this.truck.v : this.vehicle.speed) > 0.5) {
+    if (Math.abs(this.machine === 'truck' ? this.truck.v : this.machine === 'excavator' ? this.digger.v : this.vehicle.speed) > 0.5) {
       this.onToast('Stop first, then take the quiz');
       return;
     }
@@ -3884,7 +4012,7 @@ export class MineScene {
     this.input.twoPedals = this.machine === 'truck';
     this.input.replaying = !!this.replay;
     // The trainee's time in the simulator (live, on screen).
-    if (this.trainees.current && !this.replay && this.input.enabled && this.machine !== 'excavator' && this.trainees.seat(this.course, dt)) this.saveTrainees();
+    if (this.trainees.current && !this.replay && this.input.enabled && this.trainees.seat(this.course, dt)) this.saveTrainees();
     this.input.flying = !!this.replay && this.view.mode === 'free';
     const c = this.input.poll(dt);
     Object.assign(this.view.fly, this.input.fly);
@@ -5350,6 +5478,10 @@ export class MineScene {
         break;
       }
       case 'assess':
+        if (this.machine === 'excavator' && !this.assessment.active) {
+          if (c.on !== (this.shift.active && this.shiftPlan === 'shift')) this.exAssess(c.on);
+          break;
+        }
         if (c.operator) this.assessment.operator = c.operator;
         if (c.on !== this.assessment.active) this.toggleAssessment();
         break;
@@ -5571,7 +5703,9 @@ export class MineScene {
     for (let i = 0; i < this.edges.count; i++) edges.push(Math.round(this.edges.points[i * 3] * 10) / 10, Math.round(this.edges.points[i * 3 + 2] * 10) / 10);
     return {
       t: this.t,
-      dozer: truck
+      dozer: this.machine === 'excavator'
+        ? { x: this.digger.x, z: this.digger.z, y: this.digger.y, yaw: this.digger.yaw, speed: this.digger.v, gear: this.digger.hyd.range, load: this.digger.fill, stall: 0, lift: 0, ripper: 0, rpm: this.digger.rpm, engine: this.digger.engine, ground: this.world.surface(this.digger.x, this.digger.z).name, cutting: '', pitch: this.digger.pitch, roll: this.digger.roll, driving: o.driving }
+        : truck
         ? { x: this.act.x, z: this.act.z, y: this.act.y, yaw: this.act.yaw, speed: k.v, gear: k.gearLabel, load: k.payload, stall: ADT.rated, lift: k.tip, ripper: 0, rpm: k.rpm, engine: k.engine, ground: this.world.surface(k.x, k.z).name, cutting: this.haul.active ? this.haul.status : '', pitch: k.pitch, roll: this.act.roll, driving: o.driving }
         : { x: v.x, z: v.z, y: v.y, yaw: v.yaw, speed: v.speed, gear: v.gearLabel, load: v.load, stall: v.pushStall, lift: v.lift, ripper: v.ripper, rpm: v.rpm, engine: v.engine, ground: v.under.name, cutting: v.cutting.name, pitch: v.pitch, roll: v.roll, driving: o.driving },
       head: { yaw: o.headYaw, pitch: o.headPitch },
@@ -5612,6 +5746,45 @@ export class MineScene {
       book: this.trainees.version,
       quiz: this.quiz ? { course: this.quiz.course, n: this.quiz.i + 1, of: this.quiz.questions.length, correct: this.quiz.correct, done: this.quiz.done, passed: this.quiz.passed } : null,
       shift: this.shift.stages.length ? { ...this.shift.snapshot(this.t), replay: !!this.shiftRecord } : null,
+      excavator: this.machine === 'excavator' ? this.excavatorLive() : null,
+    };
+  }
+
+  /** What the console shows of the excavator (block E13). */
+  private excavatorLive(): ExcavatorLive {
+    const d = this.digger;
+    const st = d.statics.stab;
+    const T = this.ex30.toothTip(this.gv3);
+    let person = Infinity;
+    for (const w of this.workers.list) if (w.state !== 'down' && w.state !== 'gone') person = Math.min(person, Math.hypot(w.x - d.x, w.z - d.z));
+    const r2 = (v: number) => Math.round(v * 100) / 100;
+    const sh = this.shift;
+    return {
+      engine: d.engine,
+      rpm: Math.round(d.rpm),
+      locked: d.hyd.locked,
+      range: d.hyd.range,
+      track: r2((Math.abs(d.vL) + Math.abs(d.vR)) / 2),
+      swing: r2(d.swing),
+      teethUp: r2(T.y - this.ground.height(T.x, T.z)),
+      fill: r2(d.fill),
+      bucketT: r2(st.load),
+      truckT: r2(d.scale.total),
+      target: d.scale.target,
+      load: r2(st.load),
+      rated: Number.isFinite(st.rated) ? r2(st.rated) : -1,
+      radius: r2(st.radius),
+      margin: r2(st.margin),
+      edge: st.edge,
+      oilT: Math.round(d.hyd.oilT),
+      coolant: Math.round(d.coolant),
+      fuel: r2(d.fuel),
+      lamps: this.ex30.monitor.lamps.map((l) => l.label),
+      person: Number.isFinite(person) ? r2(person) : null,
+      rules: sh.rules.events
+        .slice(-8)
+        .reverse()
+        .map((e) => ({ t: Math.round(e.t - sh.startT), severity: e.severity, text: e.text })),
     };
   }
 

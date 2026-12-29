@@ -60,7 +60,7 @@ async function logic(page, r) {
     return out;
   });
   const okBank = (b) => b.length === 5 && b.every((x) => x === '3:true:true');
-  r.check(okBank(res.banks.dozer) && okBank(res.banks.truck), 'a bank of five questions a course, three options each, the answer one of them, each with why', J(res.banks));
+  r.check(okBank(res.banks.dozer) && okBank(res.banks.truck) && okBank(res.banks.excavator), 'a bank of five questions a course, three options each, the answer one of them, each with why', J(res.banks));
   r.check(res.wrap === 0 && res.a1 === 'answered' && res.a1view.answered === res.wrongWas && res.a1view.sel === res.wrongWas && res.a1view.correct === 0 && res.a1view.why, 'choose (round the options), answer: wrong is said, the choice then stays put, why is shown', J(res.a1view));
   r.check(res.next === 'next' && res.n2 === 2 && res.res.length === 8 && res.res.slice(-1)[0] === 'done', 'again: the next question; after the last, the result', J(res.res));
   r.check(res.end.done && res.end.correct === 4 && res.end.score === 80 && res.end.passed && res.end.view && res.end.close === 'close', 'four of five right passes (80 %)', J(res.end));
@@ -219,7 +219,7 @@ async function consoleTab(page, r) {
     await until(cabPage, () => window.__vow.mine.quiz?.course === 'truck', 60000);
     await con.waitForFunction(() => /theory quiz on: question 1 \/ 5/.test(document.querySelector('#tsub').textContent), null, { timeout: 60000 }).catch(() => {});
     const sub = await con.evaluate(() => document.querySelector('#tsub').textContent);
-    r.check(J(btns.quiz) === J(['dozer', 'truck']) && btns.sign && /theory quiz on: question 1 \/ 5 · 0 right/.test(sub), 'the console: Quiz beside Sign off; it puts the quiz on the cab card and follows it', J(btns) + sub);
+    r.check(J(btns.quiz) === J(['dozer', 'truck', 'excavator']) && btns.sign && /theory quiz on: question 1 \/ 5 · 0 right/.test(sub), 'the console: Quiz beside Sign off; it puts the quiz on the cab card and follows it', J(btns) + sub);
     // Passed in the cab: the console shows theory done, by the quiz (nothing to undo).
     await cabPage.evaluate(() => {
       const m = window.__vow.mine;

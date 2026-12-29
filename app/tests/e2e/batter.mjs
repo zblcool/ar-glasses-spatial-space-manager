@@ -73,7 +73,8 @@ async function rules(page, r) {
       run(0.2, { ...base, horn: true });
       run(0.3, base);
       h.push(sh.card().lines.at(-1).text);
-      run(5, (tt) => ({ ...base, x: P.x - 10 + Math.min(10, (tt - 6) * 2.5), z: P.z, track: 1 }));
+      // (Carried low on the way: travelling with it up is a safety rule's, exrules.ts.)
+      run(5, (tt) => ({ ...base, x: P.x - 10 + Math.min(10, (tt - 6) * 2.5), z: P.z, track: 1, teethUp: 0.5 }));
       const there = { x: P.x, z: P.z, teethUp: 1.5 };
       run(0.5, there);
       h.push(sh.card().lines.at(-1).text);
@@ -106,7 +107,7 @@ async function rules(page, r) {
       run(2.5, { ground: bad, teeth: [0, 3, -2] });
       out.b = { stage: sh.stage?.id, score: sh.stages[0].score, marks: sh.stages[0].deductions };
       const P = SHIFT.park;
-      run(4, (tt) => ({ x: P.x - 20 + Math.min(10, (tt - 702.5) * 2.5), z: P.z, track: 1, teethUp: 1.2 }));
+      run(4, (tt) => ({ x: P.x - 20 + Math.min(10, (tt - 702.5) * 2.5), z: P.z, track: 1, teethUp: 0.5 }));
       run(12.1, { x: P.x - 10, z: P.z, teethUp: 1.2 });
       run(2.5, { x: P.x - 10, z: P.z, teethUp: 1.2, engine: 'off' });
       out.d = { finished: sh.finished, score: sh.stages[1].score, marks: sh.stages[1].deductions, total: sh.score, said: said.at(-1) };
@@ -129,7 +130,7 @@ async function rules(page, r) {
       R.seek(0);
       const j = R.jump(1);
       out.jump = { mark: j && `${j.kind}|${j.text}|${j.t}`, t: Math.round(R.t * 100) / 100 };
-      out.html = { title: /<title>Excavator drill · A\. Trainee<\/title>/.test(html), head: /<h1>Excavator drill: \d+\/100<\/h1>/.test(html), rows: (html.match(/<tr><td>/g) ?? []).length, mark: html.includes('−15 Trimmed without the batter&#x27;s') || html.includes("−15 Trimmed without the batter's design from its hub (X)") };
+      out.html = { title: /<title>Excavator drill · A\. Trainee<\/title>/.test(html), head: /<h1>Excavator drill: \d+\/100 · not passed<\/h1>/.test(html) && !/Failed:/.test(html), rows: (html.match(/<tr><td>/g) ?? []).length, mark: html.includes('−15 Trimmed without the batter&#x27;s') || html.includes("−15 Trimmed without the batter's design from its hub (X)") };
     }
     // A replay between two samples: the swing the short way round (through half a turn), the bucket's load, its soil as it was.
     {
@@ -211,8 +212,8 @@ async function rules(page, r) {
     J(o.d),
   );
   r.check(
-    o.csv[0] === 'stage,score,time (s),points off,what' && o.csv.length === 13 && o.csv[1].startsWith('"Trim the batter",67,') && o.csv.includes('"Trim the batter",,,15,"Trimmed without the batter\'s design from its hub (X)"') && /^"Drill \(\d{4}-.+\)",62,\d+,,$/.test(o.csv.at(-1)) && o.html.title && o.html.head && o.html.rows === 2 && o.html.mark,
-    'the report as a spreadsheet (a row a stage and a row a point off, the whole last) and as a page (who, the score, a row a stage)',
+    o.csv[0] === 'stage,score,time (s),points off,what' && o.csv.length === 13 && o.csv[1].startsWith('"Trim the batter",67,') && o.csv.includes('"Trim the batter",,,15,"Trimmed without the batter\'s design from its hub (X)"') && /^"Drill \(\d{4}-.+\)",62,\d+,,"not passed"$/.test(o.csv.at(-1)) && o.html.title && o.html.head && o.html.rows === 2 && o.html.mark,
+    'the report as a spreadsheet (a row a stage and a row a point off, the whole last, not passed: a stage under 70) and as a page (who, the score and the result, a row a stage)',
     J({ csv: o.csv, html: o.html }),
   );
   {
