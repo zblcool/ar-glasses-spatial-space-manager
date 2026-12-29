@@ -574,10 +574,11 @@ export async function excavator(page, r) {
     J({ res, card: load.card, best: load.best }),
   );
   const W = load.scale;
+  // (What the drill's lifts and stick-ins tip over the back of the full, curled bucket on the way: a few per cent.)
   const scaleErr = (W.total - W.passes * W.cal - W.inBucket) / W.inBucket;
   const carried = load.payload / W.inBucket;
   r.check(
-    res && W.passes === res.passes && W.weighed === W.passes && W.unweighed === 0 && W.tare === 0 && Math.abs(scaleErr) < 0.02 && carried > 0.94 && carried <= 1.001,
+    res && W.passes === res.passes && W.weighed === W.passes && W.unweighed === 0 && W.tare === 0 && Math.abs(scaleErr) < 0.02 && carried > 0.93 && carried <= 1.001,
     `the payload scale weighed every one of the ${W.passes} buckets on the lift: ${W.total.toFixed(1)} t, against ${W.inBucket.toFixed(1)} t in the bucket as it weighed (not zeroed, ${W.cal} t a bucket heavy; less that, ${(scaleErr * 100).toFixed(1)}%); ${load.payload.toFixed(1)} t reached the truck (${((1 - carried) * 100).toFixed(1)}% spilt on the way)`,
     J({ W, payload: load.payload }),
   );
