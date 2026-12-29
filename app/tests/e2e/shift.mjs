@@ -331,6 +331,16 @@ async function consoleTab(page, r) {
     await cabPage.goto(url);
     await cabPage.waitForFunction(() => window.__vow && window.__vow.mine, null, { timeout: 240000 });
     await pastSetup(cabPage);
+    // The toasts collected, as openMine does for the main page.
+    await cabPage.evaluate(() => {
+      const m = window.__vow.mine;
+      window.__toasts = [];
+      const o = m.onToast;
+      m.onToast = (s) => {
+        window.__toasts.push(s);
+        o.call(m, s);
+      };
+    });
     const con = await ctx.newPage();
     con.on('pageerror', (e) => r.check(false, `no page error in the console (${e.message.slice(0, 200)})`));
     await con.setViewportSize({ width: 1280, height: 1100 });
