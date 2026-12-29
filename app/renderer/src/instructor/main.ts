@@ -637,13 +637,13 @@ function shiftPanel(s: MineSnapshot): void {
   $('#shsub').textContent = !sh
     ? 'not started'
     : sh.active
-      ? `${sh.name === 'Drill' ? 'trench drill · ' : ''}stage ${sh.stage + 1} of ${sh.of} · ${clock(sh.elapsed)}${sh.score !== null ? ` · ${sh.score} so far` : ''}`
+      ? `${sh.name === 'Drill' ? (sh.stages[0]?.id === 'load' ? 'loading drill · ' : 'trench drill · ') : ''}stage ${sh.stage + 1} of ${sh.of} · ${clock(sh.elapsed)}${sh.score !== null ? ` · ${sh.score} so far` : ''}`
       : sh.finished
         ? `done · ${sh.score}/100 in ${clock(sh.elapsed)}`
         : 'ended';
   $('#shstages').innerHTML = sh
     ? sh.stages.map((x, i) => `<li class="${x.state}"><span>${i + 1}. ${esc(x.title)}</span><b>${x.score ?? (x.state === 'now' ? '…' : '')}</b></li>`).join('')
-    : '<li class="empty">Walk-around, start and warm up, travel to the face, set up, dig the trench to grade, backfill it: each stage on the cab\'s card, scored here.</li>';
+    : '<li class="empty">Walk-around, start and warm up, travel to the face, set up, load three trucks, dig the trench to grade, backfill it: each stage on the cab\'s card, scored here.</li>';
   $('#shchecks').innerHTML = (sh?.checks ?? [])
     .map((c) => `<li class="${c.done ? 'done' : c.failed ? 'failed' : ''}">${c.done ? '✔' : c.failed ? '✖' : '○'} ${esc(c.label)}${c.note ? ` <small>${esc(c.note)}</small>` : ''}</li>`)
     .join('');

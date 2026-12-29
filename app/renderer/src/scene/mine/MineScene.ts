@@ -85,12 +85,13 @@ import { Rain } from './rain';
 import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type ScenarioAction } from './scenario';
 import { HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler, HOIST_TIMES } from './hauler';
+import { bucketMaterial } from './bucketload';
 import { CAM_REGION, LAMP_AT, monitorLamps, PAGE_TITLE, type MonitorData } from './exmonitor';
 import { GRADE, GRADE_KINDS, GRADE_NAME, GradeGuide, GradeMarks, gradeBottom, gradeDesign, type GradeReading, type GradeStake, type GradeTarget } from './grade';
 import { ARM_DUMP, ARM_LOW, BUCKET_CARRY, BUCKET_DUMP, LOADER, LOADER_CAB_TOP, LOADER_CYCLE, ZBAR_LINK } from './loader';
 import { BAND, HaulDrill } from './haul';
 import { FACE, FaceSite, standMarker, trenchPipe } from './face';
-import { ExShift, SHIFT, type ShiftFrame, type ShiftSnapshot, type ShiftStageId } from './shift';
+import { ExShift, LOAD, SHIFT, type ShiftFrame, type ShiftSnapshot, type ShiftStageId } from './shift';
 import { TRENCH, trenchStand, type TrenchGround } from './trench';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
 import { Workers, type DozerPose, type WorkerEvent, type WorkerScript } from './workers';
@@ -185,6 +186,13 @@ export const DIG_PARK = { x: -14, z: -6, yaw: 0.4 };
 const SHIFT_PARKED = { boom: 0.16, stick: 0.1, bucket: 0.6 };
 /** The air the excavator's oil cools to (°C) outside the shift's cool morning. */
 const AIR = 25;
+/**
+ * The work face's loading (block E11): each bay's floor (about its body's middle: half its width; from the
+ * excavator's slew centre, from in front of the truck's front to behind its tail), where spill is cleaned up;
+ * how far round a truck's front unit the bucket is over its cab (m).
+ */
+const BAY_FLOOR = { hx: 2.6, z0: -9.5, z1: 2.9 };
+const CAB_MARGIN = 0.3;
 /** The loading drill: the truck body's middle from the excavator's slew centre (m). */
 const LOAD_REACH = 6.3;
 /** The three machines you can sit in (M: the dozer and the truck; ⇧M or the training menu: the excavator). */
@@ -486,6 +494,13 @@ export class MineScene {
           k.shake = Math.min(1.2, k.shake + mass * 0.06);
           this.digPourTo = 'truck';
           this.digPourFleet = b.fleet;
+          if (b.fleet) {
+            const lp = this.loadPass;
+            lp.fleet = b.fleet;
+            lp.mass += mass;
+            lp.vol += vol;
+            lp.soil = soil;
+          }
           if (k === this.truck) {
             // Parked, the truck's model isn't redrawn: keep it up to date while it is being loaded.
             this.truckLeft = this.t;
@@ -498,6 +513,7 @@ export class MineScene {
       }
       // (Lost off the heap on the way, anywhere: spilled too; it falls in clods.)
       this.digLoad.pour(this.t, vol, mass, null, near || !!spill);
+      if ((near || spill) && this.face.active) this.loadSpill += vol;
       if (spill) this.lumps.tailBurst(p, this.digV.set(0, -1, 0), Math.min(0.5, 0.15 + vol), SOILS[soil]);
       this.ground.drop(p.x, p.z, vol, soil);
       this.marks.erase(p.x - 4, p.z - 4, p.x + 4, p.z + 4, (x, z) => this.ground.height(x, z));
@@ -571,8 +587,8 @@ export class MineScene {
   private digHitAt = -10;
   /** The excavator's shift (block E9): its stages, the stand marked at the face, the horn blown this frame, when it ended. */
   readonly shift = new ExShift(FACE.stand, FACE.spoil);
-  /** A whole shift, or only its trench and backfill (the trench drill, block E10). */
-  shiftPlan: 'shift' | 'trench' = 'shift';
+  /** A whole shift, or only its loading (the loading drill, block E11), or its trench and backfill (the trench drill, block E10). */
+  shiftPlan: 'shift' | 'trench' | 'load' = 'shift';
   private readonly shiftMark = standMarker();
   /** The pipe laid in the trench for the backfill (block E10). */
   private readonly trenchPipe = trenchPipe(TRENCH.to - TRENCH.from, TRENCH.pipe);
@@ -589,7 +605,12 @@ export class MineScene {
     t: 0, dt: 0, walk: { active: false, finished: false, count: 0, of: 0, score: 0, found: 0, faults: 0, falseAlarms: 0 }, onFoot: false, belt: false, engine: 'off', locked: true, oilT: 25,
     lever: { boom: 0, stick: 0, bucket: 0, swing: 0, left: 0, right: 0 }, joints: { swing: 0, boom: 0, stick: 0, bucket: 0 }, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, v: 0, track: 0, hi: false, cabForward: true, teethUp: 0, hit: false, horn: false, pad: false,
     teeth: [0, 0, 0], grade: { hub: false, moved: false }, pours: [], fell: 0, design: null, ground: null,
+    load: { passes: [], sent: [], knocks: 0, spilled: 0, overCab: '', floor: 0, bays: 0, waiting: false, total: 0, target: FACE.target, scalePasses: 0, pending: false, tared: false },
   };
+  /** The work face's loading (block E11): soil spilled there (m^3, running), the bucket going into a face truck now, when the bays' floor was last measured. */
+  private loadSpill = 0;
+  private readonly loadPass = { fleet: '', mass: 0, vol: 0, soil: 0 };
+  private loadFloorAt = -10;
   private digLockAt = -10;
   /** The bucket's spill said (m^3 when, s) and its stuck clay (block E5). */
   /** Where the excavator has dug lately: the ground there settles (block E6), until when (s). */
@@ -851,7 +872,10 @@ export class MineScene {
       if (!other || other.state !== 'loading') this.digger.scale.clear(FACE.target);
     };
     // A truck sent off: the scale starts on the next (in the other bay, or still to come).
-    this.face.onSent = () => this.digger.scale.clear(FACE.target);
+    this.face.onSent = (q) => {
+      this.digger.scale.clear(FACE.target);
+      if (this.shift.active) this.shiftFr.load.sent.push({ fleet: q.fleet, payload: q.ai.k.payload });
+    };
     this.haul.onNote = (text) => {
       if (this.assessment.active) this.assessment.note(this.obs, text);
     };
@@ -1768,6 +1792,9 @@ export class MineScene {
         shiftMarkShown: this.shiftMark.visible,
         shiftPlan: this.shiftPlan,
         pipeShown: this.trenchPipe.visible,
+        loadFloor: r(this.shiftFr.load.floor),
+        overCab: this.shiftFr.load.overCab,
+        loadSpill: r(this.loadSpill),
         swingInertia: Math.round(d.statics.swingInertia),
         dug: r(d.dug),
         poured: r(d.poured),
@@ -2507,7 +2534,7 @@ export class MineScene {
       case 'scaleNext': {
         // . : the next truck: the total cleared.
         const was = d.scale.total;
-        d.scale.clear(this.digLoad.active ? LOAD_TARGET : ADT.rated);
+        d.scale.clear(this.digLoad.active ? LOAD_TARGET : this.face.active ? FACE.target : ADT.rated);
         this.onToast(`Scale: next truck · the last one had ${was.toFixed(1)} t · target ${d.scale.target} t`);
         return true;
       }
@@ -2745,8 +2772,15 @@ export class MineScene {
       {
         id: 'shift',
         label: this.shift.active ? 'End the shift' : 'Excavator · a shift, stage by stage',
-        sub: 'Walk round it, start it and warm the oil, travel to the face, set up there, dig the trench to grade and backfill it: each stage\'s goals on the card, scored · the instructor follows it',
+        sub: 'Walk round it, start it and warm the oil, travel to the face, set up there, load three trucks, dig the trench to grade and backfill it: each stage\'s goals on the card, scored · the instructor follows it',
         value: this.shift.active ? `Stage ${this.shift.i + 1}/${this.shift.stages.length}` : this.shift.finished ? `${this.shift.score}/100` : '',
+        disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
+      },
+      {
+        id: 'loading',
+        label: this.shift.active && this.shiftPlan === 'load' ? 'End the loading drill' : 'Excavator · load three trucks at the face',
+        sub: `The shift's loading on its own: set up at the face, three trucks called in and loaded to ${FACE.target} t on the scale (±${Math.round(LOAD.band * 100)} %), every bucket weighed, clear of the cabs, clean; the bays cleaned after · scored`,
+        value: this.shift.active && this.shiftPlan === 'load' ? `${Math.min(LOAD.trucks, this.face.sent)}/${LOAD.trucks} trucks` : '',
         disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
       },
       {
@@ -2814,6 +2848,14 @@ export class MineScene {
         this.endShift();
         this.onToast('Shift ended · T: the training menu');
       } else this.startShift();
+    } else if (id === 'loading') {
+      if (this.shift.active && this.shiftPlan === 'load') {
+        this.endShift();
+        this.onToast('Loading drill ended · T: the training menu');
+      } else {
+        this.endShift();
+        this.startLoading();
+      }
     } else if (id === 'trench') {
       if (this.shift.active && this.shiftPlan === 'trench') {
         this.endShift();
@@ -3124,6 +3166,7 @@ export class MineScene {
     this.belt = false;
     this.shiftMark.visible = false;
     this.trenchPipe.visible = false;
+    this.resetLoad();
     this.shiftPlan = 'shift';
     this.shift.start(this.t);
     this.startWalkaround(faults);
@@ -3179,6 +3222,69 @@ export class MineScene {
     this.shift.start(this.t, ['trench', 'backfill'] as ShiftStageId[]);
   }
 
+  /**
+   * The loading drill (block E11): the shift's loading on its own. The excavator warm and running, set up on
+   * its mark at the face, the lock lever down, the scale not yet zeroed; the face laid out afresh, a truck at
+   * the hold point and the next coming.
+   */
+  startLoading(): void {
+    if (this.terrain.site) {
+      this.onToast(`The work face is in the built-in pit: ${BACK_TO_PIT}`);
+      return;
+    }
+    if (this.assessment.active) {
+      this.onToast('End the assessed run first (G)');
+      return;
+    }
+    if (this.haul.active) this.haul.stop();
+    if (this.training.current >= 0) this.training.stop();
+    if (this.machine !== 'excavator' && !this.switchMachine('excavator', true)) return;
+    this.digLoad.stop();
+    if (this.grade.target) {
+      this.grade.clear();
+      this.gradeMarks.clear();
+    }
+    if (this.input.driving) this.input.stop();
+    this.input.override = null;
+    const d = this.digger;
+    this.face.start(this.ground, this.world);
+    const S = FACE.stand;
+    d.place(S.x, S.z, S.yaw, this.world);
+    d.swing = 0;
+    d.boom = 0.3;
+    d.stick = 0.4;
+    d.bucket = 0.6;
+    d.empty(this.ex30);
+    d.pose(this.ex30);
+    d.hyd.ambient = AIR;
+    d.hyd.oilT = Math.max(d.hyd.oilT, 35);
+    d.travel = false;
+    d.hyd.range = 'lo';
+    if (d.engine !== 'running') d.runEngine();
+    d.hyd.locked = false;
+    this.digPourTo = '';
+    this.digPourFleet = '';
+    this.resetLoad();
+    this.shiftMark.visible = false;
+    this.trenchPipe.visible = false;
+    this.shiftPlan = 'load';
+    this.shift.start(this.t, ['load'] as ShiftStageId[]);
+  }
+
+  /** The loading's counts afresh: the scale cleared and not zeroed (the shift's machine has not been weighed with yet), nothing in a pass, the floor measured at once. */
+  private resetLoad(): void {
+    const sc = this.digger.scale;
+    sc.clear(FACE.target);
+    sc.tare = 0;
+    sc.emptyRead = NaN;
+    const lp = this.loadPass;
+    lp.fleet = '';
+    lp.mass = lp.vol = 0;
+    this.shiftFr.load.passes.length = 0;
+    this.shiftFr.load.sent.length = 0;
+    this.loadFloorAt = -10;
+  }
+
   /** The shift stopped (another drill, free driving, the console): the morning's air back to the usual. */
   private endShift(): void {
     if (this.shift.active) {
@@ -3193,6 +3299,51 @@ export class MineScene {
     this.shiftMark.visible = false;
     this.trenchPipe.visible = false;
     this.digger.hyd.ambient = AIR;
+  }
+
+  /** The work face's trucks and the bucket among them, for the shift's loading (block E11). */
+  private loadFrame(t: number): void {
+    const L = this.shiftFr.load;
+    const d = this.digger;
+    const sc = d.scale;
+    L.knocks = d.bumps;
+    L.spilled = this.loadSpill;
+    L.overCab = this.overCab();
+    L.bays = this.face.trucks.filter((q) => q.bay !== 0 && (q.state === 'spotting' || q.state === 'backing' || q.state === 'loading')).length;
+    L.waiting = !!this.face.waiting;
+    L.total = sc.total;
+    L.target = sc.target;
+    L.scalePasses = sc.passes;
+    L.pending = sc.pending;
+    L.tared = sc.tare !== 0;
+    // The bays' floor: the soil on it (loose, and pressed by the tracks), twice a second.
+    if (this.face.active && t - this.loadFloorAt >= 0.5) {
+      this.loadFloorAt = t;
+      let v = 0;
+      for (const b of [-1, 1] as const) {
+        const x = FaceSite.bayX(b);
+        const a = this.ground.account(x - BAY_FLOOR.hx, FACE.stand.z + BAY_FLOOR.z0, x + BAY_FLOOR.hx, FACE.stand.z + BAY_FLOOR.z1);
+        v += a.loose + a.compacted;
+      }
+      L.floor = v;
+    }
+  }
+
+  /** The work face truck whose cab (its front unit, and a little round it) the bucket is over, or ''. */
+  private overCab(): string {
+    if (!this.face.active) return '';
+    const m = this.ex30.mouth(this.gv3);
+    const F = ADT.frontBox;
+    for (const q of this.face.trucks) {
+      if (q.state === 'away') continue;
+      const k = q.ai.k;
+      const s = Math.sin(k.yawF);
+      const c = Math.cos(k.yawF);
+      const dx = m.x - (k.x + s * F.cz);
+      const dz = m.z - (k.z + c * F.cz);
+      if (Math.abs(dx * c - dz * s) < F.hx + CAB_MARGIN && Math.abs(dx * s + dz * c) < F.hz + CAB_MARGIN && m.y > k.y + 1) return q.fleet;
+    }
+    return '';
   }
 
   /** Each frame of the shift: the machine read for its stages; the stand's marker while it is wanted. */
@@ -3240,8 +3391,11 @@ export class MineScene {
     f.fell = this.wallFell;
     f.design = D;
     f.ground = D ? this.trenchGround : null;
+    this.loadFrame(t);
     this.shift.update(f);
     f.pours.length = 0;
+    f.load.passes.length = 0;
+    f.load.sent.length = 0;
     if (!this.shift.active) this.shiftShown = t;
     // The stand marked at the face for the travel and the set-up, and at the trench until the machine is set up
     // there; green once the machine is on it, square.
@@ -3691,6 +3845,11 @@ export class MineScene {
         this.digPeak = -1;
         const sc = d.scale;
         const res = sc.emptied(this.digPourTo === 'truck');
+        // A bucket into a work face truck, for the shift's loading (block E11): how much went in, weighed or not, how full it was.
+        const lp = this.loadPass;
+        if (lp.fleet && this.digPourTo === 'truck' && this.shift.active) this.shiftFr.load.passes.push({ fleet: lp.fleet, mass: lp.mass, weighed: res === 'added', share: lp.vol / (EX30_BUCKET_M3 * bucketMaterial(lp.soil).fill) });
+        lp.fleet = '';
+        lp.mass = lp.vol = 0;
         if (res === 'added' && sc.remaining <= 0.05) this.onToast(`Scale: the truck is at its target · ${sc.total.toFixed(1)} t in ${sc.passes} passes · . for the next truck`);
         else if (res === 'unweighed') this.onToast('Scale: that bucket went in unweighed (lift steadily to weigh it): the total is short of the load');
       }

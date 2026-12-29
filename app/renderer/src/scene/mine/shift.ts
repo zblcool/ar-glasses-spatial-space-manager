@@ -15,14 +15,19 @@ import { surveyTrench, TRENCH, trenchStand, trenchStations, trenchTopHalf, type 
  *      the view and the balance are best); nothing hit;
  *   4. set up at the face: on the mark, the tracks square to the face with the sprockets at the back (away
  *      from the rock and the digging), standing level, stopped;
- *   5. dig the trench to grade (block E10, trench.ts): over to the trench west of the face, set up on its
+ *   5. load three trucks from the muckpile (block E11): each called in with the horn, loaded on the payload
+ *      scale to its target (within 5 %), every bucket weighed on a steady lift, the bucket never over a
+ *      truck's cab, no knocks on the trucks' steel, little spilled; sent off with two blasts; the spill
+ *      cleaned off the bays' floor after (a truck's tyres are cut on rock left in its bay). Scored on the
+ *      payloads, the passes (weighed, full), the cycle, the cab, the knocks, the spill;
+ *   6. dig the trench to grade (block E10, trench.ts): over to the trench west of the face, set up on its
  *      line behind its hub, its design taken from the hub into the grade guidance (X), a stretch of it dug
  *      to grade; scored on the bottom (on grade, left high, over-dug), the walls (in line, as wide as the
  *      bucket and no wider than the design), the spoil (in its area, a metre back from the edge), a wall
  *      fallen in, the time;
- *   6. backfill over the pipe the crew lays in it: the first of the fill placed low over the pipe, not
+ *   7. backfill over the pipe the crew lays in it: the first of the fill placed low over the pipe, not
  *      dropped on it, filled back to the ground and not heaped, tracked over to settle it.
- * Later blocks add the stages that follow (loading the trucks, trimming a slope, shutting down).
+ * Later blocks add the stages that follow (trimming a slope, shutting down).
  *
  * The figures are the class's operating manuals' and site rules', commonly: warm the hydraulic oil to about
  * 20 °C before full work (a few minutes at low idle first; here shortened), travel with the sprockets at the
@@ -55,6 +60,31 @@ export const SHIFT = {
   square: (5 * Math.PI) / 180,
   level: (3 * Math.PI) / 180,
   hold: 3,
+};
+
+/**
+ * Loading the trucks (block E11). The band is the usual dispatch rule for a payload scale (within 5 % of the
+ * target: under, the haul is wasted; over, the tyres, frames and the road pay, and it spills on the way); the
+ * cycle is a fair one for a 30 t excavator loading a truck beside it (the class's handbooks: about 20 s for an
+ * expert, a quarter turn, easy digging; 30 here for a trainee in the glasses); the floor is the bays' (rock
+ * spilled there cuts a loaded truck's tyres).
+ */
+export const LOAD = {
+  /** Trucks to load. */
+  trucks: 3,
+  /** Within this share of the target either way (5 %). */
+  band: 0.05,
+  /** The mean cycle (s) for full marks; a pass longer than `wait` after the last is a wait for a truck, not a cycle. */
+  par: 30,
+  wait: 90,
+  /** Buckets this full of a full one on average (part buckets: more passes than needed). */
+  fill: 0.8,
+  /** Spilled beside the trucks or off the bucket, forgiven (m^3, loose). */
+  spill: 0.3,
+  /** Left on the bays' floor at most (m^3), once the trucks are gone. */
+  clean: 0.3,
+  /** The bucket out of a cab this long (s) before it counts again. */
+  rearm: 2,
 };
 
 /** The work face's spoil area (x0, x1, z0, z1). */
@@ -111,6 +141,33 @@ export interface ShiftFrame {
   /** The work face's design trench and the ground, for the trench's stages (null away from the face). */
   design: GradeTarget | null;
   ground: TrenchGround | null;
+  /** The work face's loading (block E11). */
+  load: ShiftLoad;
+}
+
+/** The work face's trucks and the bucket among them, as the loading stage reads them. */
+export interface ShiftLoad {
+  /** Buckets tipped into a face truck this frame: which truck, how much went in (t), weighed on the lift, its share of a full bucket. */
+  passes: Array<{ fleet: string; mass: number; weighed: boolean; share: number }>;
+  /** Trucks sent off this frame, with what they carry (t, their own scales'). */
+  sent: Array<{ fleet: string; payload: number }>;
+  /** Knocks on the trucks' steel and soil spilled (beside a truck, or off the bucket on the way; m^3 loose): running totals. */
+  knocks: number;
+  spilled: number;
+  /** The truck whose cab the bucket is over now ('' none). */
+  overCab: string;
+  /** Soil on the bays' floor (m^3: loose and pressed). */
+  floor: number;
+  /** Trucks in the bays (backing in or loading); one waiting at the hold point. */
+  bays: number;
+  waiting: boolean;
+  /** The scale: this truck's total, its target (t), the passes added, a bucket weighed and not yet tipped. */
+  total: number;
+  target: number;
+  scalePasses: number;
+  pending: boolean;
+  /** The scale zeroed on the empty bucket (it reads a little heavy until it is). */
+  tared: boolean;
 }
 
 export interface ShiftCheck {
@@ -492,6 +549,160 @@ function inTrench(t: GradeTarget, x: number, z: number): boolean {
   return a >= TRENCH.from - 0.5 && a <= TRENCH.to + 0.5 && Math.abs(c) <= trenchTopHalf(t) + 0.3;
 }
 
+/** 5. Three trucks loaded to their target on the scale, weighed, clear of the cabs, clean; the bays cleaned after. */
+class LoadStage extends ShiftStage {
+  readonly id = 'load';
+  readonly title = 'Load three trucks';
+  readonly brief: string;
+  /** The trucks sent off (fleet, payload); the buckets in (when, which truck, share of a full one); those unweighed. */
+  readonly sent: Array<{ fleet: string; payload: number }> = [];
+  readonly passes: Array<{ t: number; fleet: string; share: number }> = [];
+  private unweighed = 0;
+  private knocks0 = 0;
+  private spill0 = 0;
+  private floor0 = 0;
+  /** Over a cab: which truck now, when the bucket was last over one, how many times. */
+  private cab = '';
+  private cabAt = -100;
+  private cabs = 0;
+  private readonly lo: number;
+  private readonly hi: number;
+
+  constructor(private readonly target: number) {
+    super();
+    this.lo = target * (1 - LOAD.band);
+    this.hi = target * (1 + LOAD.band);
+    const lo = this.lo.toFixed(1);
+    const hi = this.hi.toFixed(1);
+    this.brief = `zero the scale on the empty bucket (,), horn once for a truck; load it from the muckpile to ${target} t on the scale (${lo} to ${hi} t), each bucket weighed on a steady lift; never over a truck's cab, no knocks, little spilled; two blasts send it off. After the third, clean the spill off the bays' floor`;
+    this.checks.push(
+      { id: 'trucks', label: `${LOAD.trucks} trucks loaded to ${lo}–${hi} t`, done: false },
+      { id: 'weighed', label: 'Every bucket weighed on a steady lift', done: false },
+      { id: 'cab', label: "The bucket never over a truck's cab", done: false },
+      { id: 'clean', label: 'No knocks on the trucks, little spilled', done: false },
+      { id: 'floor', label: "The bays' floor cleaned up after", done: false },
+    );
+  }
+
+  begin(f: ShiftFrame): void {
+    super.begin(f);
+    this.knocks0 = f.load.knocks;
+    this.spill0 = f.load.spilled;
+    this.floor0 = f.load.floor;
+  }
+
+  /** Since the stage began: knocks, soil spilled (m^3), soil on the bays' floor (m^3). */
+  private knocks(f: ShiftFrame): number {
+    return Math.max(0, f.load.knocks - this.knocks0);
+  }
+
+  private spilled(f: ShiftFrame): number {
+    return Math.max(0, f.load.spilled - this.spill0);
+  }
+
+  private floor(f: ShiftFrame): number {
+    return Math.max(0, f.load.floor - this.floor0);
+  }
+
+  update(f: ShiftFrame): boolean {
+    const L = f.load;
+    for (const p of L.passes) {
+      this.passes.push({ t: f.t, fleet: p.fleet, share: p.share });
+      if (!p.weighed) this.unweighed++;
+    }
+    for (const q of L.sent) {
+      if (this.sent.length >= LOAD.trucks) break;
+      this.sent.push(q);
+      const pct = Math.round((100 * (q.payload - this.target)) / this.target);
+      if (q.payload > this.hi) this.take('over', `Truck ${q.fleet} overloaded: ${q.payload.toFixed(1)} t (+${pct} %)`, 10 + Math.max(0, pct - 5), 30);
+      else if (q.payload < this.lo) this.take('under', `Truck ${q.fleet} sent off short: ${q.payload.toFixed(1)} t (${pct} %)`, 8 + 0.5 * Math.max(0, -pct - 5), 24);
+    }
+    // The bucket over a truck's cab: counted as it goes over (once, until it has been clear of the cabs a while).
+    if (L.overCab) {
+      if (L.overCab !== this.cab && f.t - this.cabAt > LOAD.rearm) {
+        this.cabs++;
+        this.take('cab', `Bucket over a truck's cab (${this.cabs}×)`, 10, 20);
+      }
+      this.cab = L.overCab;
+      this.cabAt = f.t;
+    } else if (f.t - this.cabAt > LOAD.rearm) this.cab = '';
+    const n = this.sent.length;
+    const all = n >= LOAD.trucks;
+    const tr = this.check('trucks');
+    tr.note = n ? `${n} of ${LOAD.trucks} · ${this.sent.map((q) => q.payload.toFixed(1)).join(', ')} t` : `0 of ${LOAD.trucks}`;
+    tr.failed = this.sent.some((q) => q.payload < this.lo || q.payload > this.hi);
+    tr.done = all && !tr.failed;
+    const we = this.check('weighed');
+    we.note = `${this.passes.length} bucket${this.passes.length === 1 ? '' : 's'}${this.unweighed ? ` · ${this.unweighed} unweighed` : ''}`;
+    we.failed = this.unweighed > 0;
+    we.done = all && !we.failed;
+    const cb = this.check('cab');
+    cb.failed = this.cabs > 0;
+    cb.done = all && !cb.failed;
+    const knocks = this.knocks(f);
+    const spilled = this.spilled(f);
+    const cl = this.check('clean');
+    cl.note = `${knocks} knock${knocks === 1 ? '' : 's'} · ${spilled.toFixed(1)} m³ spilled`;
+    cl.failed = knocks > 0 || spilled > LOAD.spill;
+    cl.done = all && !cl.failed;
+    const fl = this.check('floor');
+    const left = this.floor(f);
+    fl.note = left >= 0.05 ? `${left.toFixed(1)} m³ on it` : undefined;
+    fl.done = all && left <= LOAD.clean;
+    return fl.done;
+  }
+
+  /** The cycles: from one bucket into a truck to the next into the same one (s), the waits for a truck left out. */
+  get cycles(): number[] {
+    const out: number[] = [];
+    for (let i = 1; i < this.passes.length; i++) {
+      const a = this.passes[i - 1];
+      const b = this.passes[i];
+      if (a.fleet === b.fleet && b.t - a.t < LOAD.wait) out.push(b.t - a.t);
+    }
+    return out;
+  }
+
+  /** The mean bucket's share of a full one (0..1). */
+  get fill(): number {
+    return this.passes.length ? this.passes.reduce((a, p) => a + Math.min(1, p.share), 0) / this.passes.length : 0;
+  }
+
+  /** The mean cycle (s; 0 before two buckets into one truck). */
+  get cycle(): number {
+    const c = this.cycles;
+    return c.length ? c.reduce((a, v) => a + v, 0) / c.length : 0;
+  }
+
+  protected settle(f: ShiftFrame): void {
+    if (this.unweighed) this.take('unweighed', `${this.unweighed} bucket${this.unweighed > 1 ? 's' : ''} tipped in unweighed`, 2 * this.unweighed, 10);
+    const knocks = this.knocks(f);
+    if (knocks) this.take('knock', `Knocked a truck's body ${knocks}×`, 3 * knocks, 15);
+    const spilled = this.spilled(f);
+    if (spilled > LOAD.spill) this.take('spill', `${spilled.toFixed(1)} m³ spilled`, 5 * (spilled - LOAD.spill), 15);
+    const fill = this.fill;
+    if (this.passes.length && fill < LOAD.fill) this.take('fill', `Part buckets: ${Math.round(fill * 100)} % full on average`, 40 * (LOAD.fill - fill), 10);
+    const cyc = this.cycle;
+    if (cyc > LOAD.par) this.take('cycle', `Cycle ${Math.round(cyc)} s (par ${LOAD.par} s)`, cyc - LOAD.par, 15);
+  }
+
+  hint(f: ShiftFrame): string {
+    const L = f.load;
+    const horn = f.pad ? 'L3' : 'Space';
+    const n = this.sent.length;
+    if (n >= LOAD.trucks) return `Clean up: ${this.floor(f).toFixed(1)} m³ spilled on the bays' floor · bucket it back onto the pile`;
+    if (L.overCab) return "Over the truck's cab: swing back over its body · never over the cab, its driver is in it";
+    if (!L.tared && !this.passes.length) return `Zero the scale: lift the empty bucket steadily, then ,${!L.bays && L.waiting ? ` · ${horn} once: call a truck in` : ''}`;
+    if (!L.bays) return L.waiting ? `${horn} once: call the truck at the hold point into a bay` : 'The next truck is on its way to the hold point';
+    if (L.total >= this.lo) return `Loaded: ${L.total.toFixed(1)} t · ${horn} twice: send it off`;
+    if (L.pending) return `Weighed: tip it into the truck · ${L.total.toFixed(1)} of ${L.target} t so far`;
+    const rem = L.target - L.total;
+    const mean = L.scalePasses ? L.total / L.scalePasses : 0;
+    if (mean > 0.3 && rem < mean * 1.1) return `Last pass: ${rem.toFixed(1)} t, about ${Math.round((100 * rem) / mean)} % of a bucket`;
+    return `Truck ${n + 1} of ${LOAD.trucks}: ${L.total.toFixed(1)} of ${L.target} t · full buckets, each lifted steadily to weigh it`;
+  }
+}
+
 /** 5. The trench (block E10): a stretch of the design trench dug to grade on the guidance, its spoil in its area. */
 class TrenchStage extends ShiftStage {
   readonly id = 'trench';
@@ -691,7 +902,7 @@ class BackfillStage extends ShiftStage {
 }
 
 /** The stages a shift can have, in order (`ExShift.start` takes a run of them). */
-export const SHIFT_STAGES = ['walk', 'start', 'travel', 'setup', 'trench', 'backfill'] as const;
+export const SHIFT_STAGES = ['walk', 'start', 'travel', 'setup', 'load', 'trench', 'backfill'] as const;
 export type ShiftStageId = (typeof SHIFT_STAGES)[number];
 
 export interface ShiftStageView {
@@ -734,15 +945,18 @@ export class ExShift {
   constructor(
     private readonly stand: { x: number; z: number; yaw: number },
     private readonly area: ShiftArea | null = null,
+    /** The payload each truck is loaded to (t). */
+    private readonly target = 38,
   ) {}
 
-  /** A shift: all its stages, or only those named (the trench drill: the trench and the backfill). */
+  /** A shift: all its stages, or only those named (the drills: the loading; the trench and the backfill). */
   start(t: number, only: readonly ShiftStageId[] = SHIFT_STAGES): void {
     const make: Record<ShiftStageId, () => ShiftStage> = {
       walk: () => new WalkStage(),
       start: () => new StartStage(),
       travel: () => new TravelStage(this.stand),
       setup: () => new SetupStage(this.stand),
+      load: () => new LoadStage(this.target),
       trench: () => new TrenchStage(this.area),
       backfill: () => new BackfillStage(),
     };
@@ -767,9 +981,9 @@ export class ExShift {
     return this.endT >= 0;
   }
 
-  /** The trucks answer the horn (no stage so far needs them: the horn is a warning until the loading). */
+  /** The trucks answer the horn: outside the shift and in its loading stage (in the others the horn is only a warning). */
   get trucks(): boolean {
-    return !this.active;
+    return !this.active || this.stage?.id === 'load';
   }
 
   /** The stages done so far, their mean (null before the first). */
