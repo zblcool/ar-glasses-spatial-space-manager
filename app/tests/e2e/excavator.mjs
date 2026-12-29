@@ -465,6 +465,15 @@ export async function excavator(page, r) {
     const row = mine.menuItems().find((i) => i.id === 'digload');
     mine.pickMenu('digload');
     run(null, 0.3);
+    // What was in the bucket (t) each time the scale weighed it: what it should read. (What spills on the way to
+    // the truck after that is the carry's, not the scale's.)
+    const truth = [];
+    const step0 = d.scale.step.bind(d.scale);
+    d.scale.step = (i) => {
+      const ev = step0(i);
+      if (ev === 'weighed') truth.push(d.fillMass);
+      return ev;
+    };
     const body = mine.adt.group.getObjectByName('adt-body');
     const V = mine.ex30.mouth().constructor;
     const mid = body.localToWorld(new V(0, 1, HEAP_Z));
@@ -548,7 +557,8 @@ export async function excavator(page, r) {
     // The payload scale weighed each bucket on the way (not zeroed: it reads the calibration bucket's difference heavy, each bucket).
     const { CAL_BUCKET_ERR } = await import('/src/scene/mine/payload.ts');
     const sc = d.scale;
-    const scale = { passes: sc.passes, unweighed: sc.unweighed, voids: sc.voids, total: +sc.total.toFixed(3), tare: sc.tare, cal: CAL_BUCKET_ERR };
+    delete d.scale.step;
+    const scale = { passes: sc.passes, unweighed: sc.unweighed, voids: sc.voids, total: +sc.total.toFixed(3), tare: sc.tare, cal: CAL_BUCKET_ERR, weighed: truth.length, inBucket: +truth.reduce((a, b) => a + b, 0).toFixed(3) };
     return { scale, setup, during, res: mine.digLoad.result, active: mine.digLoad.active, card: mine.gs.card.lines.map((l) => l.text), best: after.value, payload: k.payload };
   });
   r.check(
@@ -564,10 +574,11 @@ export async function excavator(page, r) {
     J({ res, card: load.card, best: load.best }),
   );
   const W = load.scale;
-  const scaleErr = (W.total - W.passes * W.cal - load.payload) / load.payload;
+  const scaleErr = (W.total - W.passes * W.cal - W.inBucket) / W.inBucket;
+  const carried = load.payload / W.inBucket;
   r.check(
-    res && W.passes === res.passes && W.unweighed === 0 && W.tare === 0 && Math.abs(scaleErr) < 0.02,
-    `the payload scale weighed every one of the ${W.passes} buckets on the lift: ${W.total.toFixed(1)} t, against the truck's own ${load.payload.toFixed(1)} t (not zeroed, ${W.cal} t a bucket heavy; less that, ${(scaleErr * 100).toFixed(1)}%)`,
+    res && W.passes === res.passes && W.weighed === W.passes && W.unweighed === 0 && W.tare === 0 && Math.abs(scaleErr) < 0.02 && carried > 0.94 && carried <= 1.001,
+    `the payload scale weighed every one of the ${W.passes} buckets on the lift: ${W.total.toFixed(1)} t, against ${W.inBucket.toFixed(1)} t in the bucket as it weighed (not zeroed, ${W.cal} t a bucket heavy; less that, ${(scaleErr * 100).toFixed(1)}%); ${load.payload.toFixed(1)} t reached the truck (${((1 - carried) * 100).toFixed(1)}% spilt on the way)`,
     J({ W, payload: load.payload }),
   );
   // The score's parts: the same truck loaded badly (half buckets, a minute a cycle, two knocks, half a cube
