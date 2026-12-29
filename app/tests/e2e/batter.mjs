@@ -12,6 +12,7 @@ const J = (s) => ' ' + JSON.stringify(s).slice(0, 900);
 async function rules(page, r) {
   const o = await page.evaluate(async () => {
     const { ExShift, SHIFT, shiftReportCsv, shiftReportHtml } = await import('/src/scene/mine/shift.ts');
+    const { Replay } = await import('/src/scene/mine/assessment.ts');
     // The bank: its toe at the origin, the batter rising +z at 50 %. Along = z, across = -x.
     const D = { kind: 'slope', bm: [0, 0, 0], dir: [0, 1], depth: 0, slope: 50 };
     const ground = (top, toe = 0, firm = top) => ({
@@ -113,7 +114,33 @@ async function rules(page, r) {
       const csv = shiftReportCsv(rep);
       const html = shiftReportHtml(rep, 'A. Trainee');
       out.csv = csv.trim().split('\n');
+      // Its record (the replay's): the tape, the stages' starts and ends, each point off when and where it was taken.
+      const rec = sh.record('A. Trainee', ['night']);
+      const tr = rec.track;
+      out.rec = {
+        kind: rec.kind, operator: rec.operator, conditions: rec.conditions.join(','), score: rec.score, passed: rec.passed, duration: rec.duration, secs: Math.round(rep.secs * 100) / 100,
+        n: tr.length, flag: tr[0][14], firstT: tr[0][0], lastT: tr.at(-1)[0], len: [...new Set(tr.map((x) => x.length))].join(','), rising: tr.every((x, i) => !i || x[0] > tr[i - 1][0]),
+        t2: Math.round(sh.stages[1].startT * 100) / 100, end: Math.round(sh.endT * 100) / 100,
+        events: rec.events.map((e) => `${e.t}|${e.severity}|${e.text}`), sorted: rec.events.every((e, i) => !i || e.t >= rec.events[i - 1].t),
+        check: rec.checklist.map((c) => `${c.item}:${c.done}`).join('|'), summary: rec.summary,
+      };
+      const R = new Replay(rec);
+      out.rmarks = R.marks().map((m) => m.kind);
+      R.seek(0);
+      const j = R.jump(1);
+      out.jump = { mark: j && `${j.kind}|${j.text}|${j.t}`, t: Math.round(R.t * 100) / 100 };
       out.html = { title: /<title>Excavator drill · A\. Trainee<\/title>/.test(html), head: /<h1>Excavator drill: \d+\/100<\/h1>/.test(html), rows: (html.match(/<tr><td>/g) ?? []).length, mark: html.includes('−15 Trimmed without the batter&#x27;s') || html.includes("−15 Trimmed without the batter's design from its hub (X)") };
+    }
+    // A replay between two samples: the swing the short way round (through half a turn), the bucket's load, its soil as it was.
+    {
+      const rec = { version: 1, app: 'Viture Open Walker · Dozer Cab', kind: 'shift', operator: 'x', started: '', duration: 1, score: 0, passed: false, checklist: [], events: [], summary: {}, conditions: [], track: [
+        [0, 0, 0, 0, 0, 0, 0, 0.1, 0.2, 0.3, 0, 900, 0, 0, 2, 3.1, 0, 2],
+        [1, 2, 0, 4, 0, 0, 0, 0.3, 0.4, 0.5, 1, 1100, 0, 0, 2, -3.1, 1.2, 2],
+      ] };
+      const R = new Replay(rec);
+      R.seek(0.5);
+      const q = R.step(0, []);
+      out.interp = { x: q[1], z: q[3], boom: q[7], bucket: q[9], rpm: q[11], swing: q[15], fill: q[16], soil: q[17], m: q[14] };
     }
     // A whole shift's card, done: nine stages three to a line, then where the report is.
     {
@@ -188,6 +215,46 @@ async function rules(page, r) {
     'the report as a spreadsheet (a row a stage and a row a point off, the whole last) and as a page (who, the score, a row a stage)',
     J({ csv: o.csv, html: o.html }),
   );
+  {
+    const R = o.rec;
+    const ev = new Set(R.events);
+    const t2 = R.t2;
+    const horn = R.events.find((e) => /\|moderate\|−5 Shutdown: moved off without a blast of the horn$/.test(e));
+    const hornT = horn ? Number(horn.split('|')[0]) : NaN;
+    const want = [
+      '0.5|info|Stage 1/2: Trim the batter',
+      `${t2}|info|✓ Trim the batter: 67/100`,
+      `${t2}|info|Stage 2/2: Park and shut down`,
+      `${t2}|major|−15 Batter: trimmed without the batter's design from its hub (X)`,
+      `${t2}|moderate|−12 Batter: cut under the batter: 36 of 120 readings more than 10 cm under (worst 20 cm)`,
+      `${t2}|minor|−3 Batter: left high: 12 of 120 readings (worst 15 cm)`,
+      `${R.end}|info|✓ Park and shut down: 56/100`,
+      `${R.end}|moderate|−10 Shutdown: shut down 10.0 m from the parking mark`,
+      `${R.end}|moderate|−10 Shutdown: shut down with the safety lock lever down`,
+      `${R.end}|moderate|−9 Shutdown: stopped after 12 s at idle (30 s to cool it)`,
+    ];
+    const missing = want.filter((w) => !ev.has(w));
+    r.check(
+      R.kind === 'shift' && R.operator === 'A. Trainee' && R.conditions === 'night' && R.score === 62 && !R.passed && R.duration === R.secs &&
+        R.flag === 2 && R.firstT === 0.5 && R.lastT === R.duration && R.len === '18' && R.rising && R.n > 1400 &&
+        R.sorted && !missing.length && hornT > t2 && hornT <= t2 + 0.6 && R.events.length === 13 &&
+        R.check === 'Trim the batter: 67/100:false|Park and shut down: 56/100:false' && R.summary.machine === 'excavator' && R.summary.drill === 'Excavator drill' && R.summary.slope === 67 && R.summary.shutdown === 56,
+      "the drill's record for its replay: the excavator's tape (10 a second, its joints, from the start to the key), the stages' starts and ends, each point off when it was taken (the stage's own figures at its end) as a deduction of its size; failed (a stage under 70)",
+      J({ R: { ...R, events: R.events.length }, missing, horn, t2 }),
+    );
+    const marks = o.rmarks;
+    r.check(
+      marks.length === 11 && marks.filter((k) => k === 'stage').length === 2 && marks[0] === 'stage' && o.jump.mark === `stage|Stage 2/2: Park and shut down|${t2}` && Math.abs(o.jump.t - (t2 - 3)) < 0.01,
+      "the replay's timeline: the stages' starts with the points off (not the stages' ends); ↓ from the start jumps to the second stage, 3 s before it",
+      J({ marks, jump: o.jump, t2 }),
+    );
+    const q = o.interp;
+    r.check(
+      q.m === 2 && Math.abs(q.x - 1) < 1e-9 && Math.abs(q.z - 2) < 1e-9 && Math.abs(q.boom - 0.2) < 1e-9 && Math.abs(q.bucket - 0.4) < 1e-9 && q.rpm === 1000 && Math.abs(Math.abs(q.swing) - 3.1416) < 0.001 && Math.abs(q.fill - 0.6) < 1e-9 && q.soil === 2,
+      "between two of the excavator's samples: where it was, its joints, the swing the short way round (through half a turn, not back round), the bucket's load; its soil as it was",
+      J(q),
+    );
+  }
   const L = o.long.lines;
   r.check(
     o.long.n === 9 && o.long.ids === 'walk,start,travel,setup,load,trench,backfill,slope,shutdown' && o.long.title === 'SHIFT DONE · 87/100' && L.length === 4 && L[0] === 'Walk-around 100 · Start 95 · Travel 90|#41f08a' && L[1] === 'Set-up 88 · Loading 72 · Trench 81|#41f08a' && L[2] === 'Backfill 94 · Batter 60 · Shutdown 100|#ffb21a' && L[3] === "90:00 in all · the full report on the instructor's console (P)|#41f0ff",
@@ -394,6 +461,66 @@ async function drill(page, r) {
   );
 }
 
+/** The drill just done, replayed in the cab (⇧G): the excavator as it was at each moment, a jump to the next stage, back as it was. */
+async function replayLive(page, r) {
+  const before = await page.evaluate(() => {
+    const m = window.__vow.mine;
+    const d = m.digger;
+    const rec = m.shiftRecord;
+    return {
+      pose: [d.x, d.z, d.yaw, d.swing, d.boom, d.stick, d.bucket],
+      rec: rec && { kind: rec.kind, score: rec.score, passed: rec.passed, flag: rec.track[0][14], n: rec.track.length, stages: rec.events.filter((e) => e.rule === 'stage').map((e) => e.text) },
+      has: m.snapshot().hasRecord,
+    };
+  });
+  await press(page, 'Shift+G');
+  const on = await page.evaluate(() => {
+    const m = window.__vow.mine;
+    const cam = window.__vow.camera;
+    m.simulate(cam, 0.1);
+    const toast = (window.__toasts ?? []).filter((t) => /^Replaying /.test(t)).slice(-1)[0];
+    m.replayCtl({ play: false });
+    // A moment in the trim, on a sample: the excavator where the tape has it.
+    const tr = m.shiftRecord.track;
+    const s = tr[Math.floor(tr.length / 3)];
+    m.replayCtl({ seek: s[0] });
+    m.simulate(cam, 0.05);
+    const d = m.digger;
+    const err = Math.max(...[d.x - s[1], d.z - s[3], d.yaw - s[4], d.swing - s[15], d.boom - s[7], d.stick - s[8], d.bucket - s[9]].map(Math.abs));
+    const view = m.replayView();
+    m.replayCtl({ seek: 0 });
+    m.replayCtl({ jump: 1 });
+    const next = (window.__toasts ?? []).slice(-1)[0];
+    return { toast, next, machine: m.machine, mode: m.view.mode, err, gaze: m.gaze.visible, marks: view.marks.map((k) => k.kind).join(','), t: m.replay.t, duration: view.duration };
+  });
+  await press(page, 'Shift+G');
+  const off = await page.evaluate(() => {
+    const m = window.__vow.mine;
+    m.simulate(window.__vow.camera, 0.1);
+    const d = m.digger;
+    return { replay: !!m.replay, pose: [d.x, d.z, d.yaw, d.swing, d.boom, d.stick, d.bucket], toast: (window.__toasts ?? []).slice(-1)[0], machine: m.machine };
+  });
+  const back = Math.max(...off.pose.map((v, i) => Math.abs(v - before.pose[i])));
+  r.check(
+    before.rec?.kind === 'shift' && before.rec.score === 100 && before.rec.passed && before.rec.flag === 2 && before.rec.n > 100 && before.rec.stages.join('|') === 'Stage 1/2: Trim the batter|Stage 2/2: Park and shut down' && before.has &&
+      /^Replaying Operator's excavator drill \(\d+:\d\d\) at 2× · Space pause · ← → 5 s · ↑ ↓ marks \(the stages too\) · R speed · U free camera · ⇧G stop$/.test(on.toast ?? '') &&
+      on.machine === 'excavator' && on.mode === 'chase' && on.err < 1e-3 && on.gaze && on.marks === 'stage,stage',
+    "⇧G in the excavator, the drill done: its replay (the drill's record, kept and saved); paused on a moment, the excavator where it was, its joints as they were, the operator's gaze; the two stages on the timeline",
+    J({ before: before.rec, has: before.has, on }),
+  );
+  r.check(
+    /^Next: \d+:\d\d stage · Stage 2\/2: Park and shut down$/.test(on.next ?? '') && !off.replay && off.toast === 'Replay stopped: back to the machine as you left it' && back < 1e-6 && off.machine === 'excavator',
+    '↓ jumps to the next stage; ⇧G stops it: the excavator back as it was left',
+    J({ next: on.next, off, back }),
+  );
+  // A drill on: its replay waits until it is done.
+  await page.evaluate(() => window.__vow.mine.pickMenu('batter'));
+  await frames(page, 3);
+  await press(page, 'Shift+G');
+  const busy = await page.evaluate(() => ({ replay: !!window.__vow.mine.replay, toast: (window.__toasts ?? []).slice(-1)[0], on: window.__vow.mine.shift.active }));
+  r.check(busy.on && !busy.replay && busy.toast === 'The drill is still on: end it first (T, the menu) to replay one', 'a drill on: ⇧G says to end it first, nothing replays', J(busy));
+}
+
 /** The report on the instructor's console: each stage's time beside its score, and Save report. */
 async function consoleReport(page, r) {
   const browser = page.context().browser();
@@ -433,12 +560,27 @@ async function consoleReport(page, r) {
       sh.active = false;
       sh.at = new Date().toISOString();
       m.shiftReport = sh.report();
+      m.shiftRecord = sh.record('Operator');
     });
     await con.waitForFunction(() => /^done · 91\/100/.test(document.querySelector('#shsub').textContent) && !document.querySelector('#shsave').disabled, null, { timeout: 60000 }).catch(() => {});
     const done = await con.evaluate(() => ({ sub: document.querySelector('#shsub').textContent, stages: [...document.querySelectorAll('#shstages li')].map((l) => l.textContent), save: document.querySelector('#shsave').disabled }));
     await con.click('#shsave');
     await con.waitForFunction(() => /^Report saved: /.test(document.querySelector('#shsaved').textContent), null, { timeout: 30000 }).catch(() => {});
     const saved = await con.evaluate(() => document.querySelector('#shsaved').textContent);
+    // Its replay from the console: played in the cab, the review card with the stage on its timeline; again, stopped.
+    const rb = await con.evaluate(() => ({ disabled: document.querySelector('#shreplay').disabled, text: document.querySelector('#shreplay').textContent }));
+    await con.click('#shreplay');
+    await con.waitForFunction(() => !document.querySelector('#aar').hidden && document.querySelectorAll('#tlmarks .tlmark.stage').length >= 1, null, { timeout: 30000 }).catch(() => {});
+    const playing = await con.evaluate(() => ({ card: !document.querySelector('#aar').hidden, stages: document.querySelectorAll('#tlmarks .tlmark.stage').length, text: document.querySelector('#shreplay').textContent }));
+    const cab = await cabPage.evaluate(() => ({ replay: !!window.__vow.mine.replay, machine: window.__vow.mine.machine }));
+    await con.click('#shreplay');
+    await cabPage.waitForFunction(() => !window.__vow.mine.replay, null, { timeout: 30000 }).catch(() => {});
+    const stopped = await cabPage.evaluate(() => !window.__vow.mine.replay);
+    r.check(
+      !rb.disabled && rb.text === 'Replay' && playing.card && playing.stages === 1 && playing.text === 'Stop replay' && cab.replay && cab.machine === 'excavator' && stopped,
+      "the console's Replay: the drill played back in the cab, its stage on the review card's timeline; again: stopped",
+      J({ rb, playing, cab, stopped }),
+    );
     r.check(
       before && /^done · 91\/100 in 6:40$/.test(done.sub) && done.stages.join('|') === '1. Trim the batter88 4:10|2. Park and shut down94 2:30' && !done.save && /^Report saved: .*-excavator-drill-Operator\.html/.test(saved),
       "the console: the drill done, each stage's score and time; Save report keeps the page and the spreadsheet with the training records",
@@ -452,6 +594,7 @@ async function consoleReport(page, r) {
 export async function batter(page, r) {
   await rules(page, r);
   await drill(page, r);
+  await replayLive(page, r);
   await consoleReport(page, r);
   await page.evaluate(() => window.__vow.mine.pickMenu('free'));
   await until(page, () => !window.__vow.mine.shift.active, 10000).catch(() => {});

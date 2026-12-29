@@ -77,7 +77,7 @@ import { GHOST_GAIN, GlassGhosts } from './cabghost';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
 import { GRAVEL, SOILS } from './soil';
-import { Assessment, Replay, RULES, type Mark, type Note, type Observed, type RunEvent, type RunRecord } from './assessment';
+import { Assessment, EXCAVATOR_SAMPLE, Replay, RULES, type Mark, type Note, type Observed, type RunEvent, type RunRecord } from './assessment';
 import { RAMP_GRADE, ZONES, speedLimit, type Limit } from './zones';
 import { QUIZ_PASS, Quiz } from './quiz';
 import { LightVehicles, type VehicleScript } from './lightvehicle';
@@ -267,7 +267,8 @@ export type InstructorCommand =
   | { type: 'drill'; i: number }
   | { type: 'reset' }
   | { type: 'message'; text: string }
-  | { type: 'replay'; on: boolean }
+  /** The replay on or off; `shift`: the excavator's last shift or drill (block E12), else the last assessed run. */
+  | { type: 'replay'; on: boolean; shift?: boolean }
   | { type: 'save' }
   | { type: 'map' }
   | { type: 'replayRecord'; record: RunRecord }
@@ -590,8 +591,9 @@ export class MineScene {
   readonly shift = new ExShift(FACE.stand, FACE.spoil);
   /** A whole shift, or only its loading (the loading drill, block E11), or its trench and backfill (the trench drill, block E10). */
   shiftPlan: 'shift' | 'trench' | 'load' | 'batter' = 'shift';
-  /** The last shift's (or drill's) report (block E12). */
+  /** The last shift's (or drill's) report (block E12), and its record (its replay: ⇧G in the excavator). */
   shiftReport: ShiftReport | null = null;
+  shiftRecord: RunRecord | null = null;
   private readonly shiftMark = standMarker();
   /** The pipe laid in the trench for the backfill (block E10). */
   private readonly trenchPipe = trenchPipe(TRENCH.to - TRENCH.from, TRENCH.pipe);
@@ -609,6 +611,7 @@ export class MineScene {
     lever: { boom: 0, stick: 0, bucket: 0, swing: 0, left: 0, right: 0 }, joints: { swing: 0, boom: 0, stick: 0, bucket: 0 }, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, v: 0, track: 0, hi: false, cabForward: true, teethUp: 0, hit: false, horn: false, pad: false,
     teeth: [0, 0, 0], grade: { hub: false, slope: false, moved: false }, pours: [], fell: 0, design: null, ground: null, slope: null,
     load: { passes: [], sent: [], knocks: 0, spilled: 0, overCab: '', floor: 0, bays: 0, waiting: false, total: 0, target: FACE.target, scalePasses: 0, pending: false, tared: false },
+    tape: { y: 0, rpm: 0, headYaw: 0, headPitch: 0, fill: 0, soil: 0 },
   };
   /** The work face's loading (block E11): soil spilled there (m^3, running), the bucket going into a face truck now, when the bays' floor was last measured. */
   private loadSpill = 0;
@@ -867,6 +870,10 @@ export class MineScene {
     this.shift.onSay = (msg) => this.onToast(msg);
     this.shift.onDone = (r) => {
       this.shiftReport = r;
+      // Its record (the replay's), kept like an assessed run's: saved with the training records, ⇧G plays it.
+      const rec = this.shift.record(this.trainees.current?.name ?? 'Operator', this.weatherNow());
+      this.shiftRecord = rec;
+      if (rec) this.onRecord(rec, Assessment.csv(rec));
     };
     this.shiftMark.position.set(FACE.stand.x, 0, FACE.stand.z);
     this.shiftMark.rotation.y = FACE.stand.yaw;
@@ -2656,8 +2663,10 @@ export class MineScene {
         return true;
       }
       case 'assess':
+        this.onToast("The assessed run is the dozer's and the truck's for now; the excavator's shift and drills are scored on its card (T) · ⇧G: replay the last one");
+        return true;
       case 'replay':
-        this.onToast("The assessed run and its replay are the dozer's and the truck's for now; the excavator's drills come next · M: another machine");
+        this.toggleReplay();
         return true;
       case 'redrill':
         return true;
@@ -3511,6 +3520,7 @@ export class MineScene {
     f.slope = B;
     f.ground = D ? this.trenchGround : null;
     f.engine = this.digger.engine;
+    Object.assign(f.tape, { y: d.y, rpm: d.rpm, headYaw: this.obs.headYaw, headPitch: this.obs.headPitch, fill: d.fill, soil: d.fillSoil });
     this.loadFrame(t);
     this.shift.update(f);
     f.pours.length = 0;
@@ -4863,22 +4873,50 @@ export class MineScene {
       const k = this.truck;
       k.place(lp.truck.x, lp.truck.z, lp.truck.yawF, this.world, lp.truck.yawR);
       k.tip = lp.truck.tip;
-      this.setMachine(lp.machine);
+      if (this.machine === 'excavator') {
+        // The excavator as it was, what is in its bucket drawn again.
+        const d = this.digger;
+        const g = lp.dig;
+        d.setPose(g.x, g.y, g.z, g.yaw, g.pitch, g.roll, g.swing, g.boom, g.stick, g.bucket, g.rpm);
+        d.pose(this.ex30);
+        this.ex30.setLoad(d.fill, SOILS[d.fillSoil].loose, bucketMaterial(d.fillSoil).lumps, d.loadSeed);
+      } else this.setMachine(lp.machine === 'truck' ? 'truck' : 'dozer');
       this.view.endFree();
       this.onToast('Replay stopped: back to the machine as you left it');
       return;
     }
-    const rec = record ?? this.lastRecord;
+    // In the excavator, its last shift or drill (block E12); else the last assessed run.
+    const rec = record ?? (this.machine === 'excavator' ? this.shiftRecord : this.lastRecord);
     if (!rec || !rec.track.length) {
-      this.onToast('No run to replay yet: G starts an assessed run, G again ends it');
+      this.onToast(
+        this.machine === 'excavator'
+          ? this.shift.active
+            ? `The ${this.shift.name.toLowerCase()} is still on: its replay once it is done`
+            : 'No shift to replay yet: T → the shift or a drill; done, ⇧G replays it'
+          : 'No run to replay yet: G starts an assessed run, G again ends it',
+      );
+      return;
+    }
+    const dig = rec.track[0][14] === EXCAVATOR_SAMPLE;
+    if (dig && this.shift.active) {
+      this.onToast(`The ${this.shift.name.toLowerCase()} is still on: end it first (T, the menu) to replay one`);
       return;
     }
     if (this.assessment.active) this.toggleAssessment();
-    // A run is the dozer's and the truck's: out of the excavator to play one.
-    if (this.machine === 'excavator') this.switchMachine('dozer', true);
+    // A run is the dozer's and the truck's, a shift the excavator's: into the machine it was done in.
+    const was = this.replay;
+    this.replay = null;
+    if (dig && this.machine !== 'excavator') this.switchMachine('excavator', true);
+    else if (!dig && this.machine === 'excavator') this.switchMachine('dozer', true);
     const v = this.vehicle;
     const k = this.truck;
-    if (!this.replay) this.livePose = { x: v.x, z: v.z, yaw: v.yaw, lift: v.lift, machine: this.machine === 'truck' ? 'truck' : 'dozer', truck: { x: k.x, z: k.z, yawF: k.yawF, yawR: k.yawR, tip: k.tip } };
+    const d = this.digger;
+    if (!was)
+      this.livePose = {
+        x: v.x, z: v.z, yaw: v.yaw, lift: v.lift, machine: this.machine,
+        truck: { x: k.x, z: k.z, yawF: k.yawF, yawR: k.yawR, tip: k.tip },
+        dig: { x: d.x, y: d.y, z: d.z, yaw: d.yaw, pitch: d.pitch, roll: d.roll, swing: d.swing, boom: d.boom, stick: d.stick, bucket: d.bucket, rpm: d.rpm },
+      };
     this.input.stop();
     this.menu.close();
     this.replay = new Replay(rec);
@@ -4888,9 +4926,19 @@ export class MineScene {
     this.marksCache = null;
     this.view.freeOk = true;
     if (this.view.mode === 'cab') this.view.set({ mode: 'chase' });
-    this.onToast(`Replaying ${rec.operator}'s run (${clock(rec.duration)}) at 2× · Space pause · ← → 5 s · ↑ ↓ marks · R speed · U free camera · ⇧G stop`);
+    const what = rec.kind === 'shift' ? `excavator ${String(rec.summary.drill ?? 'shift').replace(/^Excavator /i, '').toLowerCase()}` : 'run';
+    this.onToast(`Replaying ${rec.operator}'s ${what} (${clock(rec.duration)}) at 2× · Space pause · ← → 5 s · ↑ ↓ marks${dig ? ' (the stages too)' : ''} · R speed · U free camera · ⇧G stop`);
   }
-  private livePose = { x: 0, z: 0, yaw: 0, lift: 0, machine: 'dozer' as 'dozer' | 'truck', truck: { x: 0, z: 0, yawF: 0, yawR: 0, tip: 0 } };
+  private livePose = {
+    x: 0, z: 0, yaw: 0, lift: 0, machine: 'dozer' as Machine,
+    truck: { x: 0, z: 0, yawF: 0, yawR: 0, tip: 0 },
+    dig: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, swing: 0, boom: 0, stick: 0, bucket: 0, rpm: 0 },
+  };
+
+  /** The weather as a record lists it (the shift's, block E12). */
+  private weatherNow(): string[] {
+    return (['night', 'dusk', 'fog', 'rain', 'dust'] as const).filter((k) => this.weather[k]);
+  }
 
   /** Show this machine as driven (a replay moves between them as the record did). */
   private setMachine(m: 'dozer' | 'truck'): void {
@@ -5012,10 +5060,22 @@ export class MineScene {
     const s = r.step(dt, this.replayEvents);
     if (!s) return;
     const truck = s[14] === 1;
-    this.setMachine(truck ? 'truck' : 'dozer');
+    const dig = s[14] === EXCAVATOR_SAMPLE;
+    if (!dig) this.setMachine(truck ? 'truck' : 'dozer');
     let yaw: number;
     let eye: Vector3;
-    if (truck) {
+    if (dig) {
+      // The excavator's shift: where it was, its joints, what was in the bucket; the gaze from its seat in the upper.
+      const d = this.digger;
+      const swing = s[15] ?? 0;
+      d.setPose(s[1], s[2], s[3], s[4], s[5], s[6], swing, s[7], s[8], s[9], s[11]);
+      d.pose(this.ex30);
+      const soil = s[17] ?? 0;
+      this.ex30.setLoad(s[16] ?? 0, SOILS[soil].loose, bucketMaterial(soil).lumps, d.loadSeed);
+      this.ex30.group.updateMatrixWorld(true);
+      yaw = d.yaw + swing;
+      eye = this.tmp.copy(DIG_EYE).applyMatrix4(this.ex30.upper.matrixWorld);
+    } else if (truck) {
       const k = this.truck;
       k.setPose(s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[10], s[11]);
       yaw = k.yawF;
@@ -5368,7 +5428,8 @@ export class MineScene {
         this.onToast(`Instructor: ${c.text}`);
         break;
       case 'replay':
-        if (c.on !== !!this.replay) this.toggleReplay();
+        if (c.on && c.shift && this.shiftRecord) this.toggleReplay(this.shiftRecord);
+        else if (c.on !== !!this.replay) this.toggleReplay();
         break;
       case 'save':
         if (this.assessment.active) {
@@ -5543,14 +5604,14 @@ export class MineScene {
       replay: this.replay
         ? { t: this.replay.t, duration: this.replay.duration, rate: this.replay.rate, playing: this.replay.playing, operator: this.replay.record.operator, score: this.replay.record.score, passed: this.replay.record.passed, marks: this.replayMarks(), notes: this.replay.notes.slice() }
         : null,
-      hasRecord: !!this.lastRecord,
+      hasRecord: !!(this.machine === 'excavator' ? this.shiftRecord : this.lastRecord),
       machine: this.machine,
       truck: { payload: k.payload, rated: ADT.rated, body: k.tip, dir: k.gearLabel, limit: o.limit, zone: o.zone, retarder: k.retarder },
       rules: RULES.map((g) => ({ id: g.id, label: g.label, on: !a.off.has(g.id) })),
       trainee: this.trainees.current ? { id: this.trainees.current.id, name: this.trainees.current.name, course: this.course, line: this.traineeLine(), blocked: this.gateMsg } : null,
       book: this.trainees.version,
       quiz: this.quiz ? { course: this.quiz.course, n: this.quiz.i + 1, of: this.quiz.questions.length, correct: this.quiz.correct, done: this.quiz.done, passed: this.quiz.passed } : null,
-      shift: this.shift.stages.length ? this.shift.snapshot(this.t) : null,
+      shift: this.shift.stages.length ? { ...this.shift.snapshot(this.t), replay: !!this.shiftRecord } : null,
     };
   }
 

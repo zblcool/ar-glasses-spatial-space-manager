@@ -129,6 +129,7 @@ document.querySelector('#app')!.innerHTML = `
       <div class="row">
         <button id="shgo" title="Put the trainee on the excavator's shift: the walk-around, the start-up, the travel to the face, the set-up, the loading, the trench and its backfill, the batter, the shutdown, each stage scored">Start shift</button>
         <button id="shsave" disabled title="The last shift's (or drill's) report, each stage's score, time and points off: a page and a spreadsheet, kept with the training records">Save report</button>
+        <button id="shreplay" disabled title="The last shift (or drill) played back in the cab: the machine as it moved, the stages' starts and each point off on the timeline below">Replay</button>
       </div>
       <div id="shsaved" class="sub"></div>
       <ol id="shstages" class="shstages"></ol>
@@ -653,6 +654,9 @@ function shiftPanel(s: MineSnapshot): void {
         .join('')
     : '<li class="empty">Walk-around, start and warm up, travel to the face, set up, load three trucks, dig the trench to grade, backfill it, trim the batter, park and shut down: each stage on the cab\'s card, scored here, the report at the end.</li>';
   ($('#shsave') as HTMLButtonElement).disabled = !sh?.report;
+  const shr = $('#shreplay') as HTMLButtonElement;
+  shr.disabled = !sh?.replay && !s.replay;
+  shr.textContent = s.replay ? 'Stop replay' : 'Replay';
   $('#shchecks').innerHTML = (sh?.checks ?? [])
     .map((c) => `<li class="${c.done ? 'done' : c.failed ? 'failed' : ''}">${c.done ? '✔' : c.failed ? '✖' : '○'} ${esc(c.label)}${c.note ? ` <small>${esc(c.note)}</small>` : ''}</li>`)
     .join('');
@@ -858,7 +862,7 @@ let marksShown = '';
 let notesShown = '';
 /** While the instructor drags the playhead: where it is (the cab catches up). */
 let dragT: number | null = null;
-const KIND_LABEL: Record<Mark['kind'], string> = { minor: 'minor', moderate: 'moderate', major: 'major', critical: 'critical', note: 'note' };
+const KIND_LABEL: Record<Mark['kind'], string> = { minor: 'minor', moderate: 'moderate', major: 'major', critical: 'critical', note: 'note', stage: 'stage' };
 
 /** The review card (a timeline with every mark) while a replay runs, and the notes. */
 function review(s: MineSnapshot): void {
@@ -1008,6 +1012,7 @@ $('#shsave').onclick = async () => {
   const where = await vow.saveTraining(base, shiftReportHtml(r, who), shiftReportCsv(r)).catch(() => null);
   $('#shsaved').textContent = where ? `Report saved: ${where}` : 'The report could not be saved';
 };
+$('#shreplay').onclick = () => send(snap?.replay ? { type: 'replay', on: false } : { type: 'replay', on: true, shift: true });
 $('#drillgo').onclick = () => send({ type: 'drill', i: Number(($('#drill') as HTMLSelectElement).value) });
 $('#reset').onclick = () => send({ type: 'reset' });
 $('#swap').onclick = () => send({ type: 'machine', to: snap?.machine === 'truck' ? 'dozer' : 'truck' });

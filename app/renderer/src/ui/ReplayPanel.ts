@@ -13,7 +13,7 @@ const BX1 = W - PAD - 10;
 const BY = 132;
 
 const ACCENT = '#41f0ff';
-const COLOUR: Record<string, string> = { minor: '#ffd23a', moderate: '#ff9a3a', major: '#ff5a4a', critical: '#ff2a6a', note: ACCENT };
+const COLOUR: Record<string, string> = { minor: '#ffd23a', moderate: '#ff9a3a', major: '#ff5a4a', critical: '#ff2a6a', note: ACCENT, stage: '#9fb8c4' };
 
 /**
  * The after-action review's timeline (a replay playing): a glass strip below eye level with the
@@ -89,7 +89,10 @@ export class ReplayPanel {
     for (const m of r.marks) {
       const mx = x(m.t);
       g.fillStyle = COLOUR[m.kind] ?? '#fff';
-      if (m.kind === 'note') {
+      if (m.kind === 'stage') {
+        // A stage of a shift starting: a line through the bar.
+        g.fillRect(mx - 1.5, BY - 16, 3, 32);
+      } else if (m.kind === 'note') {
         // A note: a flag above the bar.
         g.fillRect(mx - 2, BY - 34, 4, 30);
         g.beginPath();

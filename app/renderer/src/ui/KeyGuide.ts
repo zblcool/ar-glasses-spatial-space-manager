@@ -200,6 +200,12 @@ const COLUMNS: Section[][] = [
         { keys: ['P'], codes: ['KeyP'], label: 'Instructor console', pad: '' },
         { keys: ['⇧P'], codes: [''], label: 'Import a site survey', pad: '' },
       ],
+      // The excavator: its shift and drills on the menu, scored on the card; ⇧G replays the last one.
+      excavator: [
+        { keys: ['T'], codes: ['KeyT'], label: 'Training menu', pad: 'B', value: (s) => s.drill || 'Free' },
+        { keys: ['⇧G'], codes: [''], label: 'Replay last shift', pad: '', value: (s) => (s.replaying ? 'Playing' : '') },
+        { keys: ['P'], codes: ['KeyP'], label: 'Instructor console', pad: '' },
+      ],
     },
   ],
 ];

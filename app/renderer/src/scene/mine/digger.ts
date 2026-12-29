@@ -329,6 +329,22 @@ export class Digger {
     this.updateMatrix();
   }
 
+  /** Put it where a replay has it (block E12: where, its tilt, its joints, the engine speed): nothing else is touched. */
+  setPose(x: number, y: number, z: number, yaw: number, pitch: number, roll: number, swing: number, boom: number, stick: number, bucket: number, rpm: number): void {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+    this.yaw = yaw;
+    this.pitch = pitch;
+    this.roll = roll;
+    this.swing = swing;
+    this.boom = boom;
+    this.stick = stick;
+    this.bucket = bucket;
+    this.rpm = rpm;
+    this.updateMatrix();
+  }
+
   /** False if it is running or cranking already, or the safety lock lever is down (the start interlock: see `startRefused`). */
   startEngine(): boolean {
     this.startRefused = false;

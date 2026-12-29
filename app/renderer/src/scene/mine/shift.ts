@@ -1,3 +1,4 @@
+import { EXCAVATOR_SAMPLE, type RunEvent, type RunRecord, type Sample, type Severity } from './assessment';
 import { gradeBottom, gradeFrame, type GradeTarget } from './grade';
 import { SLOPE, slopeStand, surveySlope, type SlopeSurvey } from './slope';
 import { surveyTrench, TRENCH, trenchStand, trenchStations, trenchTopHalf, type TrenchGround, type TrenchSurvey } from './trench';
@@ -155,6 +156,8 @@ export interface ShiftFrame {
   slope: GradeTarget | null;
   /** The work face's loading (block E11). */
   load: ShiftLoad;
+  /** For the shift's tape (its replay, block E12): the height, the engine speed, the operator's head relative to the cab (rad: yaw + left, pitch + up), what is in the bucket (m^3 loose) and its soil. */
+  tape: { y: number; rpm: number; headYaw: number; headPitch: number; fill: number; soil: number };
 }
 
 /** The work face's trucks and the bucket among them, as the loading stage reads them. */
@@ -192,14 +195,28 @@ export interface ShiftCheck {
   note?: string;
 }
 
-/** Points off, by kind (each capped). */
+/** Points off, by kind (each capped); when (on the scene's clock) and where they were first taken. */
 interface Mark {
   text: string;
   pts: number;
   cap: number;
+  t: number;
+  x: number;
+  z: number;
 }
 
 const DEG = 180 / Math.PI;
+/** The tape's step (s), and its extras for a frame that has none (a test's). */
+const TAPE_STEP = 0.1 - 1e-6;
+const NO_TAPE: ShiftFrame['tape'] = { y: 0, rpm: 0, headYaw: 0, headPitch: 0, fill: 0, soil: 0 };
+/** A stage passed at this (the done card's green). */
+export const SHIFT_PASS = 70;
+const r2 = (x: number) => Math.round(x * 100) / 100;
+const r4 = (x: number) => Math.round(x * 10000) / 10000;
+/** A shift's point off on the replay's timeline: its size as a deduction's kind. */
+function shiftSeverity(pts: number): Severity {
+  return pts >= 15 ? 'major' : pts >= 5 ? 'moderate' : 'minor';
+}
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
@@ -216,6 +233,8 @@ export abstract class ShiftStage {
   /** 0..100 once done (-1 before). */
   score = -1;
   private readonly marks = new Map<string, Mark>();
+  /** The frame being read (set by the shift before each update and the finish): when and where points go. */
+  now = { t: 0, x: 0, z: 0 };
 
   begin(f: ShiftFrame): void {
     this.startT = f.t;
@@ -236,7 +255,7 @@ export abstract class ShiftStage {
     if (m) {
       m.pts = Math.min(m.cap, m.pts + pts);
       m.text = text;
-    } else this.marks.set(key, { text, pts: Math.min(cap, pts), cap });
+    } else this.marks.set(key, { text, pts: Math.min(cap, pts), cap, t: this.now.t, x: this.now.x, z: this.now.z });
   }
 
   protected check(id: string): ShiftCheck {
@@ -251,7 +270,16 @@ export abstract class ShiftStage {
       .sort((a, b) => b.pts - a.pts);
   }
 
+  /** The same, in the order they were first taken, with when and where (the replay's marks): the stage's own figures, taken as it ends, at its end. */
+  get timeline(): Array<{ text: string; pts: number; t: number; x: number; z: number }> {
+    return [...this.marks.values()]
+      .map((m) => ({ text: m.text, pts: Math.round(m.pts), t: m.t, x: m.x, z: m.z }))
+      .filter((m) => m.pts > 0)
+      .sort((a, b) => a.t - b.t);
+  }
+
   finish(f: ShiftFrame): number {
+    this.now = { t: f.t, x: f.x, z: f.z };
     this.settle(f);
     this.endT = f.t;
     this.score = this.base(f) - this.deductions.reduce((s, m) => s + m.pts, 0);
@@ -1119,8 +1147,9 @@ export interface ShiftSnapshot {
   checks: ShiftCheck[];
   hint: string;
   marks: string[];
-  /** Once it is done: its report. */
+  /** Once it is done: its report; its replay to be had (the scene's record of it). */
   report: ShiftReport | null;
+  replay?: boolean;
 }
 
 /** The shift's report (block E12): each stage's score, how long it took and every point off; the whole. */
@@ -1167,6 +1196,12 @@ export class ExShift {
   onSay: (text: string) => void = () => {};
   /** A shift (from the walk-around) or a drill (some of its stages on their own). */
   name: 'Shift' | 'Drill' = 'Shift';
+  /** Its tape (block E12): the machine 10 times a second, from its start (the replay's track); the stages' starts and ends on it. */
+  readonly tape: Sample[] = [];
+  private readonly stageEvents: RunEvent[] = [];
+  private tapeAt = -1;
+  /** When it started (ISO). */
+  private began = '';
 
   constructor(
     private readonly stand: { x: number; z: number; yaw: number },
@@ -1195,6 +1230,27 @@ export class ExShift {
     this.startT = t;
     this.endT = -1;
     this.fresh = true;
+    this.tape.length = 0;
+    this.stageEvents.length = 0;
+    this.tapeAt = -1;
+    this.began = new Date().toISOString();
+  }
+
+  /** A sample on the tape: 10 a second (and the last frame, `force`). */
+  private sample(f: ShiftFrame, force = false): void {
+    if (this.tapeAt >= 0 && (force ? f.t <= this.tapeAt : f.t - this.tapeAt < TAPE_STEP)) return;
+    this.tapeAt = f.t;
+    const p = f.tape ?? NO_TAPE;
+    const j = f.joints;
+    this.tape.push([
+      r2(f.t - this.startT), r4(f.x), r4(p.y), r4(f.z), r4(f.yaw), r4(f.pitch), r4(f.roll), r4(j.boom), r4(j.stick), r4(j.bucket), r2(f.track),
+      Math.round(p.rpm), r4(p.headYaw), r4(p.headPitch), EXCAVATOR_SAMPLE, r4(j.swing), r4(p.fill), p.soil,
+    ]);
+  }
+
+  /** A stage starting or done, on the tape's clock (where the machine is). */
+  private mark(f: ShiftFrame, rule: string, text: string): void {
+    this.stageEvents.push({ t: r2(f.t - this.startT), rule, severity: 'info', text, x: r2(f.x), z: r2(f.z) });
   }
 
   stop(): void {
@@ -1223,29 +1279,35 @@ export class ExShift {
   update(f: ShiftFrame): void {
     if (!this.active) return;
     const N = this.stages.length;
+    this.sample(f);
     if (this.fresh) {
       this.fresh = false;
       this.stages[this.i].begin(f);
+      this.mark(f, 'stage', `Stage ${this.i + 1}/${N}: ${this.stages[this.i].title}`);
       this.onSay(`${this.name} · stage ${this.i + 1} of ${N}, ${this.stages[this.i].title.toLowerCase()}: ${this.stages[this.i].brief}`);
     }
     const s = this.stages[this.i];
+    s.now = { t: f.t, x: f.x, z: f.z };
     if (!s.update(f)) {
       this.lastHint = s.hint(f);
       return;
     }
     const sc = s.finish(f);
+    this.mark(f, 'stage-done', `✓ ${s.title}: ${sc}/100`);
     const why = s.deductions.slice(0, 2).map((m) => `−${m.pts} ${m.text.charAt(0).toLowerCase()}${m.text.slice(1)}`);
     const done = `✓ ${s.title}: ${sc}/100${why.length ? ` (${why.join('; ')})` : ''}`;
     if (this.i + 1 < N) {
       this.i++;
       const n = this.stages[this.i];
       n.begin(f);
+      this.mark(f, 'stage', `Stage ${this.i + 1}/${N}: ${n.title}`);
       this.lastHint = n.hint(f);
       this.onSay(`${done} · stage ${this.i + 1} of ${N}, ${n.title.toLowerCase()}: ${n.brief}`);
     } else {
       this.endT = f.t;
       this.active = false;
       this.at = new Date().toISOString();
+      this.sample(f, true);
       const after = this.stages[N - 1].id === 'shutdown' ? 'the report on the instructor\'s console' : 'the face is yours: horn once for a truck';
       this.onSay(`${done} · ${this.name} done: ${this.stages.map((x) => `${x.title.toLowerCase()} ${x.score}`).join(' · ')} · overall ${this.score}/100 · ${after}`);
       this.onDone(this.report()!);
@@ -1269,6 +1331,40 @@ export class ExShift {
     };
   }
 
+  /**
+   * Once it is done, the shift as a record the replay plays (and the console loads): the tape for its track, the
+   * stages' starts (marks on the timeline) and ends, and each point off where and when it was first taken
+   * (the stage's own figures at its end), as a deduction of its size. Passed: every stage at SHIFT_PASS or more.
+   */
+  record(operator: string, conditions: string[] = []): RunRecord | null {
+    const r = this.report();
+    if (!r) return null;
+    const events: RunEvent[] = [...this.stageEvents];
+    for (const s of this.stages)
+      for (const m of s.timeline)
+        events.push({ t: r2(Math.max(0, m.t - this.startT)), rule: `shift-${s.id}`, severity: shiftSeverity(m.pts), text: `−${m.pts} ${s.short}: ${m.text.charAt(0).toLowerCase()}${m.text.slice(1)}`, x: r2(m.x), z: r2(m.z) });
+    // In time order (a stage's start before its first point off at the same moment).
+    events.sort((a, b) => a.t - b.t);
+    const summary: Record<string, number | string> = { machine: 'excavator', drill: `Excavator ${r.name.toLowerCase()}`, stages: r.stages.length };
+    for (const s of r.stages) summary[s.id] = s.score;
+    return {
+      version: 1,
+      app: 'Viture Open Walker · Dozer Cab',
+      kind: 'shift',
+      operator,
+      started: this.began,
+      duration: r2(r.secs),
+      score: r.score,
+      passed: r.stages.every((s) => s.score >= SHIFT_PASS),
+      checklist: r.stages.map((s) => ({ item: `${s.title}: ${s.score}/100`, done: s.score >= SHIFT_PASS })),
+      events,
+      summary,
+      conditions,
+      track: this.tape.slice(),
+      notes: [],
+    };
+  }
+
   /** The cab's card: the stage's goals, ticked, and what to do now (or, done, the stages' scores). */
   card(): { title: string; lines: Array<{ text: string; done?: boolean; colour?: string }> } {
     const N = this.stages.length;
@@ -1282,7 +1378,7 @@ export class ExShift {
       const lines: Array<{ text: string; colour?: string }> = [];
       for (let k = 0; k < this.stages.length; k += 3) {
         const row = this.stages.slice(k, k + 3);
-        lines.push({ text: row.map((s) => `${s.short} ${s.score}`).join(' · '), colour: row.every((s) => s.score >= 70) ? '#41f08a' : '#ffb21a' });
+        lines.push({ text: row.map((s) => `${s.short} ${s.score}`).join(' · '), colour: row.every((s) => s.score >= SHIFT_PASS) ? '#41f08a' : '#ffb21a' });
       }
       const worst = this.stages.flatMap((s) => s.deductions.map((m) => ({ ...m, s: s.short }))).sort((a, b) => b.pts - a.pts).slice(0, Math.max(0, 5 - lines.length));
       for (const m of worst) lines.push({ text: `−${m.pts} ${m.s}: ${m.text.charAt(0).toLowerCase()}${m.text.slice(1)}`, colour: '#ffb21a' });

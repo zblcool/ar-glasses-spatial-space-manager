@@ -432,6 +432,16 @@ h2 button.small {
   border-radius: 1px 1px 4px 4px;
   transform: none;
 }
+.tlmark.stage {
+  background: #9fb8c4;
+  top: -2px;
+  width: 3px;
+  height: 30px;
+  margin-left: -1.5px;
+  border: 0;
+  border-radius: 1px;
+  transform: none;
+}
 .tlmark:hover {
   outline: 2px solid #fff;
 }
