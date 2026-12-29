@@ -22,7 +22,8 @@ async function rules(page, r) {
     const sh = new ExShift({ x: 0, z: -31.5, yaw: Math.PI });
     const said = [];
     sh.onSay = (s) => said.push(s);
-    sh.start(0);
+    // (The first four stages: the trench's two have their own test, trench.mjs.)
+    sh.start(0, ['walk', 'start', 'travel', 'setup']);
     let t = 0;
     const run = (secs, x) => {
       for (let k = 0; k < Math.round(secs / 0.1); k++) {
@@ -170,7 +171,7 @@ async function cab(page, r) {
     };
   });
   r.check(
-    start.row === 'Excavator · a shift, stage by stage' && start.machine === 'excavator' && start.stage === 'walk' && start.walk && start.onFoot && start.engine === 'off' && start.locked && start.oil === 17 && start.at.join() === '40,-35,1.57' && start.teeth > -0.05 && start.teeth < 0.25 && start.face && /^WALK-AROUND/.test(start.title) && start.snap.stages.map((s) => s.state).join() === 'now,next,next,next',
+    start.row === 'Excavator · a shift, stage by stage' && start.machine === 'excavator' && start.stage === 'walk' && start.walk && start.onFoot && start.engine === 'off' && start.locked && start.oil === 17 && start.at.join() === '40,-35,1.57' && start.teeth > -0.05 && start.teeth < 0.25 && start.face && /^WALK-AROUND/.test(start.title) && start.snap.stages.map((s) => s.state).join() === 'now,next,next,next,next,next',
     'from the menu: the excavator parked on the bench east of the face, engine off, the lock lever up, the bucket on the ground, the oil at the morning\'s 17 °C; the face laid out; out on foot for the walk-around',
     J({ ...start, snap: start.snap.stages }),
   );
@@ -179,7 +180,7 @@ async function cab(page, r) {
   await round(page, { 'track-l': '2' });
   const s1 = await page.evaluate(() => ({ s: window.__vow.mine.state(), card: window.__vow.mine.card(window.__vow.mine.t), toast: (window.__toasts ?? []).filter((t) => /Pre-start walk-around:/.test(t)).slice(-1)[0] }));
   r.check(
-    s1.s.shiftStage === 'start' && s1.s.shiftScores.split(',')[0] === '100' && s1.card.title === 'SHIFT 2/4 · START AND WARM UP' && /^✓ Pre-start walk-around: 100\/100 · stage 2 of 4/.test(s1.toast ?? '') && s1.card.lines.slice(-1)[0].text === 'U: into the cab',
+    s1.s.shiftStage === 'start' && s1.s.shiftScores.split(',')[0] === '100' && s1.card.title === 'SHIFT 2/6 · START AND WARM UP' && /^✓ Pre-start walk-around: 100\/100 · stage 2 of 6/.test(s1.toast ?? '') && s1.card.lines.slice(-1)[0].text === 'U: into the cab',
     'the walk-around done (the fault found): 100, and the start-up stage on the card, its first goal: into the cab',
     J({ stage: s1.s.shiftStage, scores: s1.s.shiftScores, card: s1.card, toast: s1.toast }),
   );
@@ -233,7 +234,7 @@ async function cab(page, r) {
     return { s: m.state(), sh: m.snapshot().shift, card: m.card(m.t), toast: (window.__toasts ?? []).filter((t) => /Start and warm up:/.test(t)).slice(-1)[0] };
   });
   r.check(
-    s2.s.shiftStage === 'travel' && s2.sh.stages[1].score === 100 && s2.card.title === 'SHIFT 3/4 · TRAVEL TO THE WORK FACE' && /^✓ Start and warm up: 100\/100 · stage 3 of 4, travel to the work face/.test(s2.toast ?? '') && s2.s.shiftMarkShown && s2.card.lines.slice(-1)[0].text === 'Space: a blast of the horn, then R: travel',
+    s2.s.shiftStage === 'travel' && s2.sh.stages[1].score === 100 && s2.card.title === 'SHIFT 3/6 · TRAVEL TO THE WORK FACE' && /^✓ Start and warm up: 100\/100 · stage 3 of 6, travel to the work face/.test(s2.toast ?? '') && s2.s.shiftMarkShown && s2.card.lines.slice(-1)[0].text === 'Space: a blast of the horn, then R: travel',
     'each motion tried both ways: the start-up done, 100; travel to the face next, the stand marked at the face',
     J({ stage: s2.s.shiftStage, scores: s2.s.shiftScores, card: s2.card, toast: s2.toast }),
   );
@@ -295,23 +296,27 @@ async function cab(page, r) {
     'travel: the horn blown first (no truck called: it is a warning until the loading), the tracks led by the idlers, low range, the bucket carried low: 100',
     J({ h3, stageAtFace: drive.stageAtFace, travel: drive.travel, marks: drive.marks, log: drive.log }),
   );
-  // 4. Stopped on the mark, square: held 3 s.
+  // 4. Stopped on the mark, square: held 3 s. The trench is next (its own test: trench.mjs): the marker
+  // moves over to its set-up mark.
   const s4 = await page.evaluate(() => {
     const m = window.__vow.mine;
     const green = m.scene.getObjectByName('shift-stand').children[0].material.color.getHexString();
     m.simulate(window.__vow.camera, 3.5);
-    return { s: m.state(), sh: m.snapshot().shift, card: m.card(m.t), green, toast: (window.__toasts ?? []).filter((t) => /Shift done/.test(t)).slice(-1)[0], row: m.menuItems().find((i) => i.id === 'shift').value };
+    const mk = m.scene.getObjectByName('shift-stand').position;
+    return { s: m.state(), sh: m.snapshot().shift, card: m.card(m.t), green, mark: [mk.x, mk.z], toast: (window.__toasts ?? []).filter((t) => /^✓ Set up at the face/.test(t)).slice(-1)[0], row: m.menuItems().find((i) => i.id === 'shift').value };
   });
   r.check(
-    !s4.s.shiftOn && s4.s.shiftDone && s4.green === '41f08a' && !s4.s.shiftMarkShown && s4.sh.stages.every((x) => x.state === 'done') && s4.sh.stages[3].score >= 90 && s4.s.shiftScore >= 95 && s4.card.title === `SHIFT DONE · ${s4.s.shiftScore}/100` && /Shift done: .* overall \d+\/100 · the face is yours/.test(s4.toast ?? '') && s4.row === `${s4.s.shiftScore}/100`,
-    `set up on the mark (${drive.at.join(', ')}), square, the marker green; the shift done: ${s4.s.shiftScores} → ${s4.s.shiftScore}/100 on the card, the menu, the console`,
-    J({ scores: s4.s.shiftScores, score: s4.s.shiftScore, card: s4.card, toast: s4.toast, row: s4.row, green: s4.green }),
+    s4.s.shiftOn && s4.s.shiftStage === 'trench' && s4.green === '41f08a' && s4.s.shiftMarkShown && Math.abs(s4.mark[0] - -20) < 0.01 && Math.abs(s4.mark[1] - -30.5) < 0.01 && s4.sh.stages.slice(0, 4).every((x) => x.state === 'done') && s4.sh.stages[3].score >= 90 && s4.s.shiftScore >= 95 && s4.card.title === 'SHIFT 5/6 · DIG THE TRENCH TO GRADE' && /^✓ Set up at the face: \d+\/100 · stage 5 of 6, dig the trench to grade: over to the trench/.test(s4.toast ?? '') && s4.row === 'Stage 5/6',
+    `set up on the mark (${drive.at.join(', ')}), square, the marker green; ${s4.s.shiftScores} → ${s4.s.shiftScore} so far, on the card, the menu, the console; the trench next, its set-up mark out`,
+    J({ scores: s4.s.shiftScores, score: s4.s.shiftScore, card: s4.card, toast: s4.toast, row: s4.row, green: s4.green, mark: s4.mark, stage: s4.s.shiftStage }),
   );
-  // The face is the operator's now: one blast calls the first truck in.
+  // While the shift is on, the horn is a warning; ended, the face is the operator's: one blast calls the first truck in.
+  await page.evaluate(() => window.__vow.mine.pickMenu('shift'));
+  await frames(page, 2);
   await press(page, 'Space');
   await page.evaluate(() => window.__vow.mine.simulate(window.__vow.camera, 1.6));
   const calls = await page.evaluate(() => window.__vow.mine.face.calls);
-  r.check(calls === start.calls + 1, 'after the shift the horn calls the trucks again (one blast: the next one in)', J({ calls, before: start.calls }));
+  r.check(calls === start.calls + 1, 'the shift ended, the horn calls the trucks again (one blast: the next one in)', J({ calls, before: start.calls }));
   await page.evaluate(() => window.__vow.mine.pickMenu('free'));
   await frames(page, 2);
 }
@@ -350,7 +355,7 @@ async function consoleTab(page, r) {
     const before = await con.evaluate(() => ({ sub: document.querySelector('#shsub').textContent, btn: document.querySelector('#shgo').textContent }));
     await con.click('#shgo');
     await until(cabPage, () => window.__vow.mine.shift.active, 60000);
-    await con.waitForFunction(() => document.querySelectorAll('#shstages li').length === 4 && /stage 1 of 4/.test(document.querySelector('#shsub').textContent), null, { timeout: 60000 }).catch(() => {});
+    await con.waitForFunction(() => document.querySelectorAll('#shstages li').length === 6 && /stage 1 of 6/.test(document.querySelector('#shsub').textContent), null, { timeout: 60000 }).catch(() => {});
     const on = await con.evaluate(() => ({
       sub: document.querySelector('#shsub').textContent,
       btn: document.querySelector('#shgo').textContent,
@@ -359,7 +364,7 @@ async function consoleTab(page, r) {
       hint: document.querySelector('#shhint').textContent,
     }));
     r.check(
-      before.sub === 'not started' && before.btn === 'Start shift' && /^stage 1 of 4 · 0:\d\d$/.test(on.sub) && on.btn === 'End shift' && on.stages.join('|') === 'now:1. Pre-start walk-around|next:2. Start and warm up|next:3. Travel to the work face|next:4. Set up at the face' && /○ Each checkpoint looked at and reported .* 0 of 8/.test(on.checks[0] ?? '') && /^Walk-around: 0 of 8 checked/.test(on.hint),
+      before.sub === 'not started' && before.btn === 'Start shift' && /^stage 1 of 6 · 0:\d\d$/.test(on.sub) && on.btn === 'End shift' && on.stages.join('|') === 'now:1. Pre-start walk-around|next:2. Start and warm up|next:3. Travel to the work face|next:4. Set up at the face|next:5. Dig the trench to grade|next:6. Backfill over the pipe' && /○ Each checkpoint looked at and reported .* 0 of 8/.test(on.checks[0] ?? '') && /^Walk-around: 0 of 8 checked/.test(on.hint),
       "the console's Start shift puts the trainee on the shift; it shows the stages, the one on now, its goals and what to do",
       J({ before, on }),
     );

@@ -89,8 +89,9 @@ import { CAM_REGION, LAMP_AT, monitorLamps, PAGE_TITLE, type MonitorData } from 
 import { GRADE, GRADE_KINDS, GRADE_NAME, GradeGuide, GradeMarks, gradeBottom, gradeDesign, type GradeReading, type GradeStake, type GradeTarget } from './grade';
 import { ARM_DUMP, ARM_LOW, BUCKET_CARRY, BUCKET_DUMP, LOADER, LOADER_CAB_TOP, LOADER_CYCLE, ZBAR_LINK } from './loader';
 import { BAND, HaulDrill } from './haul';
-import { FACE, FaceSite, standMarker } from './face';
-import { ExShift, SHIFT, type ShiftFrame, type ShiftSnapshot } from './shift';
+import { FACE, FaceSite, standMarker, trenchPipe } from './face';
+import { ExShift, SHIFT, type ShiftFrame, type ShiftSnapshot, type ShiftStageId } from './shift';
+import { TRENCH, trenchStand, type TrenchGround } from './trench';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
 import { Workers, type DozerPose, type WorkerEvent, type WorkerScript } from './workers';
 import { CAPACITY, CARRY_LIFT, PITCH_MAX, RIPPER_DEPTH, RIPPER_Z, ROLL_MAX, footprintDistance, sideOf, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
@@ -501,6 +502,7 @@ export class MineScene {
       this.ground.drop(p.x, p.z, vol, soil);
       this.marks.erase(p.x - 4, p.z - 4, p.x + 4, p.z + 4, (x, z) => this.ground.height(x, z));
       this.digPourTo = 'ground';
+      if (this.shift.active && this.shiftFr.pours.length < 64) this.shiftFr.pours.push({ x: p.x, y: p.y, z: p.z, vol });
     },
     // The articulated truck's body: its sides and headboard (up to their tops) and its floor are steel;
     // inside them, above the floor, is the room for the load. The tail is open.
@@ -568,13 +570,25 @@ export class MineScene {
   private gasHintAt = -10;
   private digHitAt = -10;
   /** The excavator's shift (block E9): its stages, the stand marked at the face, the horn blown this frame, when it ended. */
-  readonly shift = new ExShift(FACE.stand);
+  readonly shift = new ExShift(FACE.stand, FACE.spoil);
+  /** A whole shift, or only its trench and backfill (the trench drill, block E10). */
+  shiftPlan: 'shift' | 'trench' = 'shift';
   private readonly shiftMark = standMarker();
+  /** The pipe laid in the trench for the backfill (block E10). */
+  private readonly trenchPipe = trenchPipe(TRENCH.to - TRENCH.from, TRENCH.pipe);
   private shiftHorn = false;
   private shiftShown = -100;
+  /** The ground as the trench's survey reads it (block E10). */
+  private readonly trenchGround: TrenchGround = {
+    surface: (x, z) => this.ground.height(x, z),
+    firm: (x, z) => this.ground.height(x, z) - this.ground.looseAt(x, z),
+    made: (x, z) => this.ground.height(x, z) - this.ground.deltaAt(x, z),
+    account: (x0, z0, x1, z1) => this.ground.account(x0, z0, x1, z1),
+  };
   private readonly shiftFr: ShiftFrame = {
     t: 0, dt: 0, walk: { active: false, finished: false, count: 0, of: 0, score: 0, found: 0, faults: 0, falseAlarms: 0 }, onFoot: false, belt: false, engine: 'off', locked: true, oilT: 25,
     lever: { boom: 0, stick: 0, bucket: 0, swing: 0, left: 0, right: 0 }, joints: { swing: 0, boom: 0, stick: 0, bucket: 0 }, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, v: 0, track: 0, hi: false, cabForward: true, teethUp: 0, hit: false, horn: false, pad: false,
+    teeth: [0, 0, 0], grade: { hub: false, moved: false }, pours: [], fell: 0, design: null, ground: null,
   };
   private digLockAt = -10;
   /** The bucket's spill said (m^3 when, s) and its stuck clay (block E5). */
@@ -830,6 +844,7 @@ export class MineScene {
     this.shiftMark.position.set(FACE.stand.x, 0, FACE.stand.z);
     this.shiftMark.rotation.y = FACE.stand.yaw;
     this.scene.add(this.shiftMark);
+    this.scene.add(this.trenchPipe);
     this.face.onSpot = (q) => {
       // A truck in its bay: the scale starts on it, unless the other bay's truck is still being loaded.
       const other = this.face.inBay((-q.bay) as 1 | -1);
@@ -1751,6 +1766,8 @@ export class MineScene {
         shiftDone: this.shift.finished,
         shiftScores: this.shift.stages.map((x) => x.score).join(','),
         shiftMarkShown: this.shiftMark.visible,
+        shiftPlan: this.shiftPlan,
+        pipeShown: this.trenchPipe.visible,
         swingInertia: Math.round(d.statics.swingInertia),
         dug: r(d.dug),
         poured: r(d.poured),
@@ -2728,8 +2745,15 @@ export class MineScene {
       {
         id: 'shift',
         label: this.shift.active ? 'End the shift' : 'Excavator · a shift, stage by stage',
-        sub: 'Walk round it, start it and warm the oil, travel to the face, set up there: each stage\'s goals on the card, scored · the instructor follows it',
+        sub: 'Walk round it, start it and warm the oil, travel to the face, set up there, dig the trench to grade and backfill it: each stage\'s goals on the card, scored · the instructor follows it',
         value: this.shift.active ? `Stage ${this.shift.i + 1}/${this.shift.stages.length}` : this.shift.finished ? `${this.shift.score}/100` : '',
+        disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
+      },
+      {
+        id: 'trench',
+        label: this.shift.active && this.shiftPlan === 'trench' ? 'End the trench drill' : 'Excavator · trench to grade, then backfill',
+        sub: 'The shift\'s trench and backfill on their own: set up on its line, take its design from the hub, dig it to grade, backfill over the pipe · scored',
+        value: this.shift.active && this.shiftPlan === 'trench' ? `Stage ${this.shift.i + 1}/${this.shift.stages.length}` : '',
         disabled: site ?? (a ? 'End the assessed run first (G)' : undefined),
       },
       {
@@ -2790,6 +2814,14 @@ export class MineScene {
         this.endShift();
         this.onToast('Shift ended · T: the training menu');
       } else this.startShift();
+    } else if (id === 'trench') {
+      if (this.shift.active && this.shiftPlan === 'trench') {
+        this.endShift();
+        this.onToast('Trench drill ended · T: the training menu');
+      } else {
+        this.endShift();
+        this.startTrench();
+      }
     } else if (id === 'walkaround') {
       this.endShift();
       this.startWalkaround();
@@ -3091,8 +3123,60 @@ export class MineScene {
     this.digPourFleet = '';
     this.belt = false;
     this.shiftMark.visible = false;
+    this.trenchPipe.visible = false;
+    this.shiftPlan = 'shift';
     this.shift.start(this.t);
     this.startWalkaround(faults);
+  }
+
+  /**
+   * The trench drill (block E10): the shift's trench and backfill stages on their own. The excavator warm and
+   * running a few metres behind the trench's set-up mark, on its line, facing it, the lock lever down; the face
+   * laid out afresh (the trench's ground as it was made, its stakes, the spoil area).
+   */
+  startTrench(): void {
+    if (this.terrain.site) {
+      this.onToast(`The trench is in the built-in pit: ${BACK_TO_PIT}`);
+      return;
+    }
+    if (this.assessment.active) {
+      this.onToast('End the assessed run first (G)');
+      return;
+    }
+    if (this.haul.active) this.haul.stop();
+    if (this.training.current >= 0) this.training.stop();
+    if (this.machine !== 'excavator' && !this.switchMachine('excavator', true)) return;
+    this.digLoad.stop();
+    if (this.grade.target) {
+      this.grade.clear();
+      this.gradeMarks.clear();
+    }
+    if (this.input.driving) this.input.stop();
+    this.input.override = null;
+    const d = this.digger;
+    this.face.start(this.ground, this.world);
+    const st = trenchStand(this.face.design!);
+    const back = 6;
+    d.place(st.x + Math.sin(st.yaw) * back, st.z + Math.cos(st.yaw) * back, st.yaw, this.world);
+    d.swing = 0;
+    d.boom = 0.3;
+    d.stick = 0.4;
+    d.bucket = 0.6;
+    d.empty(this.ex30);
+    d.pose(this.ex30);
+    d.hyd.ambient = AIR;
+    d.hyd.oilT = Math.max(d.hyd.oilT, 35);
+    d.travel = false;
+    d.hyd.range = 'lo';
+    if (d.engine !== 'running') d.runEngine();
+    d.hyd.locked = false;
+    d.scale.clear(FACE.target);
+    this.digPourTo = '';
+    this.digPourFleet = '';
+    this.shiftMark.visible = false;
+    this.trenchPipe.visible = false;
+    this.shiftPlan = 'trench';
+    this.shift.start(this.t, ['trench', 'backfill'] as ShiftStageId[]);
   }
 
   /** The shift stopped (another drill, free driving, the console): the morning's air back to the usual. */
@@ -3107,6 +3191,7 @@ export class MineScene {
       }
     }
     this.shiftMark.visible = false;
+    this.trenchPipe.visible = false;
     this.digger.hyd.ambient = AIR;
   }
 
@@ -3145,17 +3230,41 @@ export class MineScene {
     f.hit = d.blocked === 'machine';
     f.horn = this.shiftHorn;
     f.pad = this.input.source === 'pad';
+    f.teeth[0] = T.x;
+    f.teeth[1] = T.y;
+    f.teeth[2] = T.z;
+    const D = this.face.active ? this.face.design : null;
+    const G = this.grade.target;
+    f.grade.hub = !!G && !!D && G.kind === 'trench' && Math.hypot(G.bm[0] - D.bm[0], G.bm[2] - D.bm[2]) < 0.01;
+    f.grade.moved = this.grade.moved;
+    f.fell = this.wallFell;
+    f.design = D;
+    f.ground = D ? this.trenchGround : null;
     this.shift.update(f);
+    f.pours.length = 0;
     if (!this.shift.active) this.shiftShown = t;
-    // The stand marked at the face for the travel and the set-up; green once the machine is on it, square.
+    // The stand marked at the face for the travel and the set-up, and at the trench until the machine is set up
+    // there; green once the machine is on it, square.
     const id = this.shift.stage?.id;
+    const st = this.shift.stage;
     const M = this.shiftMark;
-    M.visible = id === 'travel' || id === 'setup';
+    const atTrench = id === 'trench' && !!D && !st!.checks[0].done;
+    M.visible = id === 'travel' || id === 'setup' || atTrench;
     if (M.visible) {
-      M.position.y = this.ground.height(FACE.stand.x, FACE.stand.z);
-      const st = this.shift.stage!;
-      const on = id === 'setup' && st.checks.slice(0, 3).every((c) => c.done);
+      const p = atTrench ? trenchStand(D!) : FACE.stand;
+      M.position.set(p.x, this.ground.height(p.x, p.z), p.z);
+      M.rotation.y = p.yaw;
+      const on = id === 'setup' && st!.checks.slice(0, 3).every((c) => c.done);
       ((M.children[0] as Mesh).material as MeshBasicMaterial).color.set(on ? '#41f08a' : '#41f0ff');
+    }
+    // The pipe, laid on the trench's bottom for the backfill (and left there once the shift is done).
+    if (id === 'backfill' && D && !this.trenchPipe.visible) {
+      const P = this.trenchPipe;
+      const [ax, az] = [D.bm[0] + D.dir[0] * TRENCH.from, D.bm[2] + D.dir[1] * TRENCH.from];
+      P.position.set(ax, D.bm[1] - D.depth + (D.slope / 100) * TRENCH.from, az);
+      P.rotation.set(0, Math.atan2(-D.dir[0], -D.dir[1]), 0);
+      P.visible = true;
+      this.onToast(`The pipe is laid: ${TRENCH.pipe * 1000} mm, ${TRENCH.to - TRENCH.from} m of it on the trench's bottom · backfill over it, the first of it placed low`);
     }
   }
 

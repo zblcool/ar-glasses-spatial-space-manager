@@ -13,6 +13,9 @@ import { Color } from 'three';
  *  - repose: the steepest slope it stands at, loose;
  *  - stand: the steepest a face cut into it in place stands for a while (block E6): steeper, it falls in
  *    within seconds; between that and its loose angle of repose, it ravels down over a minute or so;
+ *  - crit: a cohesive soil's critical height (block E10): a cut no taller than this stands near vertical
+ *    for a good while (its cohesion holds it: about 2c/γ with the tension cracks a cut opens at its top);
+ *    taller, or with spoil heaped by its edge, it falls in as above. Sands and broken rock have none;
  *  - shrink: its volume compacted (rolled, tracked over) from one cubic metre in place (block E6);
  *  - density: weight of a loose cubic metre (t), against what the dozer can push;
  *  - traction: grip of the tracks on it (1 = ordinary earth);
@@ -30,6 +33,7 @@ export interface SoilType {
   readonly swell: number;
   readonly repose: number;
   readonly stand: number;
+  readonly crit: number;
   readonly shrink: number;
   readonly density: number;
   readonly traction: number;
@@ -56,7 +60,7 @@ const t = (
   id: number,
   name: string,
   short: string,
-  p: { bite: number; swell: number; repose: number; stand: number; shrink: number; density: number; traction: number; drag: number; sink: number },
+  p: { bite: number; swell: number; repose: number; stand: number; crit: number; shrink: number; density: number; traction: number; drag: number; sink: number },
   loose: string,
   bank: string,
   tint: number,
@@ -64,13 +68,13 @@ const t = (
 ): SoilType => ({ id, name, short, ...p, loose: new Color(loose), bank: new Color(bank), tint, note });
 
 export const SOILS: readonly SoilType[] = [
-  t(SOIL, 'Earth', 'EARTH', { bite: 1, swell: 1.2, repose: 34, stand: 65, shrink: 0.9, density: 1.6, traction: 1, drag: 0, sink: 0 }, '#a27b53', '#a6835d', 0, 'ordinary earth: cuts and pushes easily'),
-  t(SAND, 'Sand', 'SAND', { bite: 1.3, swell: 1.1, repose: 30, stand: 38, shrink: 0.95, density: 1.55, traction: 0.8, drag: 0.22, sink: 0.06 }, '#d2b27a', '#cdb07e', 0.75, 'sand: cuts easily, runs off the blade ends, tracks sink and slip'),
-  t(CLAY, 'Wet clay', 'CLAY', { bite: 0.6, swell: 1.3, repose: 41, stand: 80, shrink: 0.9, density: 1.78, traction: 0.62, drag: 0.15, sink: 0.05 }, '#7a5643', '#80604c', 0.7, 'wet clay: heavy and sticky, stands steep, tracks slip: push smaller loads in 1st'),
-  t(GRAVEL, 'Shot rock', 'SHOT ROCK', { bite: 0.8, swell: 1.05, repose: 37, stand: 50, shrink: 1.0, density: 1.85, traction: 1.05, drag: 0.04, sink: 0 }, '#8d847a', '#8f877d', 0.7, 'blasted rock: heavy, good grip, the blade judders'),
-  t(COMPACTED, 'Road base', 'ROAD BASE', { bite: 0.35, swell: 1.3, repose: 36, stand: 75, shrink: 1.0, density: 1.75, traction: 1.1, drag: 0, sink: 0 }, '#b39a7a', '#b59874', 0, 'road base: the edge skates on it; rip it or cut thin'),
-  t(ROCK, 'Rock', 'ROCK', { bite: 0.02, swell: 1.5, repose: 38, stand: 90, shrink: 1.3, density: 1.9, traction: 1, drag: 0, sink: 0 }, '#7d746a', '#6f665d', 0.75, 'solid rock: the blade cannot cut it; rip it first (R)'),
-  t(RIPPED, 'Ripped rock', 'RIPPED', { bite: 0.8, swell: 1.5, repose: 38, stand: 55, shrink: 1.3, density: 1.9, traction: 1, drag: 0.03, sink: 0 }, '#7d746a', '#5f574f', 0.8, 'ripped rock: broken up, the blade can take it now'),
+  t(SOIL, 'Earth', 'EARTH', { bite: 1, swell: 1.2, repose: 34, stand: 65, crit: 1.8, shrink: 0.9, density: 1.6, traction: 1, drag: 0, sink: 0 }, '#a27b53', '#a6835d', 0, 'ordinary earth: cuts and pushes easily'),
+  t(SAND, 'Sand', 'SAND', { bite: 1.3, swell: 1.1, repose: 30, stand: 38, crit: 0, shrink: 0.95, density: 1.55, traction: 0.8, drag: 0.22, sink: 0.06 }, '#d2b27a', '#cdb07e', 0.75, 'sand: cuts easily, runs off the blade ends, tracks sink and slip'),
+  t(CLAY, 'Wet clay', 'CLAY', { bite: 0.6, swell: 1.3, repose: 41, stand: 80, crit: 2.5, shrink: 0.9, density: 1.78, traction: 0.62, drag: 0.15, sink: 0.05 }, '#7a5643', '#80604c', 0.7, 'wet clay: heavy and sticky, stands steep, tracks slip: push smaller loads in 1st'),
+  t(GRAVEL, 'Shot rock', 'SHOT ROCK', { bite: 0.8, swell: 1.05, repose: 37, stand: 50, crit: 0, shrink: 1.0, density: 1.85, traction: 1.05, drag: 0.04, sink: 0 }, '#8d847a', '#8f877d', 0.7, 'blasted rock: heavy, good grip, the blade judders'),
+  t(COMPACTED, 'Road base', 'ROAD BASE', { bite: 0.35, swell: 1.3, repose: 36, stand: 75, crit: 1.5, shrink: 1.0, density: 1.75, traction: 1.1, drag: 0, sink: 0 }, '#b39a7a', '#b59874', 0, 'road base: the edge skates on it; rip it or cut thin'),
+  t(ROCK, 'Rock', 'ROCK', { bite: 0.02, swell: 1.5, repose: 38, stand: 90, crit: 0, shrink: 1.3, density: 1.9, traction: 1, drag: 0, sink: 0 }, '#7d746a', '#6f665d', 0.75, 'solid rock: the blade cannot cut it; rip it first (R)'),
+  t(RIPPED, 'Ripped rock', 'RIPPED', { bite: 0.8, swell: 1.5, repose: 38, stand: 55, crit: 0, shrink: 1.3, density: 1.9, traction: 1, drag: 0.03, sink: 0 }, '#7d746a', '#5f574f', 0.8, 'ripped rock: broken up, the blade can take it now'),
 ];
 
 /** Push capacity on this ground with this load, against ordinary earth: grip of the tracks over the load's weight. */

@@ -1,3 +1,6 @@
+import { gradeBottom, gradeFrame, type GradeTarget } from './grade';
+import { surveyTrench, TRENCH, trenchStand, trenchStations, trenchTopHalf, type TrenchGround, type TrenchSurvey } from './trench';
+
 /**
  * The excavator's shift (block E9): the job a shift at the face is, in stages, each with its goals on the
  * cab's card (ticked off as they are met), scored when it is done, the whole followed on the instructor's
@@ -11,14 +14,22 @@
  *      pit floor, the bucket carried low (about 0.3 to 1 m off the ground: it can be set down at once, and
  *      the view and the balance are best); nothing hit;
  *   4. set up at the face: on the mark, the tracks square to the face with the sprockets at the back (away
- *      from the rock and the digging), standing level, stopped.
- * Later blocks add the stages that follow (the trench, loading the trucks, trimming a slope, shutting down).
+ *      from the rock and the digging), standing level, stopped;
+ *   5. dig the trench to grade (block E10, trench.ts): over to the trench west of the face, set up on its
+ *      line behind its hub, its design taken from the hub into the grade guidance (X), a stretch of it dug
+ *      to grade; scored on the bottom (on grade, left high, over-dug), the walls (in line, as wide as the
+ *      bucket and no wider than the design), the spoil (in its area, a metre back from the edge), a wall
+ *      fallen in, the time;
+ *   6. backfill over the pipe the crew lays in it: the first of the fill placed low over the pipe, not
+ *      dropped on it, filled back to the ground and not heaped, tracked over to settle it.
+ * Later blocks add the stages that follow (loading the trucks, trimming a slope, shutting down).
  *
  * The figures are the class's operating manuals' and site rules', commonly: warm the hydraulic oil to about
  * 20 °C before full work (a few minutes at low idle first; here shortened), travel with the sprockets at the
  * rear and the bucket 30 to 50 cm up, dig with the sprockets away from the face and the tracks square to it.
  *
- * Pure: no three.js, no mine. The mine fills a ShiftFrame each frame from the machine; the stages read it.
+ * No mine here: the mine fills a ShiftFrame each frame from the machine (and the ground, for the trench); the
+ * stages read it.
  */
 
 export const SHIFT = {
@@ -45,6 +56,14 @@ export const SHIFT = {
   level: (3 * Math.PI) / 180,
   hold: 3,
 };
+
+/** The work face's spoil area (x0, x1, z0, z1). */
+export interface ShiftArea {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+}
 
 /** What the stages read each frame: the machine, the operator, the walk-around. */
 export interface ShiftFrame {
@@ -81,6 +100,17 @@ export interface ShiftFrame {
   horn: boolean;
   /** A gamepad in use (the keys the hints name). */
   pad: boolean;
+  /** The teeth (world, m). */
+  teeth: [number, number, number];
+  /** The grade guidance: its target taken from the work face's trench hub; tracked or turned since its benchmark. */
+  grade: { hub: boolean; moved: boolean };
+  /** Soil let go onto the ground this frame: where (the bucket's mouth) and how much (m^3 loose). */
+  pours: Array<{ x: number; y: number; z: number; vol: number }>;
+  /** Cut faces fallen in so far (m^3, a running total). */
+  fell: number;
+  /** The work face's design trench and the ground, for the trench's stages (null away from the face). */
+  design: GradeTarget | null;
+  ground: TrenchGround | null;
 }
 
 export interface ShiftCheck {
@@ -101,6 +131,7 @@ interface Mark {
 }
 
 const DEG = 180 / Math.PI;
+const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 export abstract class ShiftStage {
@@ -455,6 +486,214 @@ class SetupStage extends ShiftStage {
   }
 }
 
+/** In the trench's footprint (along a little past the stretch, across to its top edges and a little more). */
+function inTrench(t: GradeTarget, x: number, z: number): boolean {
+  const [a, c] = gradeFrame(t, x, z);
+  return a >= TRENCH.from - 0.5 && a <= TRENCH.to + 0.5 && Math.abs(c) <= trenchTopHalf(t) + 0.3;
+}
+
+/** 5. The trench (block E10): a stretch of the design trench dug to grade on the guidance, its spoil in its area. */
+class TrenchStage extends ShiftStage {
+  readonly id = 'trench';
+  readonly title = 'Dig the trench to grade';
+  readonly brief = `over to the trench west of the face: set up on its line behind the hub (the outline on the ground), the teeth on the hub and X takes its design; dig the first ${TRENCH.to - TRENCH.from} m of it to grade on the guidance, the spoil in the coned area, ${TRENCH.edge} m back from the edge at least`;
+  survey: TrenchSurvey | null = null;
+  /** Tipped outside the spoil area and the trench (m^3). */
+  outside = 0;
+  private surveyed = -1;
+  private fell0 = 0;
+  private lined = false;
+  private benched = false;
+  private off = 0;
+  private skew = 0;
+  private wrongEnd = false;
+  private up = 0;
+
+  constructor(private readonly area: ShiftArea | null) {
+    super();
+    this.checks.push(
+      { id: 'line', label: 'Set up on its line, behind the hub', done: false },
+      { id: 'bm', label: 'Its design from the hub (X)', done: false },
+      { id: 'grade', label: `Bottom to grade end to end (±${TRENCH.tol * 100} cm)`, done: false },
+      { id: 'walls', label: 'Walls in line, a bucket wide', done: false },
+      { id: 'spoil', label: `Spoil in its area, ${TRENCH.edge} m back from the edge`, done: false },
+    );
+  }
+
+  begin(f: ShiftFrame): void {
+    super.begin(f);
+    this.fell0 = f.fell;
+  }
+
+  update(f: ShiftFrame): boolean {
+    const D = f.design;
+    const G = f.ground;
+    if (!D || !G) return false;
+    const st = trenchStand(D);
+    this.off = Math.hypot(f.x - st.x, f.z - st.z);
+    const e = wrap(f.yaw - st.yaw);
+    this.skew = Math.abs(wrap(2 * e) / 2);
+    this.wrongEnd = Math.cos(e) < 0;
+    if (!this.lined) this.lined = this.off <= TRENCH.spot && this.skew <= SHIFT.square && !this.wrongEnd && f.track < 0.02;
+    const line = this.check('line');
+    line.done = this.lined;
+    line.note = this.lined ? undefined : `${this.off.toFixed(1)} m`;
+    const bm = this.check('bm');
+    bm.done = f.grade.hub && !f.grade.moved;
+    bm.note = f.grade.hub && f.grade.moved ? 'moved: touch the hub again' : undefined;
+    if (bm.done) this.benched = true;
+    for (const p of f.pours) {
+      const A = this.area;
+      const inArea = !!A && p.x >= A.x0 && p.x <= A.x1 && p.z >= A.z0 && p.z <= A.z1;
+      if (!inArea && !inTrench(D, p.x, p.z)) this.outside += p.vol;
+    }
+    if (!this.survey || f.t - this.surveyed >= 0.5) {
+      this.survey = surveyTrench(D, G);
+      this.surveyed = f.t;
+    }
+    const S = this.survey;
+    const gr = this.check('grade');
+    gr.done = S.dug >= TRENCH.dugOut;
+    gr.note = `${Math.round(S.dug * 100)}% down${S.low ? ` · ${S.low} over` : ''}`;
+    const w = this.check('walls');
+    w.done = S.walled > 0 && !S.crooked && !S.narrowAt && !S.wideAt;
+    w.note = S.walled ? `±${Math.round(S.line * 100)} cm, ${S.width.toFixed(1)} m wide` : undefined;
+    const sp = this.check('spoil');
+    sp.done = S.nearSpoil < 0.3 && this.outside < 0.3;
+    sp.note = this.outside >= 0.3 ? `${this.outside.toFixed(1)} m³ outside` : Number.isFinite(S.nearest) ? `nearest ${S.nearest.toFixed(1)} m` : undefined;
+    // Done once it is dug out and the bucket is lifted out of it a moment.
+    const clear = f.teeth[1] > G.made(f.teeth[0], f.teeth[2]) + 0.3;
+    this.up = gr.done && clear ? this.up + f.dt : 0;
+    return this.up >= 2;
+  }
+
+  protected settle(f: ShiftFrame): void {
+    if (!f.design || !f.ground) return;
+    const S = (this.survey = surveyTrench(f.design, f.ground));
+    if (!this.benched) this.take('bm', "Dug without the trench's design from its hub (X)", 15);
+    if (S.low) this.take('over', `Over-dug: ${S.low} of ${S.n} bottom readings more than ${TRENCH.tol * 100} cm low (worst ${Math.round(S.worstLow * 100)} cm)`, (40 * S.low) / S.n + (S.worstLow > 0.15 ? 5 : 0), 25);
+    if (S.high) this.take('high', `Left high: ${S.high} of ${S.n} bottom readings (worst ${Math.round(S.worstHigh * 100)} cm)`, (30 * S.high) / S.n, 15);
+    if (S.crooked) this.take('line', `Walls out of line at ${S.crooked} of ${S.walled} stations (±${Math.round(S.line * 100)} cm)`, (20 * S.crooked) / S.walled, 15);
+    if (S.wideAt) this.take('wide', `Wider than the design at ${S.wideAt} of ${S.walled} stations: more to backfill`, (15 * S.wideAt) / S.walled, 10);
+    if (S.narrowAt) this.take('narrow', `Narrower than the bucket at ${S.narrowAt} of ${S.walled} stations`, (15 * S.narrowAt) / S.walled, 10);
+    if (S.nearSpoil >= 0.3) this.take('edge', `${S.nearSpoil.toFixed(1)} m³ of spoil within ${TRENCH.edge} m of the edge`, 5 * S.nearSpoil, 20);
+    if (this.outside >= 0.3) this.take('outside', `${this.outside.toFixed(1)} m³ tipped outside the spoil area`, 4 * this.outside, 15);
+    const fell = f.fell - this.fell0;
+    if (fell >= 0.5) this.take('fell', `A wall fell in: ${fell.toFixed(1)} m³`, 5 * fell, 15);
+    const el = f.t - this.startT;
+    if (el > TRENCH.par) this.take('time', `Took ${mmss(el)} (par ${mmss(TRENCH.par)})`, (2 * (el - TRENCH.par)) / 60, 15);
+  }
+
+  hint(f: ShiftFrame): string {
+    if (!f.design) return 'The trench is staked out at the work face';
+    if (!this.lined) {
+      if (this.off <= TRENCH.spot && this.wrongEnd) return 'Facing the wrong way: the idlers towards the trench, the sprockets behind';
+      if (this.off <= TRENCH.spot && this.skew > SHIFT.square) return `${(this.skew * DEG).toFixed(1)}° off its line: turn a little (A / D)`;
+      if (this.off <= TRENCH.spot) return 'Stop the tracks on the mark';
+      return `To the trench: ${this.off.toFixed(1)} m to its set-up mark, on its line behind the hub, facing out along it`;
+    }
+    if (!this.check('bm').done) return f.grade.hub ? 'Moved since the benchmark: the teeth on the hub again, X' : "The teeth on the trench's hub (the blue top at its near end), then X";
+    const S = this.survey;
+    if (S && this.outside >= 0.3) return 'Spoil outside its area: tip it in the coned area across the trench from the stakes';
+    if (S && S.nearSpoil >= 0.3) return `Spoil too near the edge: tip it ${TRENCH.edge} m back at least, or the wall falls in`;
+    if (S && !this.check('grade').done) return `Dig to grade: ${Math.round((1 - S.dug) * 100)}% of the bottom still high${S.low ? ' · over-dug in places: no deeper there' : ''} · the light bar and the tone; the stakes and the line keep it straight`;
+    return 'Dug: lift the bucket out of the trench';
+  }
+}
+
+/** 6. The backfill (block E10): over the pipe laid in the trench, placed and not dropped, filled back, tracked over. */
+class BackfillStage extends ShiftStage {
+  readonly id = 'backfill';
+  readonly title = 'Backfill over the pipe';
+  readonly brief = `the crew has laid the pipe: the spoil back over it, the first of it placed low over the pipe (the bucket under ${TRENCH.drop} m above it), not dropped; the trench filled back to the ground, not heaped; then tracked over to settle it`;
+  survey: TrenchSurvey | null = null;
+  /** Fill let go from too high over the uncovered pipe: how many times, the highest (m over the pipe). */
+  drops = 0;
+  dropHigh = 0;
+  private dropAt = -100;
+  private surveyed = -1;
+  private held = 0;
+  /** Filled back (it stays so: tracked over, the fill settles), and how fully, when it was. */
+  private full = false;
+  private fullShare = 0;
+
+  constructor() {
+    super();
+    this.checks.push(
+      { id: 'cover', label: `The pipe covered ${TRENCH.cover} m, the fill placed`, done: false },
+      { id: 'fill', label: 'Filled back to the ground, not heaped', done: false },
+      { id: 'tracked', label: 'Tracked over the fill to settle it', done: false },
+      { id: 'still', label: 'Stopped, held 2 s', done: false },
+    );
+  }
+
+  update(f: ShiftFrame): boolean {
+    const D = f.design;
+    const G = f.ground;
+    if (!D || !G) return false;
+    if (!this.survey || f.t - this.surveyed >= 0.5) {
+      this.survey = surveyTrench(D, G);
+      this.surveyed = f.t;
+    }
+    const S = this.survey;
+    // Fill let go over the trench while the pipe is still bare: from how high over the pipe.
+    if (S.cover < TRENCH.cover) {
+      for (const p of f.pours) {
+        if (!inTrench(D, p.x, p.z)) continue;
+        const over = p.y - (gradeBottom(D, p.x, p.z) + TRENCH.pipe);
+        if (over <= TRENCH.drop) continue;
+        if (f.t - this.dropAt > 1.5) this.drops++;
+        this.dropAt = f.t;
+        this.dropHigh = Math.max(this.dropHigh, over);
+      }
+    }
+    const cv = this.check('cover');
+    cv.done = S.cover >= TRENCH.cover;
+    cv.note = `${cv.done ? '' : `${Math.max(0, Math.round(S.cover * 100))} cm`}${this.drops ? `${cv.done ? '' : ' · '}dropped ${this.drops}×` : ''}` || undefined;
+    const fl = this.check('fill');
+    if (!this.full && S.filled >= TRENCH.filled && S.mound <= TRENCH.mound) {
+      this.full = true;
+      this.fullShare = S.filled;
+    }
+    fl.done = this.full;
+    fl.note = this.full ? undefined : S.mound > TRENCH.mound ? `heaped ${S.mound.toFixed(1)} m` : `${Math.round(S.filled * 100)}%`;
+    const share = S.fillPressed / Math.max(1e-6, S.fillLoose + S.fillPressed);
+    const tr = this.check('tracked');
+    tr.done = share >= TRENCH.tracked;
+    tr.note = `${Math.round(share * 100)}% settled`;
+    const ok = cv.done && fl.done && tr.done;
+    this.held = ok && f.track < 0.02 ? this.held + f.dt : 0;
+    const st = this.check('still');
+    st.done = this.held >= 2;
+    st.note = ok && !st.done && this.held > 0 ? `${this.held.toFixed(1)} s` : undefined;
+    return st.done;
+  }
+
+  protected settle(f: ShiftFrame): void {
+    if (!f.design || !f.ground) return;
+    const S = (this.survey = surveyTrench(f.design, f.ground));
+    if (this.drops) this.take('drop', `Fill dropped on the pipe from ${this.dropHigh.toFixed(1)} m (${this.drops}×)`, 5 * this.drops, 20);
+    const low = this.full ? this.fullShare : S.filled;
+    if (low < 1) this.take('low', `Left low at ${Math.round((1 - low) * trenchStations().length)} of ${trenchStations().length} stations`, 20 * (1 - low), 10);
+    const el = f.t - this.startT;
+    if (el > TRENCH.parFill) this.take('time', `Took ${mmss(el)} (par ${mmss(TRENCH.parFill)})`, (2 * (el - TRENCH.parFill)) / 60, 15);
+  }
+
+  hint(_f: ShiftFrame): string {
+    const S = this.survey;
+    if (!S) return 'Backfill the trench';
+    if (!this.check('cover').done) return `Over the pipe: let the fill go low (the bucket under ${TRENCH.drop} m above it), not dropped from height · ${Math.max(0, Math.round(S.cover * 100))} of ${TRENCH.cover * 100} cm over it`;
+    if (!this.full && S.mound > TRENCH.mound) return 'Heaped too high: spread the top back towards the ground';
+    if (!this.full) return `Fill it back to the ground: ${Math.round(S.filled * 100)}% so far · heap it a little: it settles when it is tracked over`;
+    if (!this.check('tracked').done) return 'Track over the fill: one track along the trench, its length (R: travel)';
+    return 'Stop the tracks: done';
+  }
+}
+
+/** The stages a shift can have, in order (`ExShift.start` takes a run of them). */
+export const SHIFT_STAGES = ['walk', 'start', 'travel', 'setup', 'trench', 'backfill'] as const;
+export type ShiftStageId = (typeof SHIFT_STAGES)[number];
+
 export interface ShiftStageView {
   id: string;
   title: string;
@@ -464,6 +703,8 @@ export interface ShiftStageView {
 
 /** The shift as the console shows it. */
 export interface ShiftSnapshot {
+  /** A whole shift, or a drill (some of its stages). */
+  name: 'Shift' | 'Drill';
   active: boolean;
   finished: boolean;
   stage: number;
@@ -487,11 +728,26 @@ export class ExShift {
   private lastHint = '';
   /** Said to the operator. */
   onSay: (text: string) => void = () => {};
+  /** A shift (from the walk-around) or a drill (some of its stages on their own). */
+  name: 'Shift' | 'Drill' = 'Shift';
 
-  constructor(private readonly stand: { x: number; z: number; yaw: number }) {}
+  constructor(
+    private readonly stand: { x: number; z: number; yaw: number },
+    private readonly area: ShiftArea | null = null,
+  ) {}
 
-  start(t: number): void {
-    this.stages = [new WalkStage(), new StartStage(), new TravelStage(this.stand), new SetupStage(this.stand)];
+  /** A shift: all its stages, or only those named (the trench drill: the trench and the backfill). */
+  start(t: number, only: readonly ShiftStageId[] = SHIFT_STAGES): void {
+    const make: Record<ShiftStageId, () => ShiftStage> = {
+      walk: () => new WalkStage(),
+      start: () => new StartStage(),
+      travel: () => new TravelStage(this.stand),
+      setup: () => new SetupStage(this.stand),
+      trench: () => new TrenchStage(this.area),
+      backfill: () => new BackfillStage(),
+    };
+    this.stages = SHIFT_STAGES.filter((id) => only.includes(id)).map((id) => make[id]());
+    this.name = this.stages.length === SHIFT_STAGES.length || this.stages[0]?.id === 'walk' ? 'Shift' : 'Drill';
     this.i = 0;
     this.active = true;
     this.startT = t;
@@ -528,7 +784,7 @@ export class ExShift {
     if (this.fresh) {
       this.fresh = false;
       this.stages[this.i].begin(f);
-      this.onSay(`Shift · stage ${this.i + 1} of ${N}, ${this.stages[this.i].title.toLowerCase()}: ${this.stages[this.i].brief}`);
+      this.onSay(`${this.name} · stage ${this.i + 1} of ${N}, ${this.stages[this.i].title.toLowerCase()}: ${this.stages[this.i].brief}`);
     }
     const s = this.stages[this.i];
     if (!s.update(f)) {
@@ -547,7 +803,7 @@ export class ExShift {
     } else {
       this.endT = f.t;
       this.active = false;
-      this.onSay(`${done} · Shift done: ${this.stages.map((x) => `${x.title.toLowerCase()} ${x.score}`).join(' · ')} · overall ${this.score}/100 · the face is yours: horn once for a truck`);
+      this.onSay(`${done} · ${this.name} done: ${this.stages.map((x) => `${x.title.toLowerCase()} ${x.score}`).join(' · ')} · overall ${this.score}/100 · the face is yours: horn once for a truck`);
     }
   }
 
@@ -556,7 +812,7 @@ export class ExShift {
     const N = this.stages.length;
     if (!this.active) {
       const lines = this.stages.map((s) => ({ text: `${s.title}: ${s.score}/100${s.deductions[0] ? ` · −${s.deductions[0].pts} ${s.deductions[0].text.toLowerCase()}` : ''}`, colour: s.score >= 70 ? '#41f08a' : '#ffb21a' }));
-      return { title: `SHIFT DONE · ${this.score}/100`, lines };
+      return { title: `${this.name.toUpperCase()} DONE · ${this.score}/100`, lines };
     }
     const s = this.stages[this.i];
     const lines: Array<{ text: string; done?: boolean; colour?: string }> = s.checks.map((c) => ({
@@ -565,12 +821,13 @@ export class ExShift {
       colour: c.failed ? '#ff6a5a' : undefined,
     }));
     lines.push({ text: this.lastHint, colour: '#41f0ff' });
-    return { title: `SHIFT ${this.i + 1}/${N} · ${s.title.toUpperCase()}`, lines };
+    return { title: `${this.name.toUpperCase()} ${this.i + 1}/${N} · ${s.title.toUpperCase()}`, lines };
   }
 
   snapshot(t: number): ShiftSnapshot {
     const s = this.active ? this.stages[this.i] : null;
     return {
+      name: this.name,
       active: this.active,
       finished: this.finished,
       stage: this.i,

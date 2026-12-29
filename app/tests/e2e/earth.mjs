@@ -153,8 +153,9 @@ export async function earth(page, r) {
   );
   r.check(t1.some((x) => /^The cut face is falling in: \d+\.\d m³ so far · cut the sides back/.test(x)), `and a toast: ${t1.find((x) => /^The cut face/.test(x))}`, J(t1));
 
-  // Undercut: two faces 1.6 m high in earth, both sloped at about 50° (steeper than its angle of repose,
-  // gentler than it stands at); one has its foot dug out straight down. The undercut one falls faster.
+  // Undercut: two faces 2 m high in earth (taller than it stands at near vertical: its critical height is
+  // 1.8 m), both sloped at about 50° (steeper than its angle of repose, gentler than it stands at); one has
+  // its foot dug out straight down. The undercut one falls faster.
   const under = await page.evaluate(async () => {
     const { SOIL } = await import('/src/scene/mine/soil.ts');
     const mine = window.__vow.mine;
@@ -163,11 +164,11 @@ export async function earth(page, r) {
     const face = (cx, cz, undercut) => {
       const h0 = g.height(cx, cz);
       g.sculpt(cx - 12, cz - 12, cx + 12, cz + 12, (x) => {
-        // Down the x axis: flat, then the face 1.6 m down over 1.35 m, then the floor.
+        // Down the x axis: flat, then the face 2 m down over 1.7 m, then the floor.
         const u = x - cx;
-        let f = u < 0 ? 0 : u < 1.35 ? -1.6 * (u / 1.35) : -1.6;
+        let f = u < 0 ? 0 : u < 1.7 ? -2 * (u / 1.7) : -2;
         // The undercut: the face's foot taken out a further 0.6 m, straight down.
-        if (undercut && u >= 1.0 && u < 2.0) f = Math.min(f, -2.2);
+        if (undercut && u >= 1.3 && u < 2.3) f = Math.min(f, -2.6);
         return { firm: h0 + f, loose: 0, soil: SOIL };
       });
       mine.settleAt(cx + 1, cz);

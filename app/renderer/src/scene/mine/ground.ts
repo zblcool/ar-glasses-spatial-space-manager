@@ -25,6 +25,11 @@ const STAND = standSteps(CELL);
 /** A cut face steeper than it stands falls in over about this (s); one between that and the loose angle of repose ravels over this. */
 const FALL_T = 0.3;
 const RAVEL_T = 4;
+/** A cohesive soil's cut under its critical height (block E10) only ravels over this (s): it stands through the work. */
+const HOLD_T = 7200;
+/** How far round a face its cut's full depth is looked for, and spoil heaped by its edge (corners). */
+const DEEP_R = 3;
+const EDGE_R = 2;
 /** Firm ground counts as dug (a cut face, not the pit's own benches) once this much lower than it was made (m). */
 const DUG = 0.03;
 /** Time a frame may spend making tiles ahead for the places the patch may jump to (ms). */
@@ -134,6 +139,10 @@ export class Ground {
   private readonly L = new Float32Array(WIN * WIN);
   private readonly U = new Float32Array(WIN * WIN);
   private readonly V = new Float32Array(WIN * WIN);
+  /** settle(): each corner's deepest cut round it (m below the ground as made), the most spoil round it (m), a pass's scratch. */
+  private readonly DP = new Float32Array(WIN * WIN);
+  private readonly SU = new Float32Array(WIN * WIN);
+  private readonly MX = new Float32Array(WIN * WIN);
   private readonly M = new Uint8Array(WIN * WIN);
   private readonly LM = new Uint8Array(WIN * WIN);
   private readonly CM = new Uint8Array(WIN * WIN);
@@ -840,6 +849,17 @@ export class Ground {
     }
     const fast = 1 - Math.exp(-dt / FALL_T);
     const slow = 1 - Math.exp(-dt / RAVEL_T);
+    const hold = 1 - Math.exp(-dt / HOLD_T);
+    // The cut's full depth round each corner (a face is as tall as the cut it is the side of) and the spoil
+    // heaped by it: a cohesive soil's face stands under its critical height, unless spoil loads its edge.
+    const { DP, SU } = this;
+    for (let k = 0; k < ni * ni; k++) {
+      DP[k] = Math.max(0, L[k] - D[k]);
+      // (Spoil on the ground by the edge: not what has fallen to the bottom.)
+      SU[k] = L[k] > 0.12 && D[k] - L[k] > -DUG ? L[k] : 0;
+    }
+    this.spread(DP, ni, DEEP_R);
+    this.spread(SU, ni, EDGE_R);
     let fell = 0;
     const face = (a: number, c: number, s: number) => {
       // The higher corner's firm top against the lower one's surface.
@@ -854,7 +874,8 @@ export class Ground {
       if (!X[hi] && !X[lo] && D[hi] - L[hi] > -DUG && D[lo] - L[lo] > -DUG) return;
       // (Where the ground was made that steep, it is the pit's own face: it stands as it always has.)
       if (H[hi] - D[hi] - (H[lo] - D[lo]) > rep * 0.9) return;
-      const rate = ds > STAND[mat] * s ? fast : slow;
+      const crit = SOILS[mat].crit;
+      const rate = crit > 0 && Math.max(DP[hi], DP[lo]) + SU[hi] <= crit ? hold : ds > STAND[mat] * s ? fast : slow;
       const m = (ds - rep) * (s > 1 ? 0.12 : 0.2) * rate;
       if (m < 1e-6) return;
       const cp = Math.min(C[hi], m);
@@ -898,6 +919,25 @@ export class Ground {
       this.touch(i0, i0 + ni - 1, j0, j0 + ni - 1);
     }
     return { fell: fell * CELL * CELL, moved: moved * CELL * CELL };
+  }
+
+  /** Each corner of the ni x ni window takes the most of `a` within r corners of it (a square, row then column). */
+  private spread(a: Float32Array, ni: number, r: number): void {
+    const m = this.MX;
+    for (let j = 0; j < ni; j++) {
+      for (let i = 0; i < ni; i++) {
+        let v = 0;
+        for (let d = Math.max(0, i - r); d <= Math.min(ni - 1, i + r); d++) v = Math.max(v, a[j * ni + d]);
+        m[j * ni + i] = v;
+      }
+    }
+    for (let i = 0; i < ni; i++) {
+      for (let j = 0; j < ni; j++) {
+        let v = 0;
+        for (let d = Math.max(0, j - r); d <= Math.min(ni - 1, j + r); d++) v = Math.max(v, m[d * ni + i]);
+        a[j * ni + i] = v;
+      }
+    }
   }
 
   /**

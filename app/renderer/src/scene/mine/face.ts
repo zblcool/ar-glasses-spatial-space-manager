@@ -598,3 +598,35 @@ export function standMarker(): Group {
   g.visible = false;
   return g;
 }
+
+/**
+ * The pipe the crew lays in the trench once it is dug (block E10): a plastic pipe of `dia` (m) along the
+ * trench's centre line, `len` long, its sections' joints. In its own frame: along local -Z from the origin
+ * (the mine places it at the stretch's start, on the bottom, turned to the trench's way).
+ */
+export function trenchPipe(len: number, dia: number): Group {
+  const g = new Group();
+  g.name = 'trench-pipe';
+  const mat = new MeshStandardMaterial({ color: '#3c4148', roughness: 0.55, metalness: 0 });
+  const band = new MeshStandardMaterial({ color: '#2c3036', roughness: 0.6, metalness: 0 });
+  const r = dia / 2;
+  const body = new Mesh(new CylinderGeometry(r, r, len, 20, 1, false), mat);
+  body.rotation.x = Math.PI / 2;
+  body.position.set(0, r, -len / 2);
+  g.add(body);
+  // A socket every 2.5 m (the sections' joints).
+  for (let a = 0; a <= len + 1e-6; a += 2.5) {
+    const s = new Mesh(new CylinderGeometry(r * 1.12, r * 1.12, 0.22, 20), band);
+    s.rotation.x = Math.PI / 2;
+    s.position.set(0, r, -Math.min(a, len - 0.11));
+    g.add(s);
+  }
+  g.traverse((o) => {
+    if ((o as Mesh).isMesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+    }
+  });
+  g.visible = false;
+  return g;
+}
