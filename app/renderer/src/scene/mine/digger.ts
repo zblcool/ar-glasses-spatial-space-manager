@@ -43,6 +43,12 @@ const DROOP = 170;
 const TRAVEL_ACCEL = 1.6;
 /** How quickly a joint follows its stick (1/s): hydraulics take a moment to come up and to stop. */
 const JOINT_LAG = 7;
+/**
+ * The cylinders' end cushions: over the last part of the stroke (rad of the joint, about 40 mm of rod) the oil
+ * leaving the cylinder is let out through a small orifice, so the joint slows to a fifth of its speed before it
+ * reaches the stop (it doesn't slam). What is left of the speed at the stop is a soft knock.
+ */
+export const CUSHION = { zone: 0.06, floor: 0.2 };
 /** Steepest it climbs (rad, along the tracks) and the side slope it refuses (rad). */
 const CLIMB_MAX = (30 * Math.PI) / 180;
 const SIDE_MAX = (22 * Math.PI) / 180;
@@ -162,6 +168,11 @@ export class Digger {
   /** The teeth against the ground (this step). */
   grounded = false;
   shake = 0;
+  /** A cylinder reaching the end of its stroke: how hard (0..1, a share of its full speed, after the cushion). The
+   * hardest since whoever reads it last set it back to 0 (the scene, once a frame). */
+  endHit = 0;
+  /** The swing's acceleration as a share of what the motor can give (0..1: starting or braking hard). */
+  swingPush = 0;
   wet = 0;
   hydraulicFault = false;
   /** The engine's gauges (block E4): fuel (share of the tank), what it burns now (L/h), the coolant (°C), the hour meter (h). */
@@ -424,10 +435,25 @@ export class Digger {
     // load out where they are) how fast it gets there, and how fast it stops (the brake valve, the same torque).
     this.swingAlpha = EX30_SWING_TORQUE / Math.max(60, this.statics.swingInertia);
     const sa = this.swingAlpha * dt;
-    r.swing += Math.max(-sa, Math.min(sa, (c.swing * DIG_RATE.swing - r.swing) * k));
+    const dSwing = Math.max(-sa, Math.min(sa, (c.swing * DIG_RATE.swing - r.swing) * k));
+    r.swing += dSwing;
+    this.swingPush = dt > 0 ? Math.min(1, Math.abs(dSwing) / sa) : 0;
     r.boom += (c.boom * DIG_RATE.boom * fault - r.boom) * k;
     r.stick += (c.stick * DIG_RATE.stick * fault - r.stick) * k;
     r.bucket += (c.bucket * DIG_RATE.bucket * fault - r.bucket) * k;
+    // The end cushions: near the stop it is heading for, a joint is held to a share of its speed. (The bucket
+    // brought up hard against its stop still jolts what is stuck in it loose: that goes by the lever, before.)
+    const bucketIn = r.bucket;
+    const cushion = (f: 'boom' | 'stick' | 'bucket', v: number, a: [number, number]) => {
+      const gap = r[f] > 0 ? a[1] - v : a[0] - v;
+      const room = Math.abs(gap);
+      if (room >= CUSHION.zone || Math.abs(r[f]) < 1e-6) return;
+      const top = DIG_RATE[f] * (CUSHION.floor + (1 - CUSHION.floor) * (room / CUSHION.zone));
+      if (Math.abs(r[f]) > top) r[f] = Math.sign(r[f]) * top;
+    };
+    cushion('boom', this.boom, EX30.boom);
+    cushion('stick', this.stick, EX30.stick);
+    cushion('bucket', this.bucket, EX30.bucket);
     const keep = [this.swing, this.boom, this.stick, this.bucket] as const;
     const clamp = (v: number, a: [number, number]) => Math.min(a[1], Math.max(a[0], v));
     this.swing += r.swing * dt;
@@ -435,14 +461,16 @@ export class Digger {
     this.stick = clamp(this.stick + r.stick * dt, EX30.stick);
     this.bucket = clamp(this.bucket + r.bucket * dt, EX30.bucket);
     // At the end of its travel the cylinder bottoms out: the lever still pushing, the oil goes over the relief.
-    const atEnd = (f: 'boom' | 'stick' | 'bucket', v: number, a: [number, number]) => {
+    const atEnd = (f: 'boom' | 'stick' | 'bucket', v: number, a: [number, number], was: number) => {
       if (v !== a[0] && v !== a[1]) return;
+      // Arriving (not resting there): what speed the cushion left is a knock.
+      if (was !== v && Math.abs(r[f]) > 1e-3) this.endHit = Math.max(this.endHit, Math.min(1, Math.abs(r[f]) / DIG_RATE[f]));
       r[f] = 0;
       if ((v === a[1] && lv[f] > 0) || (v === a[0] && lv[f] < 0)) this.stalled.add(f);
     };
     // Wet clay stuck in it: knocked out when the bucket comes up against its stop tipping, or shaken (the
     // lever flicked one way and back inside half a second).
-    const knocked = this.bucket === EX30.bucket[0] && r.bucket < -0.4;
+    const knocked = this.bucket === EX30.bucket[0] && bucketIn < -0.4;
     let shaken = false;
     if (Math.abs(lv.bucket) > 0.5) {
       const sg = Math.sign(lv.bucket);
@@ -454,9 +482,10 @@ export class Digger {
     }
     this.shakeT += dt;
     if ((knocked || shaken) && this.stuck > 0.005) this.stuck *= knocked ? 0.4 : 0.6;
-    atEnd('boom', this.boom, EX30.boom);
-    atEnd('stick', this.stick, EX30.stick);
-    atEnd('bucket', this.bucket, EX30.bucket);
+    atEnd('boom', this.boom, EX30.boom, keep[1]);
+    atEnd('stick', this.stick, EX30.stick, keep[2]);
+    atEnd('bucket', this.bucket, EX30.bucket, keep[3]);
+    if (this.endHit > 0) this.shake = Math.max(this.shake, 0.3 * this.endHit);
 
     // The bucket in the ground: what stands above its underside goes into it (as much as it holds); what
     // won't go (it's full, or it's rock) stops the move, as does anything else under the teeth.

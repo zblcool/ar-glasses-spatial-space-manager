@@ -7,6 +7,8 @@
  *  - each track's shoes clanking at the rate they pass, the blade scraping and
  *    crackling through soil, a knock when the dozer hits something, the backup
  *    alarm (faint, from the back);
+ *  - in the excavator (block E14): each function's own valve (boom low, stick in the middle, bucket higher), the
+ *    swing motor's whine rising with its speed and its brake valve hissing as it starts and stops, the travel alarm;
  *  - the nearest haul truck and the excavator, wind outside, the fan in the cab.
  *
  * Each group of sounds is a mono source the scene places: a gain, a pan (-1
@@ -31,6 +33,12 @@ export interface SynthParams {
   /** Hydraulic flow (blade moving, 0..1) and a valve over relief (stick held at an end stop, 0..1). */
   hyd: number;
   relief: number;
+  /** The excavator's valves: each function's flow (0..1); the swing motor's speed and how hard it is starting or stopping (0..1). */
+  valveBoom: number;
+  valveStick: number;
+  valveBucket: number;
+  swing: number;
+  swingPush: number;
   /** Drive (track motors) speed, 0..1; each track's belt speed (m/s). */
   drive: number;
   beltL: number;
@@ -67,6 +75,11 @@ export function silentParams(): SynthParams {
     load: 0,
     hyd: 0,
     relief: 0,
+    valveBoom: 0,
+    valveStick: 0,
+    valveBucket: 0,
+    swing: 0,
+    swingPush: 0,
     drive: 0,
     beltL: 0,
     beltR: 0,
@@ -365,6 +378,9 @@ export class DozerSynth {
   private beepT = 0;
   private gradeT = 0;
   private gradeOn = 0;
+  /** The excavator's valves (boom, stick, bucket) and its swing brake valve: noise rung through each one's band. */
+  private readonly valves: Reso[];
+  private readonly swingHiss: Reso;
   private readonly impact: Reso[];
   private impactHit = 0;
   private impactNoise = 0;
@@ -388,6 +404,8 @@ export class DozerSynth {
     this.buses = { engine: new Bus(sr), trackL: new Bus(sr), trackR: new Bus(sr), blade: new Bus(sr), rear: new Bus(sr), truck: new Bus(sr), exc: new Bus(sr) };
     this.impact = [new Reso(sr, 44, 0.2), new Reso(sr, 215, 0.35), new Reso(sr, 575, 0.2), new Reso(sr, 1340, 0.08)];
     this.impactK = Math.exp(-1 / (0.03 * sr));
+    this.valves = [new Reso(sr, 640, 0.002), new Reso(sr, 1120, 0.002), new Reso(sr, 1880, 0.002)];
+    this.swingHiss = new Reso(sr, 1650, 0.004);
   }
 
   set(p: SynthParams): void {
@@ -407,7 +425,7 @@ export class DozerSynth {
     // Smooth the parameters once a block (~50 ms).
     const k = 1 - Math.exp(-n / (0.05 * sr));
     const kf = 1 - Math.exp(-n / (0.12 * sr));
-    for (const key of ['rpm', 'fire', 'load', 'hyd', 'relief', 'drive', 'beltL', 'beltR', 'scrape', 'wind', 'fan', 'master'] as const) {
+    for (const key of ['rpm', 'fire', 'load', 'hyd', 'relief', 'valveBoom', 'valveStick', 'valveBucket', 'swing', 'swingPush', 'drive', 'beltL', 'beltR', 'scrape', 'wind', 'fan', 'master'] as const) {
       s[key] += (p[key] - s[key]) * (key === 'rpm' || key === 'beltL' || key === 'beltR' ? kf : k);
     }
     s.crank = p.crank;
@@ -455,6 +473,14 @@ export class DozerSynth {
     const fanA = lpA(1600, sr);
     const tireA = lpA(260, sr);
     const hissA = lpA(2600, sr);
+    const vB = s.valveBoom;
+    const vS = s.valveStick;
+    const vK = s.valveBucket;
+    const sw = s.swing;
+    const swp = s.swingPush;
+    const digOn = vB + vS + vK + sw + swp > 0.002;
+    // The swing motor: nine pistons, about 2000 rpm at full swing; its reduction gears a little under it.
+    const swingF = 70 + 230 * sw;
     const master = s.master;
     const alarmOn = s.backup > 0.5;
     const horn = s.horn;
@@ -473,6 +499,14 @@ export class DozerSynth {
       if (relief > 0.01) {
         ph[2] += 1270 * dt;
         e += (sin1(ph[2]) * 0.4 + (nz - this.hiss2) * 0.6) * 0.03 * relief;
+      }
+      if (digOn) {
+        // RMS about 0.005 at full flow each (the resonators ring noise to about 2.9 RMS).
+        e += (this.valves[0].tick(nz) * vB + this.valves[1].tick(nz) * vS + this.valves[2].tick(nz) * vK) * 0.0017;
+        ph[14] += swingF * dt;
+        ph[15] += swingF * 0.37 * dt;
+        e += (sin1(ph[14]) * 0.6 + sin1(ph[14] * 2) * 0.25 + sin1(ph[15]) * 0.35) * 0.008 * sw * (0.5 + 0.5 * fire);
+        e += this.swingHiss.tick(nz) * 0.0015 * swp;
       }
       ph[3] += driveF * dt;
       e += (sin1(ph[3] + 0.02 * sin1(ph[3] * 0.013)) * 0.7 + sin1(ph[3] * 2.3) * 0.3) * 0.009 * drive;

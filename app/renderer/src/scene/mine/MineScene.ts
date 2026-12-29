@@ -4073,6 +4073,7 @@ export class MineScene {
       Digger.map(c, d.travel, this.digCmd);
       d.analog = this.input.source === 'pad' && !this.input.override;
       const n = Math.max(1, Math.ceil(dt * 60 - 1e-6));
+      d.endHit = 0;
       for (let i = 0; i < n; i++) d.step(dt / n, this.digCmd, this.world, this.ex30, this.digSoil);
       const done = this.digLoad.update(t, d.fill, d.bumps, k.payload);
       if (done) this.digLoadDone(done);
@@ -5948,11 +5949,16 @@ export class MineScene {
     const knock = 0.03 * d.shake;
     // The upper swinging: the cab rocks a little on the slew ring as it starts and stops.
     const sway = 0.004 * (d.rate.swing / DIG_RATE.swing);
+    // Digging: the teeth's judder up the arm, 9 to 21 Hz and uneven, a millimetre or two (block E14).
+    const jit = 0.0016 * this.digGrind;
+    const jx = jit ? jit * (0.5 * Math.sin(t * 58.4) + 0.3 * Math.sin(t * 86.1 + 1.3) + 0.4 * (Math.random() - 0.5)) : 0;
+    const jy = jit ? jit * 1.3 * (0.5 * Math.sin(t * 71.3 + 0.4) + 0.3 * Math.sin(t * 132.7) + 0.4 * (Math.random() - 0.5)) : 0;
+    const jz = jit ? jit * 0.8 * (0.5 * Math.sin(t * 64.9 + 2.1) + 0.3 * Math.sin(t * 103.3 + 0.7) + 0.4 * (Math.random() - 0.5)) : 0;
     const e = this.eyeOverride ?? this.view.seatEye(this.eye, DIG_EYE);
     this.tmp.set(
-      e.x + idle * Math.sin(t * 151) * Math.sin(t * 2.1) + sway + knock * (Math.random() - 0.5),
-      e.y + idle * 1.4 * Math.sin(t * 173 + 1) + 0.0008 * Math.sin(t * 1.7) + 0.002 * run * Math.abs(Math.sin(shoe)) + knock * (Math.random() - 0.5),
-      e.z + idle * Math.sin(t * 137 + 2) + knock * (Math.random() - 0.5),
+      e.x + idle * Math.sin(t * 151) * Math.sin(t * 2.1) + sway + knock * (Math.random() - 0.5) + jx,
+      e.y + idle * 1.4 * Math.sin(t * 173 + 1) + 0.0008 * Math.sin(t * 1.7) + 0.002 * run * Math.abs(Math.sin(shoe)) + knock * (Math.random() - 0.5) + jy,
+      e.z + idle * Math.sin(t * 137 + 2) + knock * (Math.random() - 0.5) + jz,
     );
     const a = this.act;
     const s = this.subject;
@@ -6002,6 +6008,8 @@ export class MineScene {
    * faces, muffled by the cab's walls inside, open and fading with distance outside.
    */
   private hear(head: Camera, dt: number): void {
+    // The excavator's own valves and swing motor are quiet unless it is the one driven.
+    if (this.machine !== 'excavator') this.sp.valveBoom = this.sp.valveStick = this.sp.valveBucket = this.sp.swing = this.sp.swingPush = 0;
     if (this.machine === 'truck') {
       this.hearTruck(dt);
       this.hearAround(head, this.truck.front);
@@ -6090,6 +6098,8 @@ export class MineScene {
   }
 
   private pourHeard = false;
+  /** The excavator's teeth through the ground (0..1): the judder felt in the cab (block E14). */
+  digGrind = 0;
 
   /** The excavator: the engine behind the cab, the pumps and valves under the levers, the tracks, the teeth on the ground. */
   private hearDig(): void {
@@ -6104,12 +6114,20 @@ export class MineScene {
     // Or the bucket in the ground with more in its way than it can cut: the arm slowed to a crawl.
     const crawl = d.blocked === 'ground' || d.blocked === 'truck' ? 0.8 * Math.max(Math.abs(c.boom), Math.abs(c.stick), Math.abs(c.bucket)) : 0;
     const relief = running && d.engaged ? Math.max(held, crawl) : 0;
+    // Felt in the seat: the cut coming up the arm, the teeth scraping, the arm held against the relief.
+    this.digGrind = running && !this.replay ? Math.min(1, 0.9 * Math.min(1, d.cutRate) + (d.grounded && hyd > 0.05 ? 0.25 * hyd : 0) + 0.5 * relief) : 0;
     sp.rpm = d.rpm;
     sp.fire = running ? 1 : 0;
     sp.crank = d.engine === 'cranking' ? 1 : 0;
     sp.load = running ? Math.min(1, 0.08 + 0.5 * hyd + 0.35 * relief + 0.3 * Math.min(1, d.speed / TRAVEL_TOP + Math.abs(d.w))) : 0;
     sp.hyd = running ? hyd : 0;
     sp.relief = relief;
+    // Each function heard through its own valve; the swing motor and its brake valve.
+    sp.valveBoom = running ? Math.min(1, Math.abs(r.boom) / DIG_RATE.boom) : 0;
+    sp.valveStick = running ? Math.min(1, Math.abs(r.stick) / DIG_RATE.stick) : 0;
+    sp.valveBucket = running ? Math.min(1, Math.abs(r.bucket) / DIG_RATE.bucket) : 0;
+    sp.swing = Math.min(1, Math.abs(r.swing) / DIG_RATE.swing);
+    sp.swingPush = running && Math.abs(r.swing) > 0.005 ? d.swingPush : 0;
     sp.drive = Math.min(1, d.speed / TRAVEL_TOP + Math.abs(d.w) * 0.8);
     sp.beltL = d.vL;
     sp.beltR = d.vR;
@@ -6117,7 +6135,9 @@ export class MineScene {
     const pour = Math.min(1, (d.poured - this.digPoured) * 8);
     this.digPoured = d.poured;
     sp.scrape = Math.min(1, (d.grounded && hyd > 0.05 ? 0.3 * hyd : 0) + 0.7 * Math.min(1, d.cutRate) + pour);
-    sp.backup = running && d.engaged && d.v < -0.1 ? 1 : 0;
+    // The travel alarm: on whenever the tracks are driven, either way (with the upper swung round, which way is
+    // forward is the operator's guess as much as anyone's).
+    sp.backup = running && d.engaged && (Math.abs(d.vL) > 0.1 || Math.abs(d.vR) > 0.1) ? 1 : 0;
     this.hornHeld = !this.replay && this.input.horn && d.engine !== 'off';
     sp.horn = this.hornHeld ? 1 : 0;
     const prox = this.workers.detection ? this.workers.level : -1;
@@ -6126,6 +6146,8 @@ export class MineScene {
     sp.gradeTone = d.engine === 'running' && !this.replay ? this.grade.tone : 0;
     sp.gradeRate = this.grade.rate;
     if (d.shake > this.lastShake + 0.15) this.sound.hit(d.shake - this.lastShake);
+    // A cylinder reaching the end of its stroke: the cushion takes most of it, a soft knock is left.
+    else if (d.endHit > 0.05 && !this.replay) this.sound.hit(0.35 * d.endHit);
     this.lastShake = d.shake;
   }
 
