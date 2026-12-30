@@ -141,6 +141,8 @@ const COLUMNS: Section[][] = [
         { keys: ['1', '2'], codes: ['Digit1', 'Digit2'], label: 'Walk-around: OK / fault', pad: '', value: (s) => s.walk },
         { keys: ['Tab'], codes: ['Tab'], label: 'Control center', pad: '' },
         { keys: ['⇧R'], codes: [''], label: 'Recenter view', pad: '' },
+        // The app's other modes (modes.ts), from here as from anywhere.
+        { keys: ['⇧1', '⇧2', '⇧4'], codes: ['', '', ''], label: 'Desktop · curved · hall', pad: '' },
       ],
     },
   ],
