@@ -167,10 +167,11 @@ export interface Prefs {
   handAim?: 'gaze' | 'finger';
   /**
    * Background: the panorama image, the Dozer Cab scene (you sit in a dozer
-   * on a bench of an open-pit mine), or none (black, so the grid and screens
-   * stand alone).
+   * on a bench of an open-pit mine), the Holo Room (a hall with a hologram
+   * table: the live mine or 3D models on it), or none (black, so the grid and
+   * screens stand alone).
    */
-  skybox: 'panorama' | 'dozer' | 'off';
+  skybox: 'panorama' | 'dozer' | 'room' | 'off';
   /** Glowing wireframe floor to the horizon (depth cue). */
   grid: boolean;
   /** See-through: the glasses' camera image replaces the sky, scenery and grid. */

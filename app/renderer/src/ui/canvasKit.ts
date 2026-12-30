@@ -56,6 +56,7 @@ export type IconName =
   | 'grid'
   | 'sky'
   | 'dozer'
+  | 'holo'
   | 'cinema'
   | 'curved'
   | 'eye'
@@ -63,6 +64,9 @@ export type IconName =
   | 'explode'
   | 'spin'
   | 'folder'
+  | 'section'
+  | 'flip'
+  | 'names'
   | 'close';
 
 /** Simple line icons drawn in a size×size box at (x, y). */
@@ -154,6 +158,10 @@ export function drawIcon(g: CanvasRenderingContext2D, name: IconName, x: number,
       // Crawler dozer: track, body, cab with window, blade on the front.
       path('M3 17.5h13a2 2 0 0 1 0 4H3a2 2 0 0 1 0-4z M3 17.5V12h4V6h6.5l1 6H17v5.5 M9 8h3.5l.6 4H9z M17 15h3 M20 9.5c1.5 2 1.5 9 0 12');
       break;
+    case 'holo':
+      // A round table, its beam, and a little pit in contours over it.
+      path('M4 20a8 2 0 1 0 16 0a8 2 0 1 0-16 0 M6 17.5L3.5 9 M18 17.5L20.5 9 M3 6.5a9 3.6 0 1 0 18 0a9 3.6 0 1 0-18 0 M7 6.7a5 1.9 0 1 0 10 0a5 1.9 0 1 0-10 0');
+      break;
     case 'cinema':
       // A big screen far above a row of seats.
       path('M3 3h18v10H3z M5 20c0-2 2-3 3.5-3S12 18 12 20 M12 20c0-2 2-3 3.5-3S19 18 19 20');
@@ -181,6 +189,21 @@ export function drawIcon(g: CanvasRenderingContext2D, name: IconName, x: number,
       break;
     case 'folder':
       path('M3 6.5a1.5 1.5 0 0 1 1.5-1.5H9l2 2.2h8.5A1.5 1.5 0 0 1 21 8.7V18a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z');
+      break;
+    case 'section':
+      // A box with a plane through it.
+      path('M4 8.5l8-4 8 4v7l-8 4-8-4z M12 2v20 M12 4.5v15');
+      path('M14.5 9.2l3.5 1.8 M14.5 12.2l3.5 1.8 M14.5 15.2l2.4 1.2');
+      break;
+    case 'flip':
+      path('M12 3v18 M9 7L4 17h5z M15 7l5 10h-5z');
+      break;
+    case 'names':
+      // A tag with its line.
+      path('M10 4h10v6H10z M10 7H7l-3 9 M12.5 7h5');
+      g.beginPath();
+      g.arc(4, 18, 1.6, 0, Math.PI * 2);
+      g.fill();
       break;
     case 'close':
       path('M6 6l12 12 M18 6L6 18');

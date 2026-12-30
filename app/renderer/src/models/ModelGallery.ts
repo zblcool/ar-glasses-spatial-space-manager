@@ -4,7 +4,8 @@ import { anglesFromDirection } from '../screens/VirtualScreen';
 import { vow } from '../vow';
 import { buildDemoModel } from './demoModel';
 import { extOf, loadModel, MODEL_EXTENSIONS } from './loadModel';
-import { ModelObject, type ModelHit, type ToolbarItem } from './ModelObject';
+import { ModelObject, type ModelHit, type ToolbarItem, type ToolbarSlider } from './ModelObject';
+import { type ModelStage, PLATE_R } from './ModelStage';
 
 export interface GalleryHooks {
   toast(msg: string): void;
@@ -46,6 +47,98 @@ export class ModelGallery {
 
   get shown(): boolean {
     return this.prefs.model;
+  }
+
+  /**
+   * Stood on the holo room's stage: the models are put out on its plate, and back where they were when
+   * it is taken away (null). How they are turned, cut and scaled meanwhile isn't kept.
+   */
+  setStage(stage: ModelStage | null): void {
+    if (stage === this.stage) return;
+    this.stage = stage;
+    if (stage) return this.arrange();
+    for (const m of this.items) {
+      const l = this.home.get(m);
+      if (l) m.layout = { ...l };
+      m.setStage(null, this.workspace);
+    }
+    this.home.clear();
+  }
+  private stage: ModelStage | null = null;
+  private readonly home = new Map<ModelObject, ModelObject['layout']>();
+  /** The model on the stage that has the toolbar: the one last touched. */
+  private active: ModelObject | null = null;
+
+  /** One in the middle of the plate; two side by side; more in a ring: each as large as there is room for. */
+  private arrange(): void {
+    const stage = this.stage;
+    if (!stage) return;
+    const n = this.items.length;
+    if (!this.active || !this.items.includes(this.active)) this.active = this.items[n - 1] ?? null;
+    const ring = n < 2 ? 0 : n === 2 ? PLATE_R * 0.48 : PLATE_R * 0.62;
+    const radius = n < 2 ? PLATE_R * 0.8 : Math.min(PLATE_R - ring, ring * Math.sin(Math.PI / n)) * 0.92;
+    this.items.forEach((m, i) => {
+      if (!this.home.has(m)) this.home.set(m, { ...m.layout });
+      // (Two: left and right of the viewer; more: the first in front.)
+      const a = n === 2 ? (i ? 1 : -1) * (Math.PI / 2) : (i / n) * Math.PI * 2;
+      m.setStage({
+        parent: stage.group,
+        x: Math.sin(a) * ring,
+        z: Math.cos(a) * ring,
+        radius,
+        height: Math.min(stage.narrow ? 1.0 : 1.2, radius * 2.1),
+        plate: PLATE_R,
+        eye: stage.eye,
+        half: MathUtils.degToRad(stage.narrow ? 14.5 : 25),
+        active: m === this.active,
+        alone: n < 2,
+      });
+    });
+  }
+
+  /** The display changed (glasses or monitor): fit them again. */
+  refit(): void {
+    this.arrange();
+  }
+
+  /** A model was touched: on the stage it gets the toolbar. */
+  touch(m: ModelObject): void {
+    if (!this.stage || m === this.active) return;
+    this.active = m;
+    this.arrange();
+  }
+
+  /** The toolbar to the next of several models. */
+  touchNext(step: number): void {
+    const n = this.items.length;
+    if (n > 1 && this.active) this.touch(this.items[(this.items.indexOf(this.active) + step + n) % n]);
+  }
+
+  /** On the stage, by keys: turn and lean every model (degrees), scale them, cut the one last touched open, show its names. */
+  turnAll(turn: number, tilt: number): void {
+    for (const m of this.items) m.rotateBy(turn, tilt);
+  }
+  zoomAll(k: number): void {
+    for (const m of this.items) m.zoomBy(k);
+  }
+  nextCut(): ModelObject | null {
+    this.active?.nextCut();
+    return this.active;
+  }
+  flipCut(): void {
+    if (this.active) this.active.cut.side = this.active.cut.side > 0 ? -1 : 1;
+  }
+  moveCut(by: number): void {
+    if (this.active?.cut.axis) this.active.moveCut(this.active.cut.at + by);
+  }
+  toggleNames(): boolean {
+    const on = !this.active?.names;
+    for (const m of this.items) m.names = on;
+    return on;
+  }
+  resetAll(): void {
+    for (const m of this.items) m.resetView();
+    this.hooks.changed();
   }
 
   /** For the control center tile: the model's name, or how many there are. */
@@ -102,12 +195,15 @@ export class ModelGallery {
       this.loading.add(id);
       this.hooks.changed();
       try {
+        this.stage?.opening({ title: entry.label, line: 'Reading the file', part: 0.04 });
+        await painted(!!this.stage);
         const payload = await vow.readLibraryModel(id);
         if (payload) await this.addPayload(id, payload, entry.label, gen);
         else this.forget(id);
       } catch (err) {
         this.hooks.toast(`Could not read ${entry.label}: ${err instanceof Error ? err.message : err}`);
       } finally {
+        this.stage?.opening(null);
         this.loading.delete(id);
         this.hooks.changed();
       }
@@ -149,10 +245,22 @@ export class ModelGallery {
 
   /** `gen`: the show this load belongs to; if the models were hidden since, it is dropped. */
   private async addPayload(id: string, payload: ModelPayload, label?: string, gen?: number): Promise<boolean> {
-    this.hooks.toast(`Opening ${label ?? payload.files[0]?.name ?? 'model'}…`);
+    const file = label ?? payload.files[0]?.name ?? 'model';
+    this.hooks.toast(`Opening ${file}…`);
+    const size = payload.files.reduce((n, f) => n + f.data.byteLength, 0);
+    // How far it is, over the room's plate. (Reading a file's shape and finding its pieces hold everything up: what is being done is put there first.)
+    const say = async (line: string, part: number) => {
+      if (!this.stage) return;
+      this.stage.opening({ title: `${file} · ${megabytes(size)}`, line, part });
+      await painted(true);
+    };
     try {
-      const { root, name } = await loadModel(payload.files);
+      await say('Reading its shape', 0.15);
+      const { root, name } = await loadModel(payload.files, (s) => {
+        if (s.step === 'pictures') this.stage?.opening({ title: `${file} · ${megabytes(size)}`, line: `Pictures: ${s.done} of ${s.of}`, part: 0.4 + (0.4 * s.done) / s.of });
+      });
       if (gen !== undefined && gen !== this.showGen) return false;
+      await say('Finding its parts', 0.85);
       const title = label ?? payload.credit?.title ?? name;
       const m = this.present(id);
       m.setModel(root, title);
@@ -162,7 +270,12 @@ export class ModelGallery {
       return true;
     } catch (err) {
       this.hooks.toast(`Could not open the model: ${err instanceof Error ? err.message : err}`);
+      // (Its empty place goes with it.)
+      const m = this.find(id);
+      if (m && !m.partCount) this.remove(m);
       return false;
+    } finally {
+      this.stage?.opening(null);
     }
   }
 
@@ -176,12 +289,14 @@ export class ModelGallery {
       this.workspace.add(m.group);
       this.items.push(m);
       if (!saved) this.placeBeside(m);
+      this.arrange();
     }
     return m;
   }
 
   private settle(m: ModelObject): void {
     m.visible = true;
+    this.touch(m);
     this.prefs.model = true;
     if (m.id !== 'drop') {
       const set = new Set(this.prefs.modelSet ?? this.items.filter((x) => x !== m && x.id !== 'drop').map((x) => x.id));
@@ -220,7 +335,9 @@ export class ModelGallery {
   /** ✕ on a model's toolbar: put it away (the others stay). */
   remove(m: ModelObject): void {
     this.items.splice(this.items.indexOf(m), 1);
+    this.home.delete(m);
     m.dispose();
+    this.arrange();
     this.forget(m.id);
     if (!this.items.length) {
       this.prefs.model = false;
@@ -234,8 +351,17 @@ export class ModelGallery {
     if (this.prefs.modelSet) this.prefs.modelSet = this.prefs.modelSet.filter((x) => x !== id);
   }
 
-  action(m: ModelObject, item: Exclude<ToolbarItem, 'slider'>): void {
+  action(m: ModelObject, item: Exclude<ToolbarItem, ToolbarSlider>): void {
     switch (item) {
+      case 'section':
+        m.nextCut();
+        break;
+      case 'flip':
+        m.cut.side = m.cut.side > 0 ? -1 : 1;
+        break;
+      case 'names':
+        m.names = !m.names;
+        break;
       case 'explode':
         m.toggleExplode();
         break;
@@ -260,7 +386,7 @@ export class ModelGallery {
   }
 
   private saveLayout(m: ModelObject): void {
-    if (m.id === 'drop') return;
+    if (m.id === 'drop' || this.stage) return;
     this.prefs.modelLayouts = { ...this.prefs.modelLayouts, [m.id]: { ...m.layout } };
     this.hooks.savePrefs();
   }
@@ -301,6 +427,22 @@ export class ModelGallery {
     for (const m of this.items) m.update(dt);
   }
 }
+
+const megabytes = (n: number): string => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`);
+
+/** Once what was set has been on the screen (or a moment later, where nothing is drawn). */
+const painted = (wait: boolean): Promise<void> =>
+  wait
+    ? new Promise((done) => {
+        const t = setTimeout(done, 400);
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            clearTimeout(t);
+            done();
+          }),
+        );
+      })
+    : Promise.resolve();
 
 /** "by Anton Sereda · CC-BY-NC-4.0" */
 function creditLine(c?: ModelCredit): string {

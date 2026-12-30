@@ -26,7 +26,7 @@
 import { RAMP_GRADE } from './zones';
 
 export type Severity = 'minor' | 'moderate' | 'major' | 'critical';
-const POINTS: Record<Severity, number> = { minor: 2, moderate: 5, major: 10, critical: 40 };
+export const POINTS: Record<Severity, number> = { minor: 2, moderate: 5, major: 10, critical: 40 };
 /** Pass mark, and no critical event. */
 export const PASS = 75;
 

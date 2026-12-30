@@ -20,6 +20,7 @@ import {
   PointsMaterial,
   PCFShadowMap,
   PerspectiveCamera,
+  type Plane,
   PMREMGenerator,
   Quaternion,
   RingGeometry,
@@ -71,8 +72,9 @@ import type { TrainingPanelState } from '../../ui/TrainingPanel';
 import { MineSound } from './sound';
 import { silentParams, type Send } from './synth';
 import { Terrain, VIEW_SCALE } from './terrain';
+import { compileSlowly, drawables, drawSlowly, finish, type Slices, tinyTarget } from '../../perf/slices';
 import { gravelTexture, rockTexture, setAnisotropy } from './textures';
-import { Traffic, type Dozer as RoadBox, type MachineSound } from './traffic';
+import { type FleetUnit, newUnit, type PitOps, Traffic, type Trip, type Dozer as RoadBox, type MachineSound } from './traffic';
 import { GHOST_GAIN, GlassGhosts } from './cabghost';
 import type { Attitude } from './hud';
 import type { GuideState } from '../../ui/KeyGuide';
@@ -80,9 +82,9 @@ import { GRAVEL, SOILS } from './soil';
 import { Assessment, EXCAVATOR_SAMPLE, Replay, RULES, type Mark, type Note, type Observed, type RunEvent, type RunRecord } from './assessment';
 import { RAMP_GRADE, ZONES, speedLimit, type Limit } from './zones';
 import { QUIZ_PASS, Quiz } from './quiz';
-import { LightVehicles, type VehicleScript } from './lightvehicle';
+import { LightVehicles, type VehicleScript, vehiclePath } from './lightvehicle';
 import { Rain } from './rain';
-import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type ScenarioAction } from './scenario';
+import { ScenarioRun, clock as mmss, describe, parse as parseScenario, type Fault, type Scenario, type ScenarioAction } from './scenario';
 import { EX_ASSESSMENT, EX_DRILLS, HAUL_DRILL, STAGE_LABEL, TraineeBook, courses as makeCourses, gate, progress, type BookData, type Course, type CourseDef, type Settings, type Stage } from './trainees';
 import { ADT, BODY_UP, Hauler, HOIST_TIMES } from './hauler';
 import { bucketMaterial } from './bucketload';
@@ -95,7 +97,7 @@ import { ExShift, LOAD, SHIFT, type ShiftFrame, type ShiftReport, type ShiftSnap
 import { slopeStand, surveySlope, type SlopeSurvey } from './slope';
 import { TRENCH, trenchStand, type TrenchGround } from './trench';
 import { EdgeScan, Guidance, type Card, type CardLine, type GuidanceState, type Hazard } from './guidance';
-import { Workers, type DozerPose, type WorkerEvent, type WorkerScript } from './workers';
+import { PROX, type ScriptPath, Workers, type DozerPose, type WorkerEvent, workerPath, type WorkerScript } from './workers';
 import { CAPACITY, CARRY_LIFT, PITCH_MAX, RIPPER_DEPTH, RIPPER_Z, ROLL_MAX, footprintDistance, sideOf, Vehicle, type Controls, type Obstacle, type World } from './vehicle';
 import { ViewRig, type ViewPrefs, type ViewSubject, type WalkFootprint } from './view';
 
@@ -261,8 +263,8 @@ export type InstructorCommand =
   | { type: 'weather'; fog?: boolean; night?: boolean; dusk?: boolean; rain?: boolean; dust?: boolean }
   /** A light vehicle (a pickup) sent in on a script round the machine. */
   | { type: 'vehicle'; script: VehicleScript }
-  /** Run a scenario (scenario.ts: checked here), or stop the one running. */
-  | { type: 'scenario'; scenario?: unknown; stop?: boolean }
+  /** Run a scenario (scenario.ts: checked here), or stop the one running; `skip`: on to its next event; `show`: lay it out on the holo room's table instead (false: take it off). */
+  | { type: 'scenario'; scenario?: unknown; stop?: boolean; skip?: boolean; show?: boolean }
   | { type: 'detection'; on: boolean }
   | { type: 'drill'; i: number }
   | { type: 'reset' }
@@ -339,6 +341,10 @@ export interface MineSnapshot {
   dozer: { x: number; z: number; y: number; yaw: number; speed: number; gear: string; load: number; stall: number; lift: number; ripper: number; rpm: number; engine: string; ground: string; cutting: string; pitch: number; roll: number; driving: boolean };
   head: { yaw: number; pitch: number };
   view: string;
+  /** The mine is on the holo room's table. */
+  room: boolean;
+  /** The scenario laid out there from the instructor's console, by its name. */
+  table: string | null;
   belt: boolean;
   lights: boolean;
   weather: { fog: boolean; night: boolean; dusk: boolean; rain: boolean; dust: boolean };
@@ -404,6 +410,23 @@ export interface ExcavatorLive {
   person: number | null;
   /** The safety rules broken in the shift so far (exrules.ts), the last first: when (s into it), how bad, what. */
   rules: Array<{ t: number; severity: string; text: string }>;
+}
+
+/** The mine's large pieces, made before the rest (MineScene.build). */
+interface MineParts {
+  kit: Kit;
+  gravel: Texture;
+  rock: Texture;
+  terrain: Terrain;
+  land: Group;
+  ground: Ground;
+  dozer: Dozer;
+  adt: AdtModel;
+  ex30: Excavator30;
+  props: Props;
+  dust: Dust;
+  traffic: Traffic;
+  haul: HaulDrill;
 }
 
 export class MineScene {
@@ -795,7 +818,50 @@ export class MineScene {
     gas: 0, brakePedal: 0, dir: 0, retarder: false, loaded: false,
   };
 
-  constructor(private readonly renderer: WebGLRenderer) {
+  /**
+   * The large pieces of the mine, one a step: with them made, what is left of its making is short.
+   * build() takes the steps a few a frame; the constructor alone takes them at once.
+   */
+  private static *parts(): Generator<void, MineParts> {
+    const kit = new Kit();
+    yield;
+    const gravel = gravelTexture();
+    yield;
+    const rock = rockTexture();
+    yield;
+    const terrain = new Terrain();
+    const land = yield* terrain.build(sunVector(SUN_AZIMUTH, SUN_ELEVATION), gravel, rock);
+    const ground = new Ground(terrain);
+    yield* ground.lay(0, 0);
+    const dozer = buildDozer(kit);
+    yield;
+    const adt = buildAdt(kit);
+    yield;
+    const ex30 = new Excavator30(kit);
+    yield;
+    const props = new Props(terrain, ground, kit, gravel, rock);
+    yield;
+    const dust = new Dust();
+    const traffic = new Traffic(terrain, ground, kit, dust);
+    yield;
+    const haul = new HaulDrill(kit, ground, dust);
+    yield;
+    haul.heap();
+    yield;
+    return { kit, gravel, rock, terrain, land, ground, dozer, adt, ex30, props, dust, traffic, haul };
+  }
+
+  /** The mine, made a few steps a frame. */
+  static async build(renderer: WebGLRenderer, slices: Slices): Promise<MineScene> {
+    const parts = await slices.run(MineScene.parts());
+    await slices.step();
+    return new MineScene(renderer, parts);
+  }
+
+  constructor(
+    private readonly renderer: WebGLRenderer,
+    parts: MineParts = finish(MineScene.parts()),
+  ) {
     patchFog();
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFShadowMap;
@@ -834,23 +900,20 @@ export class MineScene {
     this.sun.castShadow = true;
     this.scene.add(this.sun, this.sun.target);
 
-    const kit = new Kit();
+    const { kit, gravel, rock, terrain } = parts;
     this.kit = kit;
-    const gravel = gravelTexture();
-    const rock = rockTexture();
     this.textures.push(...kit.textures, gravel, rock);
 
-    const terrain = new Terrain();
     this.terrain = terrain;
-    this.scene.add(terrain.build(sunDir, gravel, rock));
-    this.ground = new Ground(terrain);
+    this.scene.add(parts.land);
+    this.ground = parts.ground;
     this.scene.add(this.ground.mesh);
-    this.dozer = buildDozer(kit);
+    this.dozer = parts.dozer;
     this.mountDisplay(kit);
     // The machine on its own layer (glass in see-through, out of its own cameras); its screens stay solid.
     this.dozer.group.traverse((o) => o.layers.set(o.userData.overlay ? LAYER_OVERLAY : LAYER_MACHINE));
     this.scene.add(this.dozer.group, this.surround.decal);
-    this.adt = buildAdt(kit);
+    this.adt = parts.adt;
     this.scene.add(this.adt.group);
     // The cab's backlit dials and screens, each with the machine it's in.
     for (const [group, truck] of [
@@ -865,10 +928,10 @@ export class MineScene {
     }
     // The lit dials and screens seen in each windscreen after dark.
     this.ghosts = { dozer: new GlassGhosts(this.dozer.group, [kit.windscreen, kit.glass]), truck: new GlassGhosts(this.adt.group, [kit.windscreen, kit.glass]) };
-    this.props = new Props(terrain, this.ground, kit, gravel, rock);
+    this.props = parts.props;
     this.spill = new SpillRocks(rock);
     this.scene.add(this.spill.mesh);
-    this.ex30 = new Excavator30(kit);
+    this.ex30 = parts.ex30;
     this.ex30.group.matrixAutoUpdate = false;
     this.scene.add(this.ex30.group);
     // The instructor's marker; what a point on the live picture can land on, by name.
@@ -893,13 +956,12 @@ export class MineScene {
     // The load off the tail is blasted rock with its fines: clods of it go with each rock.
     this.spill.onLip = (p, v, r) => this.lumps.tailBurst(p, v, r, SOILS[GRAVEL]);
     this.scene.add(this.props.group);
-    this.dust = new Dust();
+    this.dust = parts.dust;
     this.scene.add(this.dust.mesh);
-    this.traffic = new Traffic(terrain, this.ground, kit, this.dust);
+    this.traffic = parts.traffic;
     this.traffic.setStatic(this.props.obstacles);
     this.scene.add(this.traffic.group);
-    this.haul = new HaulDrill(kit, this.ground, this.dust);
-    this.haul.heap();
+    this.haul = parts.haul;
     this.scene.add(this.haul.group);
     this.haul.onToast = (msg) => this.onToast(msg);
     this.face = new FaceSite(kit);
@@ -2247,8 +2309,9 @@ export class MineScene {
   }
 
   /** Whether the mine is on screen (main calls this every frame): keys and sound only then. */
-  setShown(on: boolean): void {
-    this.input.enabled = on;
+  setShown(on: boolean, keys = on): void {
+    this.input.enabled = keys;
+    if (!keys && this.input.driving) this.input.stop();
     if (!on) {
       this.menu.close();
       if (this.input.driving) this.input.stop();
@@ -4001,8 +4064,13 @@ export class MineScene {
     v.ripLoad += (whole - v.ripLoad) * Math.min(1, dt * 3);
   }
 
+  /** Time stands still (the holo room, to explain something): all is drawn and answers, nothing moves. */
+  hold = false;
+
   /** Once per frame, before rendering. */
-  update(head: Camera, dt: number): void {
+  update(head: Camera, frame: number): void {
+    // (Held, a step too short to see rather than none: speeds are worked out over it.)
+    const dt = this.hold ? 1e-6 : frame;
     this.t += dt;
     const t = this.t;
     const v = this.vehicle;
@@ -4193,7 +4261,11 @@ export class MineScene {
     this.settleGround(dt);
     this.gradeStep(dt, t);
     this.ground.update(a.x, a.z);
-    this.terrain.updateLod(a.x, a.z);
+    // (On the holo table the ground's detail goes by how large it is seen: tableGround().)
+    if (!this.view.external) {
+      this.terrain.updateLod(a.x, a.z);
+      this.terrain.showBeyond(true);
+    }
     if (pit) this.traffic.update(dt, this.machineBoxes());
 
     // The dozer: pose, blade, sticks, belts, monitor (settled, then left alone while it stands shut down).
@@ -4250,8 +4322,8 @@ export class MineScene {
       // see-through), else at a quarter of the rate, just keeping the memory of the ground fresh.
       // On a phone-class GPU (lite) at half the rate, watched or not.
       sv.everyN = (sv.seeThrough || this.surroundWatched || this.displayInView(head) ? 1 : 4) * quality().surroundEvery;
-      sv.active = true;
-      this.surroundDue = true;
+      // (Not for the holo table: nobody sits in the cab.)
+      sv.active = this.surroundDue = !this.view.external;
     } else {
       sv.active = false;
       this.surroundDue = false;
@@ -4269,7 +4341,7 @@ export class MineScene {
     if (!this.replay) this.assessment.update(this.obs);
     this.assist(t, sv.info);
     this.workLights();
-    this.publish(t, dt);
+    this.publish(t, frame);
     this.sky.position.copy(this.camPos);
     this.stars.position.copy(this.camPos);
     // On the sand table the mine floats in the room: no sky round it.
@@ -4283,7 +4355,7 @@ export class MineScene {
     this.updateWalk(head, t, dt);
     if (this.live.pointing) this.live.update(t, this.camPos, this.heightAt(this.live.marker.position.x, this.live.marker.position.z));
     this.hear(head, dt);
-    this.renderer.shadowMap.needsUpdate = true;
+    if (this.view.shadowDue) this.renderer.shadowMap.needsUpdate = true;
     this.mirrorsDue = truckNow && this.view.mode === 'cab' && !this.replay;
     this.digCamsDue = this.machine === 'excavator' && this.view.mode === 'cab' && !this.replay;
     const dark = this.ghostsOn && (this.weather.night || this.weather.dusk) && this.view.mode === 'cab' && !this.eyeOverride;
@@ -5032,6 +5104,8 @@ export class MineScene {
       return;
     }
     if (this.assessment.active) this.toggleAssessment();
+    // (A scenario on the holo room's table is over first, and the pit as it was before it.)
+    if (this.before) this.rehearse(null);
     // A run is the dozer's and the truck's, a shift the excavator's: into the machine it was done in.
     const was = this.replay;
     this.replay = null;
@@ -5056,7 +5130,12 @@ export class MineScene {
     this.view.freeOk = true;
     if (this.view.mode === 'cab') this.view.set({ mode: 'chase' });
     const what = rec.kind === 'shift' ? `excavator ${String(rec.summary.drill ?? 'shift').replace(/^Excavator /i, '').toLowerCase()}` : 'run';
-    this.onToast(`Replaying ${rec.operator}'s ${what} (${clock(rec.duration)}) at 2× · Space pause · ← → 5 s · ↑ ↓ marks${dig ? ' (the stages too)' : ''} · R speed · U free camera · ⇧G stop`);
+    this.onToast(`Replaying ${rec.operator}'s ${what} (${clock(rec.duration)}) at 2× · Space pause · ← → 5 s · ↑ ↓ marks${dig ? ' (the stages too)' : ''} · R speed${this.view.external ? '' : ' · U free camera'} · ⇧G stop`);
+  }
+
+  /** The run being played back, for the holo room's table (null: none). */
+  get played(): Replay | null {
+    return this.replay;
   }
   private livePose = {
     x: 0, z: 0, yaw: 0, lift: 0, machine: 'dozer' as Machine,
@@ -5398,6 +5477,61 @@ export class MineScene {
     if (this.assessment.active) this.assessment.note(this.obs, `Scenario started: ${sc.name}`);
   }
 
+  /** A scenario the instructor's console wants laid out on the holo room's table (null: none). */
+  brief: Scenario | null = null;
+  /** What a rehearsal on the table found, to put back after it. */
+  private before: { weather: { fog: boolean; night: boolean; dusk: boolean; rain: boolean; dust: boolean }; detection: boolean; machine: Machine; wet: number; faults: boolean[][] } | null = null;
+
+  /** A scenario begun on the holo room's table is on (not one of the cab's). */
+  get rehearsing(): boolean {
+    return !!this.before;
+  }
+
+  /**
+   * Run a scenario on the holo room's table, nobody driving; null ends it, and the weather, the
+   * machine in use and the rest are as they were before it.
+   */
+  rehearse(sc: Scenario | null): void {
+    if (sc) {
+      if (this.assessment.active) {
+        this.onToast('An assessed run is on in the Dozer Cab: end it there first (G)');
+        return;
+      }
+      const found = this.before ?? { weather: { ...this.weather }, detection: this.workers.detection, machine: this.machine, wet: this.wet, faults: [this.vehicle, this.truck].map((m) => [m.hydraulicFault, m.overheat, m.brakeFade]) };
+      this.startScenario(sc);
+      if (this.scenario) this.before = found;
+      return;
+    }
+    const b = this.before;
+    if (!b) return this.stopScenario();
+    this.before = null;
+    if (this.scenario) this.onToast(`Scenario ended: ${this.scenario.scenario.name} · the pit is as it was before it`);
+    this.scenario = null;
+    this.workers.clear();
+    this.lightVehicles.clear();
+    for (const [i, m] of [this.vehicle, this.truck].entries()) [m.hydraulicFault, m.overheat, m.brakeFade] = b.faults[i];
+    this.workers.detection = b.detection;
+    this.setWeather(b.weather);
+    this.wet = b.wet;
+    this.message = null;
+    if (b.machine !== this.machine) this.switchMachine(b.machine, true);
+  }
+
+  /** Where one of the machines stands, as the people and pickups of a scenario find it. */
+  poseOf(m: Machine): DozerPose {
+    if (m === this.machine) return { ...this.pose() };
+    const k = this.truck;
+    if (m === 'truck') return { x: (k.x + k.rx) / 2, z: (k.z + k.rz) / 2, yaw: k.yawR + k.phi / 2, speed: 0, gap: this.truckGap, length: 1.45 };
+    const v = m === 'dozer' ? this.vehicle : this.digger;
+    return { x: v.x, z: v.z, yaw: v.yaw, speed: 0 };
+  }
+
+  /** The way a person or a pickup would take round a machine where it stands now (null: the event sends nobody). */
+  scriptPath(a: ScenarioAction, m: Machine): ScriptPath | null {
+    if (a.do === 'person') return workerPath(a.script, this.poseOf(m));
+    return a.do === 'vehicle' ? vehiclePath(a.script, this.poseOf(m), (x, z) => this.ground.height(x, z)) : null;
+  }
+
   private stopScenario(): void {
     if (!this.scenario) return;
     const name = this.scenario.scenario.name;
@@ -5500,8 +5634,16 @@ export class MineScene {
         if (this.assessment.active) this.assessment.note(o, `Light vehicle sent in: ${c.script}`);
         break;
       case 'scenario':
-        if (c.stop) this.stopScenario();
-        else this.startScenario(c.scenario);
+        if (c.show !== undefined) this.brief = c.show ? parseScenario(c.scenario).scenario : null;
+        else if (c.skip) this.scenario?.skip();
+        // (One begun on the holo room's table ends as it does there.)
+        else if (c.stop && this.before) this.rehearse(null);
+        else if (c.stop) this.stopScenario();
+        else {
+          const sc = this.view.external ? parseScenario(c.scenario).scenario : null;
+          if (sc) this.rehearse(sc);
+          else this.startScenario(c.scenario);
+        }
         break;
       case 'fault':
         if (c.what === 'hydraulic') v.hydraulicFault = c.on;
@@ -5711,6 +5853,8 @@ export class MineScene {
         : { x: v.x, z: v.z, y: v.y, yaw: v.yaw, speed: v.speed, gear: v.gearLabel, load: v.load, stall: v.pushStall, lift: v.lift, ripper: v.ripper, rpm: v.rpm, engine: v.engine, ground: v.under.name, cutting: v.cutting.name, pitch: v.pitch, roll: v.roll, driving: o.driving },
       head: { yaw: o.headYaw, pitch: o.headPitch },
       view: this.view.mode,
+      room: !!this.view.external,
+      table: this.brief?.name ?? null,
       belt: this.belt,
       lights: this.lights,
       weather: { ...this.weather },
@@ -5787,6 +5931,63 @@ export class MineScene {
         .reverse()
         .map((e) => ({ t: Math.round(e.t - sh.startT), severity: e.severity, text: e.text })),
     };
+  }
+
+  /** Every machine at work, for the holo table's labels: written into `out`, their number returned. */
+  fleet(out: FleetUnit[]): number {
+    if (this.terrain.site) return 0;
+    let n = this.traffic.fleet(out, 0);
+    const add = (id: string, name: string, kind: FleetUnit['kind'], x: number, y: number, z: number, h: number, speed: number, load: number, state: string, boxes: Obstacle[], alert = false) => {
+      const u = (out[n++] ??= newUnit());
+      Object.assign(u, { id, name, kind, x, y, z, h, speed, load, state, boxes, alert });
+    };
+    const v = this.vehicle;
+    const k = this.truck;
+    const d = this.digger;
+    const does = (on: boolean, speed: number) => (Math.abs(speed) > 0.1 ? 'moving' : on ? 'idling' : 'parked');
+    const played = (m: Machine) => (this.replay && this.machine === m ? 'played back' : null);
+    add('dozer', 'DOZER', 'dozer', v.x, v.y, v.z, 4.5, Math.abs(v.speed), Math.min(1, v.load / CAPACITY), played('dozer') ?? does(v.engine === 'running', v.speed), [v.footprint(0)]);
+    const adt: Obstacle[] = [];
+    k.boxes(adt);
+    add('adt', 'ARTIC TRUCK', 'truck', k.x, k.y, k.z, 5, Math.abs(k.v), Math.min(1, k.payload / ADT.rated), played('truck') ?? does(k.engine === 'running', k.v), adt);
+    add('excavator30', 'EXCAVATOR 30', 'excavator', d.x, d.y, d.z, 5, Math.abs(d.v), 0, does(d.engine === 'running', d.v), [d.footprint(0.8)]);
+    const l = this.loaderSnd;
+    this.haul.sound(l);
+    const lb: Obstacle[] = [];
+    this.haul.loaderBoxes(lb);
+    add('loader', 'LOADER', 'loader', l.x, l.y - 2, l.z, 5, l.speed, 0, this.haul.active ? 'loading' : 'standing by', lb);
+    // People on foot and pickups, with how far they are from the machine in use.
+    const d0 = this.pose();
+    const off = (x: number, z: number) => Math.max(0, Math.round(d0.gap ? d0.gap(x, z) : footprintDistance(d0.x, d0.z, d0.yaw, x, z)));
+    for (const w of this.workers.list) {
+      if (w.state === 'gone') continue;
+      const gap = off(w.x, w.z);
+      const does_ = w.state === 'down' ? 'struck' : `${{ walk: 'walking', stand: 'standing', flee: 'walking clear' }[w.state]} · ${gap} m off`;
+      add(`person-${w.id}`, w.name.toUpperCase(), 'person', w.x, w.y, w.z, 1.8, 0, 0, does_, [{ x: w.x, z: w.z, hx: 0.1, hz: 0.1, yaw: w.yaw, y0: w.y, y1: w.y + 1.9 }], w.state === 'down' || gap < PROX.danger);
+    }
+    for (const c of this.lightVehicles.list) {
+      if (c.state === 'gone') continue;
+      add(`pickup-${c.id}`, `PICKUP ${c.id}`, 'pickup', c.x, c.y, c.z, 1.9, c.speed, 0, { drive: 'driving', wait: 'waiting', yield: 'giving way' }[c.state], [c.obstacle()]);
+    }
+    return n;
+  }
+
+  /** The haul road's work as it stands, for the holo room's board (null: a site with no road). */
+  ops(): PitOps | null {
+    return this.terrain.site ? null : this.traffic.ops();
+  }
+
+  /** Where one of the fleet is going, and the road before it (points x, y, z written into `out`; how many). */
+  trip(id: string): Trip | null {
+    return this.terrain.site ? null : this.traffic.trip(id);
+  }
+  way(id: string, out: Float32Array): number {
+    return this.terrain.site ? 0 : this.traffic.way(id, out);
+  }
+
+  /** The ground's height as drawn (mine frame), for the holo table's rim. */
+  groundAt(x: number, z: number): number {
+    return Math.abs(x - this.act.x) < 60 && Math.abs(z - this.act.z) < 60 ? this.ground.drawnHeight(x, z) : this.terrain.coarseHeight(x, z);
   }
 
   /** Machines for the console's map: the trucks, the excavator, the loader, the other machine (one dot each). */
@@ -6238,6 +6439,15 @@ export class MineScene {
   private followSun(): void {
     const d = this.sunDir;
     const half = this.view.shadowHalf;
+    const size = Math.min(quality().shadowMap, this.view.shadowSize);
+    const sh = this.sun.shadow;
+    if (sh.mapSize.x !== size) {
+      sh.mapSize.set(size, size);
+      sh.map?.dispose();
+      sh.map = null;
+      // (The new one is needed for the very next picture, also where they are drawn every few frames only.)
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     const back = Math.max(120, 2 * half + 60);
     if (half !== this.shadowHalf) {
       this.shadowHalf = half;
@@ -6250,7 +6460,7 @@ export class MineScene {
     }
     const right = this.tmp.set(d.z, 0, -d.x).normalize();
     const up = this.tmp2.crossVectors(d, right);
-    const texel = (2 * half) / quality().shadowMap;
+    const texel = (2 * half) / size;
     const { x: px, y: py, z: pz } = this.view.shadowCentre;
     const a = Math.round((px * right.x + py * right.y + pz * right.z) / texel) * texel;
     const b = Math.round((px * up.x + py * up.y + pz * up.z) / texel) * texel;
@@ -6262,43 +6472,101 @@ export class MineScene {
   }
 
   /** Draw the mine for one eye (or the mono camera). */
-  /**
-   * Compile every material's shaders for the scene as it is lit now, in the background where the GPU
-   * allows it (parallel shader compile), so the first look at a machine, its cab or a drill doesn't
-   * stall a frame compiling them. Things made later (a drill's design, AR marks) still compile when
-   * first drawn. Resolves when the GPU has them all.
-   */
   /** Programs precompile() made, once they are all ready (null: not yet). */
   compiled: number | null = null;
 
-  precompile(): Promise<number> {
+  /**
+   * Compile every material's shaders for the scene as it is lit now, a few a frame and in the background
+   * where the GPU allows it (parallel shader compile), so the first look at a machine, its cab or a drill
+   * doesn't stall a frame compiling them. Things made later (a drill's design, AR marks) still compile
+   * when first drawn. Resolves when the GPU has them all.
+   */
+  async precompile(slices: Slices): Promise<number> {
+    const r = this.renderer;
+    const before = r.info.programs?.length ?? 0;
+    const rt = new WebGLRenderTarget(1, 1);
+    for (const [spots, toTexture] of [
+      [false, false], // by day: the work lights off
+      [false, true],
+      [true, false], // the work lights on (L, or at night)
+    ]) {
+      await compileSlowly(r, this.scene, this.cam, drawables(this.scene), slices, (fn) => this.asLit(spots, toTexture ? rt : null, [], fn));
+    }
+    rt.dispose();
+    return (this.compiled = (r.info.programs?.length ?? 0) - before);
+  }
+
+  /** With the state a picture of the mine is drawn in (programs are made for each such state). */
+  private asLit(spots: boolean, target: WebGLRenderTarget | null, planes: Plane[], fn: () => void): void {
     const r = this.renderer;
     const c = this.cam;
-    const tm = r.toneMapping;
-    const prev = r.getRenderTarget();
-    const rt = new WebGLRenderTarget(1, 1);
-    const before = r.info.programs?.length ?? 0;
-    const spotsWere = this.spots.map((l) => l.visible);
+    const were = { target: r.getRenderTarget(), tm: r.toneMapping, planes: r.clippingPlanes, spots: this.spots.map((l) => l.visible), layers: c.layers.mask };
     // The lights as render() sees them (its layers); a program is made for each count of lights.
     c.layers.set(0);
     c.layers.enable(LAYER_OVERLAY);
     c.layers.enable(LAYER_MACHINE);
-    const done: Promise<unknown>[] = [];
-    const pass = (spots: boolean, toTexture: boolean) => {
-      for (const l of this.spots) l.visible = spots;
-      r.setRenderTarget(toTexture ? rt : prev);
-      // As the mine is drawn on screen (ACES); drawn into a texture (the mirrors, the cab cameras): linear, none.
-      r.toneMapping = ACESFilmicToneMapping;
-      done.push(r.compileAsync(this.scene, c));
+    for (const l of this.spots) l.visible = spots;
+    r.setRenderTarget(target);
+    // As the mine is drawn on screen (ACES); drawn into a texture (the mirrors, the cab cameras): linear, none.
+    r.toneMapping = ACESFilmicToneMapping;
+    r.clippingPlanes = planes;
+    fn();
+    r.clippingPlanes = were.planes;
+    r.setRenderTarget(were.target);
+    r.toneMapping = were.tm;
+    this.spots.forEach((l, i) => (l.visible = were.spots[i]));
+    c.layers.mask = were.layers;
+  }
+
+  /**
+   * Make ready to be drawn on the holo table, a little a frame: its shaders with the table's clip
+   * planes, then each thing drawn once, unseen. `place` puts the rig where the table has it.
+   */
+  async warmForTable(place: (rig: ViewRig) => void, samples: number, slices: Slices): Promise<void> {
+    const r = this.renderer;
+    const rt = tinyTarget(samples);
+    const things = drawables(this.scene).filter((o) => !this.isSky(o));
+    const asTable = (fn: () => void) => {
+      const rig = this.view;
+      const { external, shadowSize, shadowDue } = rig;
+      rig.external = place;
+      place(rig);
+      fn();
+      Object.assign(rig, { external, shadowSize, shadowDue });
+      rig.planes.length = 0;
     };
-    pass(false, false); // by day: the work lights off
-    pass(false, true);
-    pass(true, false); // the work lights on (L, or at night)
-    this.spots.forEach((l, i) => (l.visible = spotsWere[i]));
-    r.setRenderTarget(prev);
-    r.toneMapping = tm;
+    await compileSlowly(r, this.scene, this.cam, things, slices, (fn) => asTable(() => this.asLit(false, rt, this.view.planes, fn)));
+    const eye = new PerspectiveCamera(50, 1, 0.1, 100);
+    const draw = () =>
+      asTable(() => {
+        const was = r.getRenderTarget();
+        r.setRenderTarget(rt);
+        this.followSun();
+        r.shadowMap.needsUpdate = true;
+        // (The work lights off, as they are till someone sits in a cab: update() hasn't seen to them yet.)
+        const lit = this.spots.map((l) => l.visible);
+        for (const l of this.spots) l.visible = false;
+        this.render(r, eye);
+        this.spots.forEach((l, i) => (l.visible = lit[i]));
+        r.setRenderTarget(was);
+      });
+    await drawSlowly(things, draw, slices);
     rt.dispose();
-    return Promise.all(done).then(() => (this.compiled = (r.info.programs?.length ?? 0) - before));
+  }
+
+  private isSky(o: Object3D): boolean {
+    return o === this.sky || o === this.stars || o === this.rain.lines;
+  }
+
+  /** On the holo table (scene/room/TableLod.ts): the pit's ground at so many pixels a metre, no column wider than `widest` of them. */
+  tableGround(perMetre: number, widest: number): number {
+    return this.terrain.forTable(perMetre, widest);
+  }
+
+  /** ... and the fine ground round the machine driven, or the pit's own there. */
+  tablePatch(on: boolean): void {
+    this.ground.mesh.visible = on;
+    this.terrain.closeHole(!on);
   }
 
   render(renderer: WebGLRenderer, eye: PerspectiveCamera | Camera): void {
@@ -6334,9 +6602,12 @@ export class MineScene {
     c.layers.set(0);
     c.layers.enable(LAYER_OVERLAY);
     if (!sv.seeThrough) c.layers.enable(LAYER_MACHINE);
+    // (While the debug panel counts the whole picture, three's counts run on.)
+    const { autoReset, render } = renderer.info;
+    const before = autoReset ? { calls: 0, triangles: 0 } : { calls: render.calls, triangles: render.triangles };
     renderer.render(this.scene, c);
-    this.passCost.calls = renderer.info.render.calls;
-    this.passCost.triangles = renderer.info.render.triangles;
+    this.passCost.calls = render.calls - before.calls;
+    this.passCost.triangles = render.triangles - before.triangles;
     if (sv.seeThrough) {
       // The machine as glass over the remembered ground.
       const ac = renderer.autoClear;
@@ -6371,9 +6642,9 @@ export class MineScene {
       this.terrain.updateLod(this.act.x, this.act.z);
       VIEW_SCALE.value = vs;
     }
-    if (table) {
+    if (table) renderer.clippingPlanes = planes;
+    if (table && !view.external) {
       // The table's earth sides and board, not cut by its own sides.
-      renderer.clippingPlanes = planes;
       const ac = renderer.autoClear;
       renderer.autoClear = false;
       renderer.render(view.tableScene, c);

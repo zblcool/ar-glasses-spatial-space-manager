@@ -22,8 +22,10 @@ export type ControlAction =
   | { kind: 'grid' }
   | { kind: 'skybox' }
   | { kind: 'dozer' }
+  | { kind: 'room' }
   | { kind: 'cinema' }
   | { kind: 'spatial' }
+  | { kind: 'roomScreens' }
   | { kind: 'seeThrough' }
   | { kind: 'model' }
   | { kind: 'explode' }
@@ -41,6 +43,8 @@ export interface ControlState {
   /** Resolution kept to the frame rate, and the share of full resolution drawn now (1 = full). */
   autoRes: boolean;
   resScale: number;
+  /** What detail the scene has given up besides, in words ('' none). */
+  detailLine: string;
   /** Hand pointer on, and what it is doing (e.g. "Tracking", "Show a hand"). */
   hands: boolean;
   handsLine: string;
@@ -53,6 +57,8 @@ export interface ControlState {
   /** The curved display scene, and its shape (or "Off"). */
   spatial: boolean;
   spatialLine: string;
+  /** The screens are let down in the Holo Room. */
+  roomScreens: boolean;
   /** See-through on, and what it shows (e.g. "Glasses cam", "Starting…"). */
   seeThrough: boolean;
   seeThroughLine: string;
@@ -202,9 +208,10 @@ export class ControlCenter {
       ['3D', s.stereo ? (s.stereoOnGlasses ? 'On (glasses)' : 'Preview') : 'Off', 'stereo', { kind: 'stereo' }, s.stereo],
       ['6DoF', s.dof === 6 ? 'On' : 'Off (3DoF)', 'dof', { kind: 'dof' }, s.dof === 6],
       ['Scenery', s.ambient ? 'Animated' : 'Still', 'ambient', { kind: 'ambient' }, s.ambient],
-      ['Scene', { panorama: 'Panorama', dozer: 'Dozer Cab', off: 'Off' }[s.skybox], s.skybox === 'dozer' ? 'dozer' : 'sky', { kind: 'skybox' }, s.skybox !== 'off'],
+      ['Scene', { panorama: 'Panorama', dozer: 'Dozer Cab', room: 'Holo Room', off: 'Off' }[s.skybox], s.skybox === 'dozer' ? 'dozer' : 'sky', { kind: 'skybox' }, s.skybox !== 'off'],
       ['Grid', s.grid ? 'On' : 'Off', 'grid', { kind: 'grid' }, s.grid],
-      ['Cinema', s.cinema ? 'On' : 'Off', 'cinema', { kind: 'cinema' }, s.cinema],
+      // (The hall has room for the screens, not for a cinema: its button is theirs there.)
+      s.skybox === 'room' ? ['Screens', s.roomScreens ? 'In the hall' : 'Drawn up', 'display', { kind: 'roomScreens' }, s.roomScreens] : ['Cinema', s.cinema ? 'On' : 'Off', 'cinema', { kind: 'cinema' }, s.cinema],
       ['Curved', s.spatialLine, 'curved', { kind: 'spatial' }, s.spatial],
       ['See-through', s.seeThroughLine, 'eye', { kind: 'seeThrough' }, s.seeThrough],
       ['3D Model', s.modelLine, 'cube', { kind: 'model' }, s.model],
@@ -214,7 +221,8 @@ export class ControlCenter {
       ['Hand Cam', s.handsCamera === 'glasses' ? 'Glasses' : 'Mac', s.handsCamera === 'glasses' ? 'head' : 'laptop', { kind: 'handsCamera' }, false],
       ['Hand Aim', s.handAim === 'gaze' ? 'Look + pinch' : 'Fingertip', s.handAim === 'gaze' ? 'eye' : 'hand', { kind: 'handAim' }, false],
       ['Debug', s.debug ? 'Shown' : 'Hidden', 'debug', { kind: 'debug' }, s.debug],
-      ['Resolution', s.autoRes ? `Auto · ${Math.round(s.resScale * 100)} %` : 'Full', 'display', { kind: 'autoRes' }, s.autoRes],
+      ['Resolution', s.autoRes ? `Auto · ${Math.round(s.resScale * 100)} %${s.detailLine}` : 'Full', 'display', { kind: 'autoRes' }, s.autoRes],
+      ['Holo Room', s.skybox === 'room' ? 'On' : 'Off', 'holo', { kind: 'room' }, s.skybox === 'room'],
       ['Close', undefined, 'close', { kind: 'close' }, false],
     ];
     tiles.forEach(([label, sub, icon, action, on], i) => {

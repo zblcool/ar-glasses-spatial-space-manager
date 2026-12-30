@@ -461,6 +461,11 @@ export class HaulDrill {
     this.ai.boxes(out);
   }
 
+  /** The loader's two halves (its name aside, as in obstacles()). */
+  loaderBoxes(out: Obstacle[]): void {
+    this.loader.boxes(out);
+  }
+
   /** The loader heard (if it is closer than whatever else fills its voice). */
   sound(out: MachineSound): void {
     this.loader.sound(out);

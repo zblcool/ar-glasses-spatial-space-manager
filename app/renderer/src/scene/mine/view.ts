@@ -122,6 +122,9 @@ export class ViewRig {
   /** Half size of the area round which the sun's shadows should be sharp (m), and its centre. */
   shadowHalf = 14;
   readonly shadowCentre = new Vector3();
+  /** The sun's shadow map: at most so many texels a side, and drawn anew this frame. */
+  shadowSize = Infinity;
+  shadowDue = true;
   /** Tell the user (throttled while a control is held). */
   onToast: (msg: string) => void = () => {};
   /** The free camera may be chosen (a replay plays), and what flies it this frame (each -1..1). */
@@ -198,13 +201,19 @@ export class ViewRig {
     this.sun.position.copy(dir);
   }
 
+  /**
+   * Set from outside (the holo room's table, scene/room/HoloTable.ts): it places the rig each frame
+   * instead of the modes here, which count as the sand table while it does; the choices kept stay as they are.
+   */
+  external: ((rig: ViewRig, head: Vector3, dt: number) => void) | null = null;
+
   get mode(): ViewMode {
-    return this.prefs.mode;
+    return this.external ? 'table' : this.prefs.mode;
   }
 
   /** Field of view widening to draw the mine with. */
   get zoom(): number {
-    return this.prefs.mode === 'cab' ? this.prefs.fov : 1;
+    return this.mode === 'cab' ? this.prefs.fov : 1;
   }
 
   /** Where the seated eye is (dozer frame): the built eye point moved along the seat rail. */
@@ -332,6 +341,7 @@ export class ViewRig {
   update(s: ViewSubject, shaken: Vector3, head: Vector3, dt: number): void {
     const p = this.prefs;
     this.planes.length = 0;
+    if (this.external) return this.external(this, head, dt);
     this.scale = p.mode === 'table' ? p.tableScale : 1;
     if (p.mode === 'cab') {
       this.cab.copy(s.matrix).multiply(this.m.makeTranslation(shaken.x, shaken.y, shaken.z));

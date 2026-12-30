@@ -1,9 +1,12 @@
 import { AutoResolution } from './perf/AutoResolution';
+import { GpuTimer } from './perf/GpuTimer';
+import { Slices } from './perf/slices';
 import { mineHost, QUALITY, setMineHost } from './scene/mine/host';
 import { Euler, MathUtils, PMREMGenerator, Quaternion, PerspectiveCamera, Scene, SRGBColorSpace, StereoCamera, Texture, Vector2, Vector3, WebGLRenderer } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { DisplaysState, HelperStatus, Prefs } from '../../shared/types';
 import type { InstructorCommand, MineScene } from './scene/mine/MineScene';
+import type { RoomMode } from './scene/room/RoomMode';
 import { HandTracker, type HandCamera, type HandState } from './interaction/HandTracker';
 import { Interaction } from './interaction/Interaction';
 import { HeadTracker } from './pose/HeadTracker';
@@ -69,6 +72,9 @@ async function boot() {
   /** Dozer Cab scene: built on first use (it takes a moment), then kept. */
   let mine: MineScene | null = null;
   let mineLoading = false;
+  /** The Holo Room (scene/room): loaded on first use, then kept. */
+  let holo: RoomMode | null = null;
+  let holoLoading = false;
 
   const canvas = document.getElementById('scene') as HTMLCanvasElement;
   const renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -77,6 +83,10 @@ async function boot() {
   const autoRes = new AutoResolution();
   autoRes.enabled = prefs.autoRes !== false && !navigator.webdriver;
   let autoResToasted = false;
+  /** What each part of the picture takes, while the debug panel shows it. */
+  const timer = new GpuTimer(renderer);
+  /** The steps of detail given up, for the debug panel and the control center. */
+  const detailLine = () => (autoRes.detail ? ` · detail −${autoRes.detail}` : '');
   const applyRatio = () => {
     // A phone-class GPU (the mine's lite quality, scene/mine/host.ts) isn't asked for more than 1.5 device pixels a pixel.
     const r = Math.min(window.devicePixelRatio, QUALITY[mineHost.quality].maxPixelRatio) * autoRes.scale;
@@ -117,10 +127,12 @@ async function boot() {
   let lastScene = '';
   /** The curved display and its lake, made once the screens are there. */
   let spatial: SpatialScene | null = null;
+  let before: Prefs['skybox'] = 'panorama';
   function applyBackground() {
     const see = prefs.seeThrough && seeState === 'on';
     const lake = !!prefs.spatial?.on;
     const dozer = prefs.skybox === 'dozer';
+    const inRoom = prefs.skybox === 'room';
     // Another scene, another load: full resolution again, and measure afresh.
     const sceneNow = lake ? 'lake' : see ? 'see' : prefs.skybox;
     if (sceneNow !== lastScene) {
@@ -128,33 +140,107 @@ async function boot() {
       autoRes.reset();
       applyRatio();
     }
-    panorama.mesh.visible = !see && !lake && prefs.skybox === 'panorama';
+    // While the room is still being fetched one stays under the sky (or in the dark, if that is what it was).
+    const sky = !inRoom || holo ? prefs.skybox : before === 'off' ? 'off' : 'panorama';
+    before = sky;
+    panorama.mesh.visible = !see && !lake && sky === 'panorama';
     // The mine is a whole world of its own: no floating scenery or floor grid in it.
-    ambient.enabled = !see && !dozer && !lake && prefs.ambient;
-    grid.enabled = !see && !dozer && !lake && prefs.grid;
+    ambient.enabled = !see && !dozer && !inRoom && !lake && prefs.ambient;
+    grid.enabled = !see && !dozer && !inRoom && !lake && prefs.grid;
     if (dozer) ensureMine();
+    if (inRoom) ensureRoom();
   }
   /** Is the mine drawn behind the workspace this frame? */
   const mineShown = () => !!mine && prefs.skybox === 'dozer' && !(prefs.seeThrough && seeState === 'on');
+  /** Is the Holo Room the view this frame? */
+  const roomShown = () => !!holo && prefs.skybox === 'room' && !(prefs.seeThrough && seeState === 'on');
+  function ensureRoom() {
+    if (holo) return ensureMine();
+    if (holoLoading) return;
+    holoLoading = true;
+    overlay.toast('Holo Room: opening…');
+    let told = 0;
+    // The mine for its table is made meanwhile, a little a frame.
+    ensureMine();
+    import('./scene/room/RoomMode')
+      .then(({ RoomMode }) =>
+        RoomMode.load(renderer, {
+          toast: (m) => overlay.toast(m),
+          content: (c) => stageModels(c === 'models'),
+          models: gallery,
+          screens,
+          changed: () => pushControlState(),
+          progress: (k) => {
+            const tenth = Math.floor(k * 10);
+            if (tenth > told && prefs.skybox === 'room') overlay.toast(`Holo Room: opening… ${(told = tenth) * 10} %`);
+          },
+          // The cab's own shaders last, and slowly: nobody waits for them in the room.
+          ready: () => compileCab(new Slices(4, 80)),
+          openRun: () => vow.openRun(),
+          console: () => {
+            vow.openInstructor();
+            overlay.toast("Instructor's console opened on the laptop: runs, notes and scenarios, shown on the table here");
+          },
+        }),
+      )
+      .then((r) => {
+        holo = r;
+        r.pass.timer = timer;
+        r.pass.brightness = dim;
+        applyBackground();
+      })
+      .catch((err) => {
+        console.error(err);
+        overlay.toast(`Holo Room failed to open: ${err}`);
+        prefs.skybox = 'panorama';
+        applyBackground();
+        savePrefs();
+        pushControlState();
+      })
+      .finally(() => (holoLoading = false));
+  }
+  /** The 3D models out on the room's stage, drawn with the room; or back where they were (put away, if it was the room that fetched them). */
+  let staged = false;
+  let fetched = false;
+  function stageModels(on: boolean) {
+    if (on === staged) return;
+    staged = on;
+    gallery.setStage(on ? holo!.stage : null);
+    if (on) {
+      fetched = !gallery.shown;
+      if (fetched) void gallery.setShown(true);
+    } else if (fetched && gallery.shown) void gallery.setShown(false);
+  }
+  let cabCompiled = false;
+  /** The mine's shaders as the cab shows it, once. */
+  function compileCab(slices: Slices) {
+    if (!mine || cabCompiled) return;
+    cabCompiled = true;
+    void mine.precompile(slices).catch(() => {});
+  }
   function ensureMine() {
+    // (Made for the Holo Room, and that left before it was ready.)
+    if (mine && prefs.skybox === 'dozer') compileCab(new Slices(12));
     if (mine || mineLoading) return;
     mineLoading = true;
-    overlay.toast('Dozer Cab: building the mine…');
+    const forCab = prefs.skybox === 'dozer';
+    if (forCab) overlay.toast('Dozer Cab: building the mine…');
     import('./scene/mine/MineScene')
-      // Give the toast a frame to show: the build itself blocks for a moment.
-      .then(({ MineScene }) => new Promise<typeof MineScene>((r) => setTimeout(() => r(MineScene), 60)))
-      .then((Mine) => {
-        mine = new Mine(renderer);
+      // Made in pieces: larger ones while there is nothing else to look at.
+      .then(({ MineScene }) => MineScene.build(renderer, new Slices(forCab ? 40 : 7)))
+      .then((made) => {
+        mine = made;
         mine.setBrightness(dim);
         mine.onToast = (msg) => overlay.toast(msg);
         wireMine(mine);
         // Its shaders compiled now, in the background, not on first sight of each machine or drill.
-        void mine.precompile().catch(() => {});
+        // (In the Holo Room the table's come first: `ready` above.)
+        if (prefs.skybox !== 'room') compileCab(new Slices(12));
         if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · T: training menu · M: the truck · B: panorama');
       })
       .catch((err) => {
         console.error(err);
-        overlay.toast(`Dozer Cab failed to build: ${err}`);
+        overlay.toast(`The mine failed to build: ${err}`);
         prefs.skybox = 'panorama';
         applyBackground();
         savePrefs();
@@ -234,6 +320,7 @@ async function boot() {
   const tracker = new HeadTracker();
   tracker.smoothing = prefs.smoothing;
   const overlay = new Overlay(tracker, screens, camera, hud);
+  overlay.more = () => [`resolution     ${Math.round(autoRes.scale * 100)} %${holo && roomShown() ? ` · detail step ${holo.detail}` : ''}`, ...timer.lines()];
 
   // ---- head pose: glasses, or mouse-look while the glasses aren't tracking ----
   let status: HelperStatus = await vow.getStatus();
@@ -303,6 +390,7 @@ async function boot() {
       debug: overlay.debugVisible,
       autoRes: autoRes.enabled,
       resScale: autoRes.scale,
+      detailLine: detailLine(),
       hands: prefs.hands,
       handsLine: !prefs.hands ? 'Off' : handState === 'tracking' ? (handCamera === 'glasses' ? 'Glasses cam' : 'Mac cam') : HANDS_LINE[handState],
       handsCamera: prefs.handsCamera,
@@ -312,6 +400,7 @@ async function boot() {
       cinema: !!cinema,
       spatial: !!prefs.spatial?.on,
       spatialLine: prefs.spatial?.on ? MODE_NAMES[prefs.spatial.mode] : 'Off',
+      roomScreens: !!holo?.hung.up,
       seeThrough: prefs.seeThrough,
       model: prefs.model,
       modelLine: gallery.line,
@@ -402,13 +491,18 @@ async function boot() {
         break;
       case 'skybox':
         if (spatial?.on) toggleSpatial();
-        prefs.skybox = ({ panorama: 'dozer', dozer: 'off', off: 'panorama' } as const)[prefs.skybox];
+        prefs.skybox = ({ panorama: 'dozer', dozer: 'room', room: 'off', off: 'panorama' } as const)[prefs.skybox];
         applyBackground();
         savePrefs();
         break;
       case 'dozer':
         if (spatial?.on) toggleSpatial();
         prefs.skybox = prefs.skybox === 'dozer' ? 'panorama' : 'dozer';
+        applyBackground();
+        savePrefs();
+        break;
+      case 'room':
+        prefs.skybox = prefs.skybox === 'room' ? 'panorama' : 'room';
         applyBackground();
         savePrefs();
         break;
@@ -419,6 +513,9 @@ async function boot() {
         break;
       case 'cinema':
         toggleCinema();
+        break;
+      case 'roomScreens':
+        holo?.setScreens(!holo.hung.up);
         break;
       case 'seeThrough':
         cycleSeeThrough();
@@ -442,18 +539,16 @@ async function boot() {
   };
 
   // ---- 3D models: the demo, files, and the library (app/assets/models/), side by side ----
-  let environmentReady = false;
+  let studio: Texture | null = null;
   const gallery = new ModelGallery(screens.workspace, camera, prefs, {
     toast: (m) => overlay.toast(m),
     changed: () => pushControlState(),
     savePrefs,
     /** Image-based lighting for the models' PBR materials (screens and scenery are unlit, so unaffected). */
     ensureEnvironment: () => {
-      if (environmentReady) return;
-      environmentReady = true;
+      if (studio) return;
       const pmrem = new PMREMGenerator(renderer);
-      scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-      scene.environmentIntensity = 0.8;
+      studio = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
       pmrem.dispose();
     },
   });
@@ -513,6 +608,7 @@ async function boot() {
       cinema = null;
       overlay.toast('Cinema off');
     } else {
+      if (roomShown()) return overlay.toast(holo!.hung.up ? 'In the Holo Room a screen is made larger where it hangs: the wheel over it, or its corners' : 'The screens are drawn up in the Holo Room · ⇧Q: let them down · Y: back to the open workspace');
       if (screens.isSuspended) return overlay.toast('The screens are put away in the Dozer Cab · B: back to them');
       if (spatial?.on) return overlay.toast('The curved display has its own place · W: back to the screens');
       const s = screens.selected ?? interaction.pickCenter() ?? screens.screens[0];
@@ -534,6 +630,15 @@ async function boot() {
     }
     pushControlState();
   }
+  /** The screen in the cinema back in its place at once: the screens are going elsewhere. */
+  function leaveCinema(): void {
+    if (cinema) Object.assign(cinema.screen.layout, cinema.saved);
+    else if (tween) Object.assign(tween.screen.layout, tween.to);
+    else return;
+    (cinema ?? tween)!.screen.apply();
+    cinema = tween = null;
+    pushControlState();
+  }
   const updateCinema = (dt: number) => {
     if (cinema && !screens.screens.includes(cinema.screen)) cinema = null; // display went away
     const target = cinema ? CINEMA_DIM : 1;
@@ -542,6 +647,7 @@ async function boot() {
       panorama.mesh.material.color.setScalar(dim);
       passthrough.setBrightness(dim);
       mine?.setBrightness(dim);
+      if (holo) holo.pass.brightness = dim;
     }
     if (!tween) return;
     tween.t = Math.min(1, tween.t + dt / CINEMA_TWEEN_S);
@@ -689,6 +795,12 @@ async function boot() {
   }
   const updateWorkspace = (dt: number) => {
     const ws = screens.workspace;
+    // In the Holo Room the workspace keeps its place in the hall as one walks and turns: the models stay over the table, the screens where they hang.
+    if (roomShown()) {
+      ws.quaternion.identity();
+      ws.position.set(-holo!.stand.x, 0, -holo!.stand.z);
+      return;
+    }
     switch (prefs.anchor) {
       case 'spatial':
         ws.quaternion.identity();
@@ -744,13 +856,35 @@ async function boot() {
       interaction.gazeFrame();
     }
     const withMine = mineShown();
-    mine?.setShown(withMine);
-    // In the Dozer Cab the desktop screens are put away (captures stopped): the mine is the whole view.
-    if (screens.isSuspended !== withMine) {
-      screens.setSuspended(withMine);
-      if (withMine && cinema) toggleCinema();
+    const withRoom = roomShown();
+    // The hall gives up detail before pixels.
+    autoRes.details = withRoom ? holo!.details : 0;
+    holo?.setDetail(autoRes.detail);
+    holo?.setShown(withRoom, withRoom ? mine : null);
+    stageModels(withRoom && holo!.content === 'models');
+    interaction.stage = withRoom ? holo : null;
+    hud.setDistance(withRoom ? 2.6 : null);
+    // (On the room's table the mine runs by itself: its keys and pedals are the cab's.)
+    const mineOnTable = withRoom && !!mine && holo!.wantsMine;
+    mine?.setShown(withMine || mineOnTable, withMine);
+    // In the Dozer Cab the desktop screens are put away (captures stopped): the mine is the whole view. In the Holo Room
+    // too, unless they are let down there: then they hang in the hall, in places of their own.
+    const away = withMine || (withRoom && !holo!.hung.up);
+    if (withRoom || away) leaveCinema();
+    if (away) screens.setSuspended(true);
+    screens.setPlace(withRoom ? holo!.hung : null);
+    if (!away) screens.setSuspended(false);
+    if (withRoom) {
+      camera.updateMatrixWorld();
+      holo!.update(dt, camera);
     }
-    if (withMine) mine!.update(camera, dt);
+    if (studio) {
+      // In the Holo Room the models are lit by the hall they stand in.
+      const hall = withRoom ? holo!.room.environment : null;
+      scene.environment = hall ?? studio;
+      scene.environmentIntensity = hall ? 1.9 : 0.8;
+    }
+    if (withMine || mineOnTable) mine!.update(camera, dt);
     keyGuide.update(withMine ? mine!.guideState() : null);
     trainingPanel.update(withMine ? mine!.trainingView() : null);
     replayPanel.update(withMine ? mine!.replayView() : null);
@@ -765,14 +899,23 @@ async function boot() {
 
     /** The mine (own clip planes, tone mapping, shadows) first, then the workspace over it. */
     const draw = (eye: PerspectiveCamera) => {
-      if (!withMine) return renderer.render(scene, eye);
-      mine!.render(renderer, eye);
+      if (!withMine && !withRoom) {
+        timer.mark('workspace');
+        return renderer.render(scene, eye);
+      }
+      if (withRoom) holo!.render(eye);
+      else {
+        timer.mark('mine');
+        mine!.render(renderer, eye);
+      }
+      timer.mark('workspace');
       renderer.clearDepth(); // screens never hide behind the cab's pillars
       renderer.autoClear = false;
       renderer.render(scene, eye);
       renderer.autoClear = true;
     };
     renderer.getSize(size);
+    timer.enabled = overlay.debugVisible;
     if (stereo) {
       camera.updateMatrixWorld();
       stereoCam.eyeSep = prefs.ipd;
@@ -792,12 +935,13 @@ async function boot() {
     }
     // What the operator sees, for the instructor's console (only while it asks): taken while the frame is still there.
     if (withMine) mine!.captureLive(renderer.domElement, stereo);
+    timer.frame();
     overlay.frame();
   });
 
   (window as unknown as { __vowReady?: boolean }).__vowReady = true;
   // Dev-only handle for scripted UI tests (project screens to pixels, etc.).
-  if (import.meta.env.DEV) Object.assign(window, { __vow: { autoRes, renderer, screens, camera, controlCenter, spatial, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; } } });
+  if (import.meta.env.DEV) Object.assign(window, { __vow: { autoRes, timer, renderer, screens, camera, controlCenter, spatial, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; }, get holo() { return holo; } } });
 }
 
 function setAnisotropy(tex: Texture, n: number) {
