@@ -106,6 +106,27 @@ const settled = (page, aspect) =>
   page
     .waitForFunction((a) => Math.abs(window.__vow.spatial.aspect - a) < 1e-6 && !window.__vow.spatial.tween, aspect, { timeout: 20000 })
     .then(() => true, () => false);
+/** It has appeared, controls and all. */
+const arrived = (page) => page.waitForFunction(() => window.__vow.spatial.display && !window.__vow.spatial.arrival, null, { timeout: 30000 }).then(() => true, () => false);
+/** What the display looks like at every frame from now until `done`: its width, blur, size and controls. */
+const film = (page) =>
+  page.evaluate(() => {
+    const v = window.__vow;
+    window.__film = [];
+    window.__filming = true;
+    const shot = () => {
+      const c = v.spatial.display?.curved;
+      if (c) {
+        const u = c.material.userData;
+        window.__film.push({ a: +v.spatial.aspect.toFixed(4), blur: +u.blur.value.toFixed(4), fresh: +u.fresh.value.toFixed(2), grown: +c.grown.toFixed(3), solid: +c.material.opacity.toFixed(3), controls: c.chrome.targets.length, waiting: c.chrome.connecting });
+      }
+      if (window.__filming) requestAnimationFrame(shot);
+    };
+    shot();
+  });
+const cut = (page) => page.evaluate(() => ((window.__filming = false), window.__film));
+/** The menu's three rows, from the top. */
+const ROW = { standard: [0.5, 0.82], wide: [0.5, 0.5], ultrawide: [0.5, 0.18] };
 const look = (page, yaw, pitch = 0) => page.evaluate(([y, p]) => Object.assign(window.__vow.mock, { yaw: y, pitch: p }), [yaw, pitch]).then(() => frames(page, 3));
 
 /** The brightness of the page at a point (0..255), from a screenshot. */
@@ -131,34 +152,40 @@ async function inBrowser(browser, url, r) {
   r.section('the curved display, in a browser');
   const page = await open(browser, url, r);
   const before = await page.evaluate(() => window.__vow.screens.screens.map((s) => ({ ...s.layout })));
+  await film(page);
   await press(page, 'w');
   await until(page, () => window.__vow.spatial.environment.ready, 60000);
+  const there = await arrived(page);
+  const coming = await cut(page);
   let s = await state(page);
   r.check(s.on && s.mode === 'ultrawide' && s.shown.length === 1 && before.length === 2 && s.env, 'W: one screen, curved, the other put away, the lake round it', J(s));
+
+  const first = coming[0];
+  const last = coming.at(-1);
+  const growing = coming.every((f, i) => !i || f.grown >= coming[i - 1].grown);
+  r.check(there && first.grown < 0.6 && first.solid < 0.6 && !first.controls && growing && last.grown === 1 && last.solid === 1 && last.controls > 0, 'it appears small and faint, grows to its size, then its controls come', J({ n: coming.length, first, last }));
 
   const shape = await page.evaluate(() => {
     const s = window.__vow.spatial.display;
     const V = s.group.position.constructor;
     s.group.updateWorldMatrix(true, true);
     const pos = s.content.geometry.attributes.position;
+    const h = s.layout.height;
+    const axis = new V(0, 0, 2.76 * h); // in its own axes, in front of its middle
     const d = [];
     let arc = 0;
     let last = null;
-    const up = new V(0, 1, 0).transformDirection(s.group.matrixWorld);
-    // (One radius for all three shapes, in heights of the display: its axis stands that far behind its middle,
-    // and you sit inside the curve, nearer than the axis, the further in the larger it is.)
-    const axis = s.content.localToWorld(new V(0, 0, s.radius));
     for (let i = 0; i < pos.count; i += 2) {
-      const p = s.content.localToWorld(new V().fromBufferAttribute(pos, i));
-      p.addScaledVector(up, s.layout.height / 2); // at mid-height
-      d.push(Math.hypot(p.x - axis.x, p.z - axis.z));
+      const p = new V().fromBufferAttribute(pos, i);
+      d.push(Math.hypot(p.x - axis.x, p.z - axis.z) / h);
       if (last) arc += p.distanceTo(last);
       last = p;
     }
-    return { min: Math.min(...d), max: Math.max(...d), want: s.radius, perHeight: s.radius / s.layout.height, arc, h: s.layout.height, deg: (arc / s.radius) * (180 / Math.PI), facets: pos.count / 2 - 1 };
+    const mid = s.group.getWorldPosition(new V());
+    return { min: Math.min(...d), max: Math.max(...d), arc: arc / h, deg: ((arc / h / 2.76) * 180) / Math.PI, away: mid.length(), want: s.layout.distance, facets: pos.count / 2 - 1 };
   });
-  r.check(Math.abs(shape.min - shape.want) < 1e-4 && Math.abs(shape.max - shape.want) < 1e-4 && Math.abs(shape.perHeight - 2.76) < 0.01, 'every part of it on one circle, 2.76 heights round', J(shape));
-  r.check(Math.abs(shape.arc / shape.h - 32 / 9) < 0.002 && shape.facets >= Math.ceil(shape.deg - 1e-6) && Math.abs(shape.deg - 74) < 1, '32:9 along the curve (74° of it), in facets of a degree', J(shape));
+  r.check(Math.abs(shape.min - 2.76) < 1e-4 && Math.abs(shape.max - 2.76) < 1e-4 && Math.abs(shape.deg - 73.8) < 0.1 && Math.abs(shape.away - shape.want) < 1e-6, "a piece of a cylinder, 74° of it, its radius 2.76 heights as in Apple's film", J(shape));
+  r.check(Math.abs(shape.arc - 32 / 9) < 0.002 && shape.facets >= 73, '32:9 along the curve, in facets of a degree', J(shape));
 
   // ---- the controls, by mouse ----
   const open0 = await page.evaluate(() => window.__vow.spatial.display.curved.chrome.open);
@@ -179,11 +206,25 @@ async function inBrowser(browser, url, r) {
   const sizeBefore = s.size;
   await click(page, await at(page, 'menu'));
   await page.waitForFunction(() => window.__vow.spatial.display.curved.chrome.menuT === 1, null, { timeout: 15000 }).catch(() => {});
-  // The menu drops down under the name, a row each: Standard, Wide, Ultrawide (SpatialChrome's CHROME.menu).
-  await click(page, await at(page, 'shapes', [0.5, 1 - (4 + 59 / 2) / (3 * 59 + 2 * 4)]));
+  const lit = await page.evaluate(() => window.__vow.spatial.display.curved.chrome.menu.material.uniforms.uPlate.value);
+  await moveTo(page, await at(page, 'shapes', ROW.wide));
+  const pointed = await page.evaluate(() => window.__vow.spatial.display.curved.chrome.hoverMode);
+  r.check(lit === 1 && pointed === 'wide', 'open, the name is a white plate; the row pointed at lights up', J({ lit, pointed }));
+  await film(page);
+  await click(page, await at(page, 'shapes', ROW.standard));
   const std = await settled(page, 16 / 9);
+  const change = await cut(page);
   s = await state(page);
   r.check(std && s.mode === 'standard' && Math.abs(s.aspect - 16 / 9) < 0.001 && !s.menu && s.size === sizeBefore, 'Standard in the menu: rolls up to 16:9, as high as before', J(s));
+
+  const mid = change.filter((f) => f.a < 3.5 && f.a > 1.79);
+  const soft = Math.max(...change.map((f) => f.blur));
+  const cleared = change.at(-1);
+  r.check(soft > 0.08 && mid.every((f) => f.blur > 0.03 && !f.controls) && cleared.blur === 0 && cleared.fresh === 1 && cleared.controls > 0, 'on the way its picture blurs, the width changes behind the blur, then the new one clears and the controls come back', J({ soft, mid: mid.slice(0, 3), cleared }));
+  await click(page, await at(page, 'menu'));
+  const again = (await state(page)).menu;
+  await click(page, await at(page, 'menu'));
+  r.check(again && !(await state(page)).menu, 'the name shuts the menu again too');
 
   // Resize: the corner follows the pointer, the shape stays.
   const corner = await at(page, 'display', [1, 0]);
@@ -254,6 +295,7 @@ async function inBrowser(browser, url, r) {
   s = await state(page);
   r.check(s.on && s.mode === 'wide' && s.light === 'day', 'still there after a restart', J(s));
   await until(page, () => window.__vow.spatial.environment.ready, 60000);
+  await arrived(page);
 
   await moveTo(page, await at(page, 'close'));
   await click(page, await at(page, 'close'));
@@ -332,8 +374,13 @@ async function withComputer(browser, url, r) {
   const calls = () => page.evaluate(() => window.__calls);
   let s = await state(page);
   r.check(!s.on && s.shown.join() === 'vd1,vd2', 'two flat virtual displays to begin with', J(s));
+  await film(page);
   await press(page, 'w');
   await until(page, () => window.__vow.spatial.display?.source.live && window.__vow.spatial.display.source.pixelWidth === 5120, 30000);
+  await arrived(page);
+  const coming = await cut(page);
+  const waits = coming.filter((f) => f.waiting);
+  r.check(waits.length > 0 && waits.every((f) => f.solid === 0 && !f.controls) && coming.at(-1).grown === 1 && coming.at(-1).solid === 1, '"Connecting…" until the computer\'s picture is there; only then does the display appear', J({ waits: waits.length, last: coming.at(-1) }));
   s = await state(page);
   let c = await calls();
   r.check(c.length === 1 && c[0].width === 5120 && c[0].height === 1440 && c[0].count === 1 && s.id === 'vd1' && s.shown.join() === 'vd1' && Math.abs(s.aspect - 32 / 9) < 0.001, 'W: the computer makes one 5120 × 1440 display, and that is what is curved', J({ s, c }));
@@ -343,11 +390,16 @@ async function withComputer(browser, url, r) {
   });
   r.check(!uncropped.standIn && uncropped.live && uncropped.repeat.every((x) => Math.abs(x - 1) < 1e-3), "its own picture, all of it, not the preview's stand-in", J(uncropped));
 
+  await film(page);
   await press(page, 'Shift+W');
   await until(page, () => window.__vow.spatial.display?.source.pixelWidth === 2560, 30000);
   const std = await settled(page, 16 / 9);
+  const change = await cut(page);
   c = await calls();
   r.check(std && c.length === 2 && c[1].width === 2560, '⇧W: remade at 2560 × 1440 while the display rolls up', J(c));
+  // Its own "Connecting…" card must not show through meanwhile: what is seen before the new picture is the old one, blurred.
+  const hidden = change.filter((f) => f.fresh < 1);
+  r.check(hidden.length > 0 && hidden.slice(3).every((f) => f.blur > 0) && change.at(-1).blur === 0, 'blurred until the new picture has come', J({ hidden: hidden.length, last: change.at(-1) }));
 
   await page.evaluate(() => (window.__refuse = true));
   await press(page, 'Shift+W');

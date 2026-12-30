@@ -21,10 +21,10 @@ const ORDER: CurvedMode[] = ['standard', 'wide', 'ultrawide'];
 export const MODE_NAMES: Record<CurvedMode, string> = { standard: 'Standard', wide: 'Wide', ultrawide: 'Ultrawide' };
 /**
  * Changing shape, in seconds from the tap, timed frame by frame from the same film: the controls go,
- * the picture blurs, the display springs to its new width, the new picture comes through and clears,
- * and the controls come back.
+ * the picture blurs, the display springs to its new width, the new picture comes through (`clear` after
+ * the spring's start) and clears, and the controls come back.
  */
-const CHANGE = { controlsGo: 0.08, blur: 0.36, widen: 0.33, clear: 0.8, cross: 0.12, clearFor: 0.45, controls: 0.48, controlsFor: 0.14 };
+const CHANGE = { controlsGo: 0.08, blur: 0.36, widen: 0.33, clear: 0.47, cross: 0.12, clearFor: 0.45, controls: 0.48, controlsFor: 0.14 };
 /** The width's spring: critically damped, this many radians a second. */
 const SPRING = 12;
 /** The blur at its height: standard deviation in display heights. */
@@ -185,12 +185,11 @@ export class SpatialScene {
     const w = Math.max(0, t.t - t.widen) * SPRING;
     const k = 1 - (1 + w) * Math.exp(-w);
     this.aspect = k > 0.999 ? t.to : t.from + (t.to - t.from) * k;
-    if (t.clear === null && t.t >= CHANGE.clear && (this.pictureIsThere(s, t.displayId) || t.t > PATIENCE_S)) {
-      t.clear = t.t;
-      // The display may have come in another shape than the one asked for (a computer that can't make it):
-      // on from here to that one's, not stretched to the shape asked for.
+    if (t.clear === null && (this.pictureIsThere(s, t.displayId) || t.t > PATIENCE_S)) {
+      // The computer may have made it in another shape than asked: then to that, still behind the blur.
       const to = this.targetAspect();
-      if (Math.abs(to / t.to - 1) > 0.005) Object.assign(t, { from: this.aspect, to, widen: t.t });
+      if (Math.abs(t.to / to - 1) > 0.005) this.start(to);
+      else if (t.t >= t.widen + CHANGE.clear) t.clear = t.t;
     }
     const after = t.clear === null ? 0 : t.t - t.clear;
     const c = s.curved!;
