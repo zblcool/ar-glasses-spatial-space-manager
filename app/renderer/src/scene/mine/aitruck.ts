@@ -116,6 +116,7 @@ export class AiHauler {
   stateT = 0;
   private pur: Pursuit | null = null;
   private vmax = 3.5;
+  private look = 4;
   private readonly c: Controls = { throttle: 0, steer: 0, lift: 0, tilt: 0, brake: 1 };
   private readonly st: TruckState = {
     phi: 0,
@@ -175,10 +176,11 @@ export class AiHauler {
     this.model.group.visible = true;
   }
 
-  /** Drive along a path (forward: the front axle to its end; reverse: the rear axle), at up to vmax (m/s). */
-  go(path: Path, reverse: boolean, vmax = 3.5): void {
+  /** Drive along a path (forward: the front axle to its end; reverse: the rear axle), at up to vmax (m/s), looking `look` m on (and more with speed). */
+  go(path: Path, reverse: boolean, vmax = 3.5, look = 4): void {
     this.pur = { path, i: -1, reverse };
     this.vmax = vmax;
+    this.look = look;
     this.arrived = false;
     this.k.dir = reverse ? -1 : 1;
   }
@@ -201,7 +203,7 @@ export class AiHauler {
     c.brake = 1;
     c.lift = lift;
     if (this.pur && !this.arrived) {
-      const r = pursue(k, this.pur, 4 + Math.abs(k.v) * 0.8);
+      const r = pursue(k, this.pur, this.look + Math.abs(k.v) * 0.8);
       c.steer = r.steer;
       // Ease down to the end of the path; stop for anything in the way.
       let vT = Math.min(this.vmax, Math.sqrt(2 * 0.7 * Math.max(0, r.remain - 0.15)));

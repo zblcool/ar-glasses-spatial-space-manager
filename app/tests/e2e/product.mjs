@@ -288,9 +288,21 @@ async function consoleBackup(page, r) {
     await con.waitForFunction(() => /^Imported/.test(document.querySelector('#tbakd').textContent), null, { timeout: 30000 }).catch(() => {});
     const first = await con.textContent('#tbakd');
     const stored = await cab.evaluate(() => (localStorage.getItem('vow.mine.trainees') ?? '').includes('Rae Imported'));
+    // (What crosses the channel, should the second import go unanswered.)
+    const spy = (p, kind) =>
+      p.evaluate((kind) => {
+        window.__spy = [];
+        new BroadcastChannel('vow-instructor').addEventListener('message', (e) => {
+          const v = e.data?.kind === 'command' ? e.data.cmd : e.data?.state;
+          if (e.data?.kind === kind && (v?.op === 'import' || v?.kind === 'imported')) window.__spy.push(v.text ?? `${v.op} ${v.file}`);
+        });
+      }, kind);
+    await spy(cab, 'command');
+    await spy(con, 'state');
     await con.setInputFiles('#timpf', file('other.json', JSON.stringify(other)));
     await con.waitForFunction(() => /already up to date/.test(document.querySelector('#tbakd').textContent), null, { timeout: 30000 }).catch(() => {});
     const second = await con.textContent('#tbakd');
+    const crossed = { cab: await cab.evaluate(() => window.__spy), con: await con.evaluate(() => window.__spy) };
     const before = await cab.evaluate(() => window.__vow.mine.trainees.data.trainees.length);
     await con.setInputFiles('#timpf', file('junk.json', '{"hello":1}'));
     await con.waitForFunction(() => /^Not imported/.test(document.querySelector('#tbakd').textContent), null, { timeout: 30000 }).catch(() => {});
@@ -302,7 +314,7 @@ async function consoleBackup(page, r) {
       /^Imported from other\.json: 1 trainee \(1 new, 0 with something new, 0 already up to date\) · 1 session brought in/.test(first ?? '') &&
         stored && listed && /\(0 new, 0 with something new, 1 already up to date\)/.test(second ?? '') && junk === 'Not imported: junk.json is not a trainees backup' && afterN === before,
       "Import brings another computer's trainees in (kept, in the list); the same file again adds nothing; a file that isn't a backup is refused",
-      J({ first, stored, listed, second, junk, before, afterN }),
+      J({ second, crossed, first, stored, listed, junk, before, afterN }),
     );
   } finally {
     await ctx.close();

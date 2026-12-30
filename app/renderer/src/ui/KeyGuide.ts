@@ -30,6 +30,15 @@ export interface GuideState {
   machine: 'dozer' | 'truck' | 'excavator';
   /** The excavator: travelling (the left stick drives the tracks) or digging. */
   travel: boolean;
+  /** The excavator's hydraulics: the safety lock lever up, the work mode, auto-idle, the travel range. */
+  lock: boolean;
+  mode: string;
+  autoIdle: boolean;
+  range: string;
+  /** The excavator's payload scale: this truck's total and target (t). */
+  scale: string;
+  /** The excavator's cab monitor: the page it shows. */
+  monitor: string;
   body: number;
   payload: number;
   /** The truck's retarder is on. */
@@ -108,8 +117,15 @@ const COLUMNS: Section[][] = [
         { keys: ['A', 'D'], codes: ['KeyA', 'KeyD'], label: 'Swing left / right · turn', pad: 'L stick ↔', drive: true },
         { keys: ['↑', '↓'], codes: ['ArrowUp', 'ArrowDown'], label: 'Boom up / down', pad: 'R stick ↓ ↑', drive: true },
         { keys: ['←', '→'], codes: ['ArrowLeft', 'ArrowRight'], label: 'Bucket curl / dump', pad: 'R stick ↔', drive: true },
+        { keys: ['⇧Enter'], codes: [''], label: 'Engine off (the key)', pad: 'Start held' },
+        { keys: ['Q'], codes: ['KeyQ'], label: 'Safety lock lever', pad: 'LB', value: (s) => (s.lock ? 'Locked' : 'Down') },
+        { keys: ['E'], codes: ['KeyE'], label: 'Travel speed', pad: 'RB', value: (s) => s.range },
+        { keys: ['⇧E'], codes: [''], label: 'Work mode P · S · E', pad: '', value: (s) => s.mode },
+        { keys: ['⇧Q'], codes: [''], label: 'Auto-idle', pad: '', value: (s) => onOff(s.autoIdle) },
+        { keys: [','], codes: ['Comma'], label: 'Scale: zero (bucket empty)', pad: '' },
+        { keys: ['.'], codes: ['Period'], label: 'Scale: next truck', pad: '', value: (s) => s.scale },
+        { keys: ['Y', '⇧Y'], codes: ['KeyY', ''], label: 'Monitor page / back', pad: 'A', value: (s) => s.monitor },
         { keys: ['M'], codes: ['KeyM'], label: 'Dozer / truck', pad: 'Y', value: (s) => MACHINE_NAME[s.machine] },
-        { keys: ['⇧M'], codes: [''], label: 'Excavator', pad: 'T menu' },
         { keys: ['⌫'], codes: ['Backspace'], label: 'Back to its stand', pad: 'Back' },
         { keys: ['⇧N'], codes: [''], label: 'Sound on / off', pad: '' },
       ],
@@ -137,6 +153,12 @@ const COLUMNS: Section[][] = [
         { keys: ['C'], codes: ['KeyC'], label: 'Seat belt', pad: '', value: (s) => onOff(s.belt) },
         { keys: ['F'], codes: ['KeyF'], label: 'Work lights', pad: '', value: (s) => onOff(s.lights) },
       ],
+      // (At the work face the excavator's horn calls the trucks: block E8.)
+      excavator: [
+        { keys: ['Space'], codes: ['Space'], label: 'Horn: 1 call truck · 2 send off', pad: 'L3' },
+        { keys: ['C'], codes: ['KeyC'], label: 'Seat belt', pad: '', value: (s) => onOff(s.belt) },
+        { keys: ['F'], codes: ['KeyF'], label: 'Work lights', pad: '', value: (s) => onOff(s.lights) },
+      ],
     },
     {
       title: '360° & AR GUIDANCE',
@@ -150,6 +172,13 @@ const COLUMNS: Section[][] = [
       truck: [
         { keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) },
         { keys: ['Y'], codes: ['KeyY'], label: '360° (dozer only)', pad: '' },
+      ],
+      excavator: [
+        { keys: ['O'], codes: ['KeyO'], label: 'AR guidance', pad: '', value: (s) => onOff(s.guidance) },
+        { keys: ['X', '⇧X'], codes: ['KeyX', ''], label: 'Grade: benchmark / clear', pad: '', value: (s) => s.grade },
+        { keys: ['[', ']'], codes: ['BracketLeft', 'BracketRight'], label: 'Grade: depth − / +', pad: '' },
+        { keys: ['⇧[', '⇧]'], codes: ['', ''], label: 'Grade: slope − / +', pad: '' },
+        { keys: ["'", "⇧'"], codes: ['Quote', ''], label: 'Grade: type · tone', pad: '' },
       ],
     },
     {
@@ -171,6 +200,13 @@ const COLUMNS: Section[][] = [
         { keys: ['P'], codes: ['KeyP'], label: 'Instructor console', pad: '' },
         { keys: ['⇧P'], codes: [''], label: 'Import a site survey', pad: '' },
       ],
+      // The excavator: its shift and drills on the menu, scored on the card; G the assessed shift; ⇧G replays the last one.
+      excavator: [
+        { keys: ['T'], codes: ['KeyT'], label: 'Training menu', pad: 'B', value: (s) => s.drill || 'Free' },
+        { keys: ['G'], codes: ['KeyG'], label: 'Assessed shift', pad: '', value: (s) => (s.assessing ? 'On' : '') },
+        { keys: ['⇧G'], codes: [''], label: 'Replay last shift', pad: '', value: (s) => (s.replaying ? 'Playing' : '') },
+        { keys: ['P'], codes: ['KeyP'], label: 'Instructor console', pad: '' },
+      ],
     },
   ],
 ];
@@ -184,7 +220,7 @@ const HEAD_H = 122;
 const SEC_HEAD = 50;
 const SEC_GAP = 16;
 const FOOT_H = 66;
-const colH = (c: Section[]) => c.reduce((a, s) => a + SEC_HEAD + Math.max(s.rows.length, s.truck?.length ?? 0) * ROW_H + SEC_GAP, 0);
+const colH = (c: Section[]) => c.reduce((a, s) => a + SEC_HEAD + Math.max(s.rows.length, s.truck?.length ?? 0, s.excavator?.length ?? 0) * ROW_H + SEC_GAP, 0);
 const H = HEAD_H + Math.max(...COLUMNS.map(colH)) + FOOT_H;
 const PANEL_W = 0.74;
 const PILL_W = 240;

@@ -10,6 +10,7 @@
  */
 import type { Mark, Note, RunEvent, RunRecord } from '../scene/mine/assessment';
 import type { ConsoleMessage, InstructorCommand, MineSnapshot } from '../scene/mine/MineScene';
+import { shiftReportCsv, shiftReportHtml } from '../scene/mine/shift';
 import { COURSE_IDS, STAGES, STAGE_LABEL, backupFile, duration, exportRecord, progress, readBackup, trend, type BookData, type Course, type CourseDef, type Settings, type Trainee } from '../scene/mine/trainees';
 import { SAMPLE_SITES } from '../scene/mine/site/samples';
 import { FAULTS, SAMPLES, WEATHERS, blank, clock as mmss, describe, fileName, parse as parseScenario, type Scenario, type ScenarioAction } from '../scene/mine/scenario';
@@ -81,6 +82,7 @@ document.querySelector('#app')!.innerHTML = `
         <div class="row">
           <button id="texp-dozer" title="The dozer course's training record: a page to print and sign, and a CSV">Export dozer record</button>
           <button id="texp-truck" title="The truck course's training record: a page to print and sign, and a CSV">Export truck record</button>
+          <button id="texp-excavator" title="The excavator course's training record: the quiz, the three drills, the assessed shifts; a page to print and sign, and a CSV">Export excavator record</button>
         </div>
         <div id="texpd" class="texpd"></div>
       </div>
@@ -122,6 +124,21 @@ document.querySelector('#app')!.innerHTML = `
       </div>
       <ul id="notes" class="notes"></ul>
       <ol id="events" class="events"></ol>
+    </div>
+    <div class="card" id="shcard">
+      <h2>Excavator shift <span id="shsub" class="sub">not started</span></h2>
+      <div class="row">
+        <button id="shgo" title="Put the trainee on the excavator's shift: the walk-around, the start-up, the travel to the face, the set-up, the loading, the trench and its backfill, the batter, the shutdown, each stage scored">Start shift</button>
+        <button id="shsave" disabled title="The last shift's (or drill's) report, each stage's score, time and points off: a page and a spreadsheet, kept with the training records">Save report</button>
+        <button id="shreplay" disabled title="The last shift (or drill) played back in the cab: the machine as it moved, the stages' starts and each point off on the timeline below">Replay</button>
+      </div>
+      <div id="shsaved" class="sub"></div>
+      <div id="shpass" class="sub"></div>
+      <ol id="shstages" class="shstages"></ol>
+      <ul id="shchecks" class="checks"></ul>
+      <div id="shhint" class="shhint"></div>
+      <ul id="shmarks" class="shmarks"></ul>
+      <ul id="shrules" class="shrules" hidden title="The safety rules broken in it so far, the last first: each points off the stage it was in; a critical one fails it"></ul>
     </div>
     <div id="aar" class="card" hidden>
       <h2>After-action review <span id="aarsub" class="sub"></span></h2>
@@ -542,9 +559,11 @@ function panels(): void {
   const s = snap!;
   const d = s.dozer;
   const a = s.assessment;
-  // Assessment.
-  $('#assess').textContent = a?.active ? 'End run' : 'Start run';
-  $('#assess').classList.toggle('danger', !!a?.active);
+  // Assessment (in the excavator: its assessed shift, the whole shift).
+  const inEx = s.machine === 'excavator' && !a?.active;
+  const on = !!a?.active || exShiftOn(s);
+  $('#assess').textContent = on ? (inEx ? 'End shift' : 'End run') : inEx ? 'Start assessed shift' : 'Start run';
+  $('#assess').classList.toggle('danger', on);
   const sc = $('#score');
   if (a) {
     const col = a.score >= 75 ? 'pass' : 'fail';
@@ -558,6 +577,7 @@ function panels(): void {
   $('#replay').textContent = s.replay ? `Stop replay (${clock(s.replay.t)} / ${clock(s.replay.duration)})` : 'Replay last run';
   ($('#replay') as HTMLButtonElement).disabled = !s.hasRecord && !s.replay;
   review(s);
+  shiftPanel(s);
   // Toggles.
   $('#hyd').classList.toggle('on', s.faults.hydraulic);
   $('#heat').classList.toggle('on', s.faults.overheat);
@@ -573,7 +593,25 @@ function panels(): void {
   const truck = s.machine === 'truck';
   $('#swap').textContent = truck ? 'Switch to the dozer' : 'Switch to the truck';
   const tr = s.truck;
-  const rows: Array<[string, string, string?]> = truck
+  const ex = s.excavator;
+  const rows: Array<[string, string, string?]> = ex
+    ? [
+        ['Machine', 'Excavator EX-30'],
+        ['Engine', `${ex.engine} · ${ex.rpm} rpm · fuel ${Math.round(ex.fuel * 100)} %`, ex.fuel < 0.1 ? 'warn' : undefined],
+        ['Lock lever', ex.locked ? 'up (controls dead)' : 'down (live)'],
+        ['Tracks', ex.track > 0.05 ? `${(ex.track * 3.6).toFixed(1)} km/h · ${ex.range} range` : `still · ${ex.range} range`],
+        ['Swing', `${deg(ex.swing)} ${ex.swing > 0.05 ? 'left' : ex.swing < -0.05 ? 'right' : 'ahead'}`],
+        ['Bucket', `${ex.fill.toFixed(1)} m³ · ${ex.bucketT.toFixed(1)} t · teeth ${ex.teethUp.toFixed(1)} m up`, ex.track > 0.2 && ex.teethUp > 1 ? 'warn' : undefined],
+        ['Load chart', ex.rated >= 0 ? `${ex.load.toFixed(1)} t of ${ex.rated.toFixed(1)} t at ${ex.radius.toFixed(1)} m` : `${ex.load.toFixed(1)} t over the tracks`, ex.rated >= 0 && ex.load > 0.2 && ex.load > ex.rated ? 'bad' : undefined],
+        ['Balance', `${ex.margin.toFixed(2)} m in from the ${ex.edge}`, ex.margin < 0.12 ? 'bad' : ex.margin < 0.4 ? 'warn' : undefined],
+        ['Truck on the scale', `${ex.truckT.toFixed(1)} t of ${ex.target} t`, ex.truckT > ex.target * 1.1 ? 'bad' : undefined],
+        ['Oil / coolant', `${ex.oilT} °C / ${ex.coolant} °C`, ex.coolant >= 102 ? 'bad' : undefined],
+        ['Lamps', ex.lamps.join(' · ') || 'none', ex.lamps.length ? 'warn' : undefined],
+        ['Nearest person', ex.person === null ? 'none about' : `${ex.person.toFixed(1)} m`, ex.person !== null && ex.person < 8 ? 'bad' : ex.person !== null && ex.person < 15 ? 'warn' : undefined],
+        ['Belt / lights', `${s.belt ? 'belt on' : 'NO BELT'} · lights ${s.lights ? 'on' : 'off'}`, s.belt ? undefined : 'warn'],
+        ['Operator looks', `${deg(s.head.yaw)} ${s.head.yaw > 0.1 ? 'left' : s.head.yaw < -0.1 ? 'right' : 'ahead'} · view ${s.view}`],
+      ]
+    : truck
     ? [
         ['Machine', 'Articulated truck ADT-12'],
         ['Engine', `${d.engine} · ${Math.round(d.rpm)} rpm`],
@@ -616,6 +654,43 @@ function panels(): void {
     drillsShown = names;
     $('#drill').innerHTML = s.drills.map((n, i) => `<option value="${i}">${i + 1}. ${esc(n)}</option>`).join('') + '<option value="-1">Free driving (no drill)</option>';
   }
+}
+
+/** The excavator's shift: its stages and their scores, the stage on now, its goals ticked, the points off. */
+function shiftPanel(s: MineSnapshot): void {
+  const sh = s.shift;
+  $('#shgo').textContent = sh?.active ? 'End shift' : 'Start shift';
+  $('#shgo').classList.toggle('danger', !!sh?.active);
+  $('#shsub').textContent = !sh
+    ? 'not started'
+    : sh.active
+      ? `${sh.name === 'Drill' ? `${{ load: 'loading', trench: 'trench', slope: 'batter' }[sh.stages[0]?.id ?? ''] ?? 'a'} drill · ` : ''}stage ${sh.stage + 1} of ${sh.of} · ${clock(sh.elapsed)}${sh.score !== null ? ` · ${sh.score} so far` : ''}`
+      : sh.finished
+        ? `done · ${sh.score}/100 in ${clock(sh.elapsed)}`
+        : 'ended';
+  $('#shstages').innerHTML = sh
+    ? sh.stages
+        .map((x, i) => {
+          const secs = sh.report?.stages[i]?.secs;
+          return `<li class="${x.state}"><span>${i + 1}. ${esc(x.title)}</span><b>${x.score ?? (x.state === 'now' ? '…' : '')}${secs !== undefined ? ` <small>${clock(secs)}</small>` : ''}</b></li>`;
+        })
+        .join('')
+    : '<li class="empty">Walk-around, start and warm up, travel to the face, set up, load three trucks, dig the trench to grade, backfill it, trim the batter, park and shut down: each stage on the cab\'s card, scored here, the report at the end.</li>';
+  ($('#shsave') as HTMLButtonElement).disabled = !sh?.report;
+  const shr = $('#shreplay') as HTMLButtonElement;
+  shr.disabled = !sh?.replay && !s.replay;
+  shr.textContent = s.replay ? 'Stop replay' : 'Replay';
+  $('#shchecks').innerHTML = (sh?.checks ?? [])
+    .map((c) => `<li class="${c.done ? 'done' : c.failed ? 'failed' : ''}">${c.done ? '✔' : c.failed ? '✖' : '○'} ${esc(c.label)}${c.note ? ` <small>${esc(c.note)}</small>` : ''}</li>`)
+    .join('');
+  $('#shhint').textContent = sh?.active ? sh.hint : '';
+  $('#shmarks').innerHTML = (sh?.marks ?? []).map((m) => `<li>${esc(m)}</li>`).join('');
+  // The safety rules broken in it so far (block E13), the last first; a critical one fails it.
+  const rules = s.excavator?.rules ?? [];
+  $('#shrules').innerHTML = rules.map((r) => `<li class="${r.severity}"><time>${clock(r.t)}</time> <b>${r.severity}</b> ${esc(r.text)}</li>`).join('');
+  $('#shrules').hidden = !rules.length;
+  $('#shpass').textContent = sh?.report ? (sh.report.passed ? 'passed' : sh.report.critical ? `not passed · ${sh.report.critical}` : 'not passed (a stage under 70)') : '';
+  $('#shpass').className = `sub ${sh?.report ? (sh.report.passed ? 'ok' : 'no') : ''}`;
 }
 
 // ---- trainees -------------------------------------------------------------------
@@ -816,7 +891,7 @@ let marksShown = '';
 let notesShown = '';
 /** While the instructor drags the playhead: where it is (the cab catches up). */
 let dragT: number | null = null;
-const KIND_LABEL: Record<Mark['kind'], string> = { minor: 'minor', moderate: 'moderate', major: 'major', critical: 'critical', note: 'note' };
+const KIND_LABEL: Record<Mark['kind'], string> = { minor: 'minor', moderate: 'moderate', major: 'major', critical: 'critical', note: 'note', stage: 'stage' };
 
 /** The review card (a timeline with every mark) while a replay runs, and the notes. */
 function review(s: MineSnapshot): void {
@@ -926,8 +1001,11 @@ $('#rules').addEventListener('click', (e) => {
   if (g) send({ type: 'rule', id: g.id, on: !g.on });
 });
 
+/** The excavator's assessed shift on (the whole shift, not a drill of it). */
+const exShiftOn = (s: MineSnapshot | null) => !!s && s.machine === 'excavator' && !!s.shift?.active && s.shift.name === 'Shift';
+
 $('#assess').onclick = () => {
-  const on = !snap?.assessment?.active;
+  const on = !(snap?.assessment?.active || exShiftOn(snap));
   send({ type: 'assess', on, operator: ($('#operator') as HTMLInputElement).value.trim() || undefined });
 };
 $('#save').onclick = () => send({ type: 'save' });
@@ -957,6 +1035,16 @@ const sendMsg = () => {
 };
 $('#sendmsg').onclick = sendMsg;
 $('#msg').addEventListener('keydown', (e) => e.key === 'Enter' && sendMsg());
+$('#shgo').onclick = () => send({ type: 'shift', on: !snap?.shift?.active });
+$('#shsave').onclick = async () => {
+  const r = snap?.shift?.report;
+  if (!r) return;
+  const who = seated()?.name ?? 'Operator';
+  const base = `${r.at.replace(/[:.]/g, '-').slice(0, 19)}-excavator-${r.name.toLowerCase()}-${who.replace(/[^A-Za-z0-9]+/g, '-')}`;
+  const where = await vow.saveTraining(base, shiftReportHtml(r, who), shiftReportCsv(r)).catch(() => null);
+  $('#shsaved').textContent = where ? `Report saved: ${where}` : 'The report could not be saved';
+};
+$('#shreplay').onclick = () => send(snap?.replay ? { type: 'replay', on: false } : { type: 'replay', on: true, shift: true });
 $('#drillgo').onclick = () => send({ type: 'drill', i: Number(($('#drill') as HTMLSelectElement).value) });
 $('#reset').onclick = () => send({ type: 'reset' });
 $('#swap').onclick = () => send({ type: 'machine', to: snap?.machine === 'truck' ? 'dozer' : 'truck' });

@@ -145,8 +145,16 @@ export interface Observed {
   loaded: boolean;
 }
 
-/** One sample of the track (10 Hz): enough to put the machine and the operator's head back. */
-export type Sample = [t: number, x: number, y: number, z: number, yaw: number, pitch: number, roll: number, lift: number, tilt: number, ripper: number, speed: number, rpm: number, headYaw: number, headPitch: number, machine?: number];
+/**
+ * One sample of the track (10 Hz): enough to put the machine and the operator's head back. The machine: 0 the
+ * dozer, 1 the truck, 2 the excavator; the excavator's (its shift's, block E12) puts its boom, stick and bucket
+ * in lift, tilt and ripper, the tracks' mean speed in speed, the head relative to its cab (it swings with the
+ * upper), and adds the swing, what is in the bucket (m^3 loose) and the soil it is.
+ */
+export type Sample = [t: number, x: number, y: number, z: number, yaw: number, pitch: number, roll: number, lift: number, tilt: number, ripper: number, speed: number, rpm: number, headYaw: number, headPitch: number, machine?: number, swing?: number, fill?: number, soil?: number];
+
+/** The excavator's machine flag in a sample. */
+export const EXCAVATOR_SAMPLE = 2;
 
 /** An instructor's note on a run, at a moment of it (s from the start) and where the machine was. */
 export interface Note {
@@ -159,6 +167,8 @@ export interface Note {
 export interface RunRecord {
   version: 1;
   app: 'Viture Open Walker · Dozer Cab';
+  /** An assessed run (the dozer's or the truck's; left out in older records) or the excavator's shift or drill (block E12: its stages' starts and points off are its events). */
+  kind?: 'run' | 'shift';
   operator: string;
   started: string;
   duration: number;
@@ -642,10 +652,13 @@ export class Replay {
     return this.record.notes!;
   }
 
-  /** The deductions and the notes, in time order: what the timeline marks and ↑ ↓ jump between. */
+  /** The deductions, the notes and (a shift's) the stages' starts, in time order: what the timeline marks and ↑ ↓ jump between. */
   marks(): Mark[] {
     const out: Mark[] = [];
-    for (const e of this.record.events) if (e.severity !== 'info') out.push({ t: e.t, kind: e.severity, text: e.text });
+    for (const e of this.record.events) {
+      if (e.severity !== 'info') out.push({ t: e.t, kind: e.severity, text: e.text });
+      else if (e.rule === 'stage') out.push({ t: e.t, kind: 'stage', text: e.text });
+    }
     for (const n of this.notes) out.push({ t: n.t, kind: 'note', text: n.text });
     return out.sort((a, b) => a.t - b.t);
   }
@@ -703,12 +716,13 @@ export class Replay {
     const span = b[0] - a[0];
     const k = span > 0 ? Math.max(0, Math.min(1, (this.t - a[0]) / span)) : 0;
     const out = a.slice() as Sample;
-    // Between two samples (the machine flag, the 15th, is taken as it is).
-    for (let j = 1; j <= 13; j++) {
+    // Between two samples (the machine flag, the 15th, and the excavator's soil, the 18th, are taken as they are).
+    for (let j = 1; j < a.length; j++) {
+      if (j === 14 || j === 17) continue;
       const aj = a[j] as number;
-      let d = (b[j] as number) - aj;
-      // Angles: the short way round.
-      if (j === 4 || j === 12) d = Math.atan2(Math.sin(d), Math.cos(d));
+      let d = ((b[j] as number | undefined) ?? aj) - aj;
+      // Angles: the short way round (the excavator's swing too).
+      if (j === 4 || j === 12 || j === 15) d = Math.atan2(Math.sin(d), Math.cos(d));
       out[j] = aj + d * k;
     }
     out[0] = this.t;
@@ -727,10 +741,10 @@ export class Replay {
   }
 }
 
-/** A point on the replay's timeline: a deduction (its severity) or an instructor's note. */
+/** A point on the replay's timeline: a deduction (its severity), an instructor's note, or a stage of a shift starting. */
 export interface Mark {
   t: number;
-  kind: Severity | 'note';
+  kind: Severity | 'note' | 'stage';
   text: string;
 }
 

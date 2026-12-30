@@ -83,12 +83,16 @@ export async function live(page, r) {
     const dl = con.waitForEvent('download', { timeout: 60000 }).catch(() => null);
     await con.bringToFront();
     await con.click('#rec');
+    // Some seconds and at least three pictures (software WebGL draws the cab slowly on a busy machine).
+    const sent0 = await cab.evaluate(() => window.__vow.mine.live.sent);
     await con.waitForTimeout(4000);
+    await until(cab, (n) => window.__vow.mine.live.sent >= n + 3, 60000, sent0);
+    const sent1 = await cab.evaluate(() => window.__vow.mine.live.sent);
     await con.click('#rec');
     await con.waitForFunction(() => window.__lastClip, null, { timeout: 30000 }).catch(() => {});
     const d = await dl;
     const clip = await con.evaluate(() => ({ ...window.__lastClip, text: document.querySelector('#lclip').textContent, play: !document.querySelector('#clipplay').disabled }));
-    r.check(clip.size > 1000 && /\.webm \(downloaded\)$/.test(clip.where ?? '') && /\.webm$/.test(d?.suggestedFilename() ?? '') && clip.play && /^Clip saved/.test(clip.text), 'Record: the live view saved as a clip (WebM) to show other trainees; Play last clip', J({ clip, file: d?.suggestedFilename() }));
+    r.check(clip.size > 1000 && /\.webm \(downloaded\)$/.test(clip.where ?? '') && /\.webm$/.test(d?.suggestedFilename() ?? '') && clip.play && /^Clip saved/.test(clip.text), 'Record: the live view saved as a clip (WebM) to show other trainees; Play last clip', J({ clip, file: d?.suggestedFilename(), pictures: sent1 - sent0 }));
 
     // Stop watching: the cab stops at once; the marker goes after its time.
     await con.click('#live');

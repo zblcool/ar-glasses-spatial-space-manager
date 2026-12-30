@@ -183,7 +183,7 @@ async function consoleTab(page, r) {
     await until(cabPage, () => window.__vow.mine.trainees.current?.name === 'Dee Park', 60000);
     await con.waitForFunction(() => !document.querySelector('#tbody').hidden, null, { timeout: 60000 }).catch(() => {});
     const card = await con.evaluate(() => ({ sel: document.querySelector('#tsel').selectedOptions[0]?.textContent, stages: [...document.querySelectorAll('.stage')].map((s) => s.className.replace('stage ', '')), sub: document.querySelector('#tsub').textContent }));
-    r.check(card.sel === 'Dee Park · D-9' && card.stages.length === 6 && card.stages[0] === 'next' && /next: Theory/.test(card.sub), 'the console: a trainee added, in the seat, both courses with their stages', J(card));
+    r.check(card.sel === 'Dee Park · D-9' && card.stages.length === 9 && card.stages[0] === 'next' && /next: Theory/.test(card.sub), 'the console: a trainee added, in the seat, the three courses with their stages', J(card));
 
     await con.click('[data-sign="dozer:theory:1"]');
     await until(cabPage, () => !!window.__vow.mine.trainees.current?.signed['dozer:theory'], 60000);

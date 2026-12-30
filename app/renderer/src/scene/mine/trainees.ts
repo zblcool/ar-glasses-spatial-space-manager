@@ -4,7 +4,7 @@
  * A course (one per machine) has three stages, each a gate for the next:
  * - theory: the course's quiz passed (quiz.ts), or signed off by the instructor;
  * - practice: every drill of the course done at its pass mark;
- * - assessment: an assessed run in that machine passed.
+ * - assessment: an assessed run in that machine passed (the excavator's: its whole shift, shift.ts, block E13).
  * The instructor can release a stage (let the trainee past it unfinished); that is recorded.
  *
  * Every drill finished, every assessed run and the time in the simulator are logged per trainee.
@@ -17,10 +17,10 @@
  * Pure (no three.js): the cab keeps the book, the instructor's console shows and exports it.
  */
 
-export type Course = 'dozer' | 'truck';
+export type Course = 'dozer' | 'truck' | 'excavator';
 export type Stage = 'theory' | 'practice' | 'assessment';
 export const STAGES: Stage[] = ['theory', 'practice', 'assessment'];
-export const COURSE_IDS: Course[] = ['dozer', 'truck'];
+export const COURSE_IDS: Course[] = ['dozer', 'truck', 'excavator'];
 
 /** One thing a trainee did. */
 export interface Session {
@@ -88,6 +88,10 @@ export interface CourseDef {
   drills: string[];
   /** A drill counts at this score (0..100). */
   drillPass: number;
+  /** What passes the assessment (the default: an assessed run's pass mark). */
+  passText?: string;
+  /** What the assessment is called ("Assessed run"). */
+  assessment?: string;
 }
 
 /** The courses, given the dozer's drill names (training.ts) and the truck's haul drill. */
@@ -95,9 +99,21 @@ export function courses(dozerDrills: string[]): Record<Course, CourseDef> {
   return {
     dozer: { id: 'dozer', title: 'Dozer', task: 'Crawler dozer operation', drills: dozerDrills.slice(), drillPass: 90 },
     truck: { id: 'truck', title: 'Articulated truck', task: 'Articulated haul truck operation', drills: [HAUL_DRILL], drillPass: 70 },
+    excavator: {
+      id: 'excavator',
+      title: 'Excavator',
+      task: 'Hydraulic excavator operation',
+      drills: EX_DRILLS.slice(),
+      drillPass: 70,
+      passText: 'every stage 70, nothing critical',
+      assessment: EX_ASSESSMENT,
+    },
   };
 }
 export const HAUL_DRILL = 'Haul drill';
+/** The excavator's drills (the shift's stages on their own) and its assessment (the whole shift, block E13). */
+export const EX_DRILLS = ['Load three trucks at the face', 'Trench to grade, then backfill', 'Trim a batter, then shut down'];
+export const EX_ASSESSMENT = 'Excavator shift';
 export const PASS_MARK = 75;
 const MAX_SESSIONS = 600;
 
@@ -155,7 +171,7 @@ export function progress(t: Trainee, c: CourseDef): Progress {
       stage: 'assessment',
       done: passedRun,
       released: !!s('assessment')?.release && !passedRun,
-      detail: runs.length ? `best ${best}${passedRun ? ' · passed' : ''} · ${runs.length} run${runs.length === 1 ? '' : 's'}` : `not yet (pass ${PASS_MARK})`,
+      detail: runs.length ? `best ${best}${passedRun ? ' · passed' : ''} · ${runs.length} ${c.assessment ? (runs.length === 1 ? 'go' : 'goes') : runs.length === 1 ? 'run' : 'runs'}` : `not yet (pass ${c.passText ?? PASS_MARK})`,
     },
   ];
   const next = stages.find((x) => !x.done && !x.released)?.stage ?? null;

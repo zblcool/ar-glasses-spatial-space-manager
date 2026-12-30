@@ -242,6 +242,72 @@ button small {
 .checks li.done {
   color: var(--green);
 }
+.checks li.failed {
+  color: var(--red);
+}
+.shstages {
+  list-style: none;
+  margin: 4px 0 6px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.shstages li {
+  display: flex;
+  justify-content: space-between;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px 8px;
+  color: var(--dim);
+}
+.shstages li.done {
+  border-color: #2e6b47;
+  color: var(--green);
+}
+.shstages li.now {
+  border-color: var(--blue);
+  color: inherit;
+}
+.shstages li.empty {
+  border: none;
+  padding: 0;
+}
+.shhint {
+  color: var(--blue);
+  margin: 2px 0 4px;
+  min-height: 1.2em;
+}
+.shmarks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  color: var(--amber);
+  font-size: 12px;
+}
+.shrules {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 4px 0 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.shrules li.critical,
+.shrules li.major {
+  color: #ff6a5a;
+}
+.shrules li.moderate {
+  color: var(--amber);
+}
+.shrules time {
+  color: #8a9aa2;
+}
+#shpass.ok {
+  color: #41f08a;
+}
+#shpass.no {
+  color: #ff6a5a;
+}
 .events {
   list-style: none;
   margin: 6px 0 0;
@@ -387,6 +453,16 @@ h2 button.small {
   height: 11px;
   margin-left: -4px;
   border-radius: 1px 1px 4px 4px;
+  transform: none;
+}
+.tlmark.stage {
+  background: #9fb8c4;
+  top: -2px;
+  width: 3px;
+  height: 30px;
+  margin-left: -1.5px;
+  border: 0;
+  border-radius: 1px;
   transform: none;
 }
 .tlmark:hover {

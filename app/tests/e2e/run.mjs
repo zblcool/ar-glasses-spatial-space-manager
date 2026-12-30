@@ -2,7 +2,7 @@
 // Chromium, stop the server; exits non-zero if anything failed.
 //
 //   what:  spatial · keys · journey · haul (default: all four, in that order; spatial: the curved display; haul: the three loads, then the queue and berm rules)
-//          or journey sections: rules · realism · drills · excavator · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
+//          or journey sections: rules · realism · drills · excavator · hydraulics · statics · weighing · monitor · bucket · earth · grade · face · shift · loading · trench · batter · exrules · exfeel · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 //   --url=http://localhost:5173/   use a dev server that is already running instead of starting one
 //   VOW_HAUL_CYCLES=1              fewer loads in the haul test (default 3)
 //   VOW_TEST_GPU=1                 WebGL on the GPU instead of SwiftShader
@@ -29,11 +29,11 @@ for (const s of suites) {
 }
 const want = (s) => (!suites.length && !sections.length) || suites.includes(s) || (s === 'journey' && sections.length > 0);
 
-// A whole run takes about 30 min in software WebGL; give up on a hang after 90 min.
+// A whole run takes about 150 min in software WebGL (with the excavator's sections); give up on a hang after 240 min.
 const guard = setTimeout(() => {
   console.error('e2e: timed out');
   process.exit(3);
-}, 90 * 60000);
+}, 240 * 60000);
 guard.unref();
 
 let server = null;

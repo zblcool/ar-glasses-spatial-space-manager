@@ -1,6 +1,7 @@
 /**
  * The theory quiz: a course's first stage (trainees.ts). Five questions on the machine's safety
- * rules, the ones the assessed run marks (assessment.ts, zones.ts), each with why. Four right
+ * rules, the ones the assessed run marks (assessment.ts, zones.ts; the excavator's, exrules.ts and its
+ * shift's stages, shift.ts), each with why. Four right
  * passes. Answered on a card in the cab (TrainingPanel) with the menu's keys or the gamepad.
  *
  * The horn signals and speed limits are this simulator's site rules (common practice, see
@@ -83,6 +84,38 @@ export const QUIZZES: Record<Course, Question[]> = {
       options: ['As soon as the load has slid out', 'While the body comes down, to save time', 'Once the body is fully down'],
       answer: 2,
       why: 'Driving with the body up can tip the truck or catch overhead lines and structures. It is marked.',
+    },
+  ],
+  excavator: [
+    {
+      q: 'You need to get out of the seat for a moment. What do you do first?',
+      options: ['Leave the engine at work speed and step out quickly', 'Lower the bucket to the ground and pull the safety lock lever up', 'Nothing: the levers stay where they are'],
+      answer: 1,
+      why: 'With the lock lever down, a sleeve or a knee on a lever moves the machine. Bucket on the ground, lever up, every time you leave the seat. Leaving it down with the engine running is a major.',
+    },
+    {
+      q: 'Loading a truck, where may the bucket go?',
+      options: ['Over its body only, never over the cab', 'Over the cab if the driver is warned', 'The shortest way, over whatever is between'],
+      answer: 0,
+      why: 'Its driver stays in the cab while it is loaded: a rock off the bucket over the cab can come through the roof. Over a cab is a major (in the loading stage, points off each time).',
+    },
+    {
+      q: 'Travelling across the pit floor, how do you carry the bucket?',
+      options: ['High, so it clears everything', 'Low, a little off the ground, curled in', 'Dragging on the ground to steady the machine'],
+      answer: 1,
+      why: 'Carried high, it blocks your view and raises the machine\'s centre of gravity; dragged, it tears the floor. Over a metre up for long is marked.',
+    },
+    {
+      q: 'Someone walks up beside the machine while you are swinging. You…',
+      options: ['Keep swinging: they can see the machine', 'Stop the swing and wait until they are clear of its reach and the counterweight\'s tail', 'Sound the horn and carry on'],
+      answer: 1,
+      why: 'The counterweight swings out behind you, where you cannot see. Swinging with a person within reach is a major; the bucket over a person fails the shift.',
+    },
+    {
+      q: 'The monitor says you are over the load chart. What do you do?',
+      options: ['Bring the load in and down, closer to the machine and over the tracks', 'Swing faster to get it done', 'Lift it higher to clear the ground'],
+      answer: 0,
+      why: 'The rating falls the further out and the more over the side the load is. Held over the chart for long, it is marked; close to tipping is a major.',
     },
   ],
 };
