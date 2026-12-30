@@ -191,6 +191,42 @@ export interface Prefs {
   autoRes?: boolean;
   /** The version whose setup card (first run) or "what's new" (after an update) was last seen. */
   seenVersion?: string;
+  /** The curved display in the Lake environment (missing: never used). */
+  spatial?: SpatialPrefs;
+}
+
+/** The curved display's shapes, after visionOS's Mac Virtual Display: 16:9, 21:9 and 32:9. */
+export type CurvedMode = 'standard' | 'wide' | 'ultrawide';
+
+/**
+ * The desktop behind each shape, in points (Apple's figures: 2560, 3360 and 5120 × 1440). The virtual
+ * display is made this size, so an ultrawide is a real 32:9 display, not a stretched 16:9 one.
+ */
+export const CURVED_SIZE: Record<CurvedMode, { width: number; height: number }> = {
+  standard: { width: 2560, height: 1440 },
+  wide: { width: 3360, height: 1440 },
+  ultrawide: { width: 5120, height: 1440 },
+};
+
+/** The curved display scene, as last left. */
+export interface SpatialPrefs {
+  on: boolean;
+  mode: CurvedMode;
+  light: 'day' | 'dusk';
+  /** How much of the surroundings the environment replaces, 0..1 (Vision Pro: the Digital Crown). */
+  immersion: number;
+  /** Where the display is: heading and elevation (deg), distance (m), and its height as a share of the distance. */
+  yaw: number;
+  pitch: number;
+  distance: number;
+  size: number;
+}
+
+/** What the virtual displays are made as; null: the settings' own (two of 1920 × 1080). */
+export interface VirtualMode {
+  width: number;
+  height: number;
+  count: number;
 }
 
 /** About this install: shown on the setup card and the instructor's console. */
@@ -232,6 +268,8 @@ export interface VowApi {
   openAccessibilitySettings(): void;
   /** Ask the glasses to switch to SBS 3D (true) or 2D. */
   setGlasses3d(on: boolean): void;
+  /** macOS: make the virtual displays another size (the curved display's 21:9, 32:9), or their usual one again (null). */
+  setVirtualMode(mode: VirtualMode | null): void;
   /** Restart head tracking in 3DoF or 6DoF (persisted). */
   setDof(dof: 3 | 6): void;
   getSetup(): Promise<SetupState>;

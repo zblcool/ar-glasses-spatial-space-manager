@@ -25,6 +25,7 @@ const api: VowApi = {
   openScreenRecordingSettings: () => ipcRenderer.send('displays:open-settings'),
   openAccessibilitySettings: () => ipcRenderer.send('displays:open-accessibility'),
   setGlasses3d: (on) => ipcRenderer.send('glasses:3d', on),
+  setVirtualMode: (mode) => ipcRenderer.send('displays:mode', mode),
   setDof: (dof) => ipcRenderer.send('glasses:dof', dof),
   getSetup: () => ipcRenderer.invoke('setup:get'),
   requestScreenRecording: () => ipcRenderer.send('setup:request-screen'),

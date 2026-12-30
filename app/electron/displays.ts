@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { desktopCapturer, screen, systemPreferences } from 'electron';
-import type { DisplaysState, MirrorDisplay } from '../shared/types';
+import type { DisplaysState, MirrorDisplay, VirtualMode } from '../shared/types';
 
 interface HelperDisplay {
   id: number;
@@ -12,6 +12,8 @@ interface HelperDisplay {
 const CURSOR_POLL_MS = 33;
 const RESTART_DELAY_MS = 3000;
 const REFRESH_DEBOUNCE_MS = 400;
+/** Longest wait for the helper to remake the displays: it tries up to six sizes, about 6 s each. */
+const MODE_TIMEOUT_MS = 40_000;
 /** Capture physical displays at most this wide (keeps Retina panels cheap to stream). */
 const MAX_CAPTURE_WIDTH = 2560;
 
@@ -20,6 +22,10 @@ export interface DisplaysOptions {
   /** Why there are no virtual displays on this platform (shown instead of "not built"). */
   unavailable?: string;
   args: string[];
+  /** The virtual displays' usual size and number (what `args` don't say). */
+  mode: VirtualMode;
+  /** Made as this at the start instead (the curved display was on last time). */
+  startMode?: VirtualMode | null;
   /** CGDirectDisplayID of the display the app window is on (excluded from mirroring). */
   hostDisplay: () => number | null;
   onState: (s: DisplaysState) => void;
@@ -47,8 +53,13 @@ export class Displays {
   private paused = false;
   private onReleased: (() => void) | null = null;
   private onMain: (() => void) | null = null;
+  /** The size the virtual displays have, or are being made with. */
+  private mode: VirtualMode;
+  private onReady: (() => void) | null = null;
 
-  constructor(private readonly opts: DisplaysOptions) {}
+  constructor(private readonly opts: DisplaysOptions) {
+    this.mode = opts.startMode ?? opts.mode;
+  }
 
   getState(): DisplaysState {
     return this.state;
@@ -104,6 +115,36 @@ export class Displays {
     this.vdStatus = 'starting';
     this.child?.stdin.write('create\n');
     this.refresh();
+  }
+
+  /** Would setMode() change anything? */
+  modeDiffers(mode: VirtualMode | null): boolean {
+    const m = mode ?? this.opts.mode;
+    return m.width !== this.mode.width || m.height !== this.mode.height || m.count !== this.mode.count;
+  }
+
+  /**
+   * Remake the virtual displays at another size (null: the usual one); resolves once they are there.
+   * Windows on them move as they do when a monitor is swapped. Like every display change, not while
+   * the app is fullscreen on the glasses. While paused for 3D, only noted: they come back at the new size.
+   */
+  setMode(mode: VirtualMode | null): Promise<void> {
+    if (!this.modeDiffers(mode)) return Promise.resolve();
+    this.mode = mode ?? this.opts.mode;
+    const line = `mode ${this.mode.width} ${this.mode.height} ${this.mode.count}${this.paused ? ' later' : ''}\n`;
+    if (!this.child) return Promise.resolve(); // the next start uses it
+    this.child.stdin.write(line);
+    if (this.paused) return Promise.resolve();
+    this.virtual = [];
+    this.immersive = false; // the helper put the main display back
+    this.vdStatus = 'starting';
+    this.vdDetail = undefined;
+    this.refresh();
+    return new Promise((resolve) => {
+      this.onReady?.();
+      this.onReady = resolve;
+      setTimeout(resolve, MODE_TIMEOUT_MS);
+    });
   }
 
   /** Move the cursor onto a display at normalised (u, v), v measured from the bottom. */
@@ -214,7 +255,8 @@ export class Displays {
     this.vdStatus = 'starting';
     this.vdDetail = undefined;
     this.refresh();
-    const child = spawn(this.opts.binary!, this.opts.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const size = ['--count', String(this.mode.count), '--width', String(this.mode.width), '--height', String(this.mode.height)];
+    const child = spawn(this.opts.binary!, [...size, ...this.opts.args], { stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;
     let buf = '';
     let lastErr = '';
@@ -258,11 +300,15 @@ export class Displays {
       case 'error':
         this.vdStatus = 'error';
         this.vdDetail = msg.message;
+        this.onReady?.();
+        this.onReady = null;
         break;
       case 'ready':
         this.virtual = msg.displays ?? [];
         this.vdStatus = 'ready';
         this.vdDetail = undefined;
+        this.onReady?.();
+        this.onReady = null;
         console.log(`[displays] virtual displays ready: ${this.virtual.map((d) => `${d.width}x${d.height}@${Math.round((d as HelperDisplay & { hz?: number }).hz ?? 0)}`).join(', ')}`);
         break;
       case 'released':

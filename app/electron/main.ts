@@ -2,7 +2,7 @@ import { app, BrowserWindow, crashReporter, desktopCapturer, globalShortcut, ipc
 import { createWriteStream, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { AppConfig, AppFolder, AppInfo, DisplaysState, HelperStatus, PanoramaPayload, Prefs, SetupState } from '../shared/types';
+import { CURVED_SIZE, type AppConfig, type AppFolder, type AppInfo, type DisplaysState, type HelperStatus, type PanoramaPayload, type Prefs, type SetupState, type VirtualMode } from '../shared/types';
 import { Displays } from './displays';
 import { HelperProcess } from './helper';
 import { createCrashLog, type CrashLog } from './log';
@@ -265,6 +265,14 @@ async function setImmersive(on: boolean, display = hostDisplay()) {
   win.setFullScreen(true);
 }
 
+/** A virtual-display size asked for by the page: null = the usual one, undefined = not a sensible one. */
+function virtualMode(m: unknown): VirtualMode | null | undefined {
+  if (m === null) return null;
+  const { width, height, count } = (m ?? {}) as Partial<VirtualMode>;
+  const ok = (v: unknown, lo: number, hi: number): v is number => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
+  return ok(width, 640, 7680) && ok(height, 480, 4320) && ok(count, 1, 4) ? { width, height, count } : undefined;
+}
+
 /** Run a display reconfiguration (e.g. 3D switch) with fullscreen paused around it. */
 async function withFullscreenPaused(fn: () => Promise<void>) {
   const was = win?.isFullScreen() ? fullscreenDisplayId : null;
@@ -478,6 +486,12 @@ async function main() {
       }
     });
   });
+  // The curved display (renderer/src/scene/spatial): the virtual display itself becomes 21:9 or 32:9.
+  ipcMain.on('displays:mode', (_e, mode: unknown) => {
+    const m = virtualMode(mode);
+    if (m === undefined || !displays?.modeDiffers(m)) return;
+    void withFullscreenPaused(() => displays!.setMode(m));
+  });
   ipcMain.on('glasses:dof', (_e, next: 3 | 6) => {
     if (next === dof) return;
     dof = next;
@@ -524,13 +538,13 @@ async function main() {
   createWindow(prefs.autoEnter === true);
 
   const vdCount = Number(process.env.VOW_VIRTUAL_DISPLAYS ?? settings.virtualDisplays ?? 2);
+  const curved = prefs.spatial?.on ? CURVED_SIZE[prefs.spatial.mode] : undefined;
   displays = new Displays({
     binary: vdCount > 0 && IS_MAC ? resolveBinary('viture-display-helper') : null,
     unavailable: IS_MAC ? undefined : 'virtual displays are macOS-only (screen mirroring works)',
+    mode: { count: vdCount, width: settings.virtualDisplayWidth ?? 1920, height: settings.virtualDisplayHeight ?? 1080 },
+    startMode: curved ? { ...curved, count: 1 } : null,
     args: [
-      '--count', String(vdCount),
-      '--width', String(settings.virtualDisplayWidth ?? 1920),
-      '--height', String(settings.virtualDisplayHeight ?? 1080),
       '--hidpi', settings.virtualDisplayHiDPI ? '1' : '0',
       // 50 Hz leaves display-bandwidth headroom for the glasses (the helper falls back further if needed).
       '--hz', String(settings.virtualDisplayHz ?? 50),
