@@ -284,6 +284,8 @@ export interface VowApi {
   enterImmersive(): void;
   /** Main tells the renderer to show the setup screen (e.g. after ⌃⌥Q). */
   onShowSetup(cb: () => void): () => void;
+  /** The Mode menu (macOS, ⌘1–⌘4): go into mode 1–4 (renderer/src/modes.ts). */
+  onMode(cb: (n: number) => void): () => void;
   loadPrefs(): Promise<Partial<Prefs> | null>;
   savePrefs(prefs: Prefs): Promise<void>;
   /** Pick a 3D model file (open dialog); null if cancelled. Remembered for lastModel(). */

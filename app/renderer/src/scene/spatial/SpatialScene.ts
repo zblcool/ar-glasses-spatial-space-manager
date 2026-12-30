@@ -96,7 +96,7 @@ export class SpatialScene {
     else {
       this.prefs.on = true;
       this.enter(preferred);
-      this.hooks.toast(`Curved display: ${MODE_NAMES[this.prefs.mode]} · ⇧W shape · L day / dusk · wheel on the scenery: immersion · W back`);
+      this.hooks.toast(`Curved display: ${MODE_NAMES[this.prefs.mode]} · ⇧W shape · L day / dusk · wheel on the scenery: immersion · W or ⇧1: back to the desktop`);
     }
     this.hooks.save();
     this.hooks.changed();
@@ -185,7 +185,13 @@ export class SpatialScene {
     const w = Math.max(0, t.t - t.widen) * SPRING;
     const k = 1 - (1 + w) * Math.exp(-w);
     this.aspect = k > 0.999 ? t.to : t.from + (t.to - t.from) * k;
-    if (t.clear === null && t.t >= CHANGE.clear && (this.pictureIsThere(s, t.displayId) || t.t > PATIENCE_S)) t.clear = t.t;
+    if (t.clear === null && t.t >= CHANGE.clear && (this.pictureIsThere(s, t.displayId) || t.t > PATIENCE_S)) {
+      t.clear = t.t;
+      // The display may have come in another shape than the one asked for (a computer that can't make it):
+      // on from here to that one's, not stretched to the shape asked for.
+      const to = this.targetAspect();
+      if (Math.abs(to / t.to - 1) > 0.005) Object.assign(t, { from: this.aspect, to, widen: t.t });
+    }
     const after = t.clear === null ? 0 : t.t - t.clear;
     const c = s.curved!;
     const u = c.material.userData;

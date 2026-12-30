@@ -6,7 +6,8 @@ the git log and in the README.
 
 ## 0.2.0 — 2026-12-21
 
-- W: a curved display, one screen wrapped round you by a mountain lake, after Vision Pro's Mac Virtual Display; Standard, Wide and Ultrawide.
+- One mode at a time: Desktop, Curved Display, Dozer Cab, Holo Room. Switch in the control center's top row, with ⇧1–⇧4 from any of them, or with ⌘1–⌘4 in the Mac's Mode menu.
+- W: a curved display, one screen wrapped round you by a mountain lake; Standard, Wide and Ultrawide.
 - The Holo Room (Y): a furnished hall above a valley, with trees, a pool and a fire, and a hologram table in it. Over the table: the live mine, in laser lines or as it is, or your 3D models.
 - On its table each kind of machine has its colour and a tag; a board counts the pit's work live (loads out, trucks in line), and a truck's road is drawn before it.
 - 3D models stand on a lit turntable there, can be cut open, and show the names of their parts.

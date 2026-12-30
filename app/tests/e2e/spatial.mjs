@@ -145,17 +145,20 @@ async function inBrowser(browser, url, r) {
     let arc = 0;
     let last = null;
     const up = new V(0, 1, 0).transformDirection(s.group.matrixWorld);
+    // (One radius for all three shapes, in heights of the display: its axis stands that far behind its middle,
+    // and you sit inside the curve, nearer than the axis, the further in the larger it is.)
+    const axis = s.content.localToWorld(new V(0, 0, s.radius));
     for (let i = 0; i < pos.count; i += 2) {
       const p = s.content.localToWorld(new V().fromBufferAttribute(pos, i));
       p.addScaledVector(up, s.layout.height / 2); // at mid-height
-      d.push(p.length());
+      d.push(Math.hypot(p.x - axis.x, p.z - axis.z));
       if (last) arc += p.distanceTo(last);
       last = p;
     }
-    return { min: Math.min(...d), max: Math.max(...d), want: s.layout.distance, arc, h: s.layout.height, deg: (arc / s.layout.distance) * (180 / Math.PI), facets: pos.count / 2 - 1 };
+    return { min: Math.min(...d), max: Math.max(...d), want: s.radius, perHeight: s.radius / s.layout.height, arc, h: s.layout.height, deg: (arc / s.radius) * (180 / Math.PI), facets: pos.count / 2 - 1 };
   });
-  r.check(Math.abs(shape.min - shape.want) < 1e-4 && Math.abs(shape.max - shape.want) < 1e-4, 'every part of it is equally far from the eyes', J(shape));
-  r.check(Math.abs(shape.arc / shape.h - 32 / 9) < 0.002 && shape.facets > 100, '32:9 along the curve, in facets of a degree', J(shape));
+  r.check(Math.abs(shape.min - shape.want) < 1e-4 && Math.abs(shape.max - shape.want) < 1e-4 && Math.abs(shape.perHeight - 2.76) < 0.01, 'every part of it on one circle, 2.76 heights round', J(shape));
+  r.check(Math.abs(shape.arc / shape.h - 32 / 9) < 0.002 && shape.facets >= Math.ceil(shape.deg - 1e-6) && Math.abs(shape.deg - 74) < 1, '32:9 along the curve (74° of it), in facets of a degree', J(shape));
 
   // ---- the controls, by mouse ----
   const open0 = await page.evaluate(() => window.__vow.spatial.display.curved.chrome.open);
@@ -176,7 +179,8 @@ async function inBrowser(browser, url, r) {
   const sizeBefore = s.size;
   await click(page, await at(page, 'menu'));
   await page.waitForFunction(() => window.__vow.spatial.display.curved.chrome.menuT === 1, null, { timeout: 15000 }).catch(() => {});
-  await click(page, await at(page, 'menu', [1 / 6, 0.5]));
+  // The menu drops down under the name, a row each: Standard, Wide, Ultrawide (SpatialChrome's CHROME.menu).
+  await click(page, await at(page, 'shapes', [0.5, 1 - (4 + 59 / 2) / (3 * 59 + 2 * 4)]));
   const std = await settled(page, 16 / 9);
   s = await state(page);
   r.check(std && s.mode === 'standard' && Math.abs(s.aspect - 16 / 9) < 0.001 && !s.menu && s.size === sizeBefore, 'Standard in the menu: rolls up to 16:9, as high as before', J(s));

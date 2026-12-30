@@ -409,8 +409,29 @@ async function main() {
   crashLog = createCrashLog(app.getPath('logs'), VERSION);
   watchProcesses(crashLog);
   console.log(`[main] Viture Open Walker ${VERSION} (Electron ${process.versions.electron}${app.isPackaged ? ', installed' : ''}); logging to ${logFile}; screen recording: ${screenPermission()}, accessibility: ${accessibilityTrusted()}, platform: ${process.platform}`);
-  // Windows/Linux would show Electron's default File/Edit/View menu bar (and Alt would focus it).
+  // Windows/Linux would show Electron's default File/Edit/View menu bar (and Alt would focus it). On a Mac the
+  // usual menus, and a Mode menu: the app's four modes, ⌘1–⌘4 (the same as ⇧1–⇧4 in the view, or the control
+  // center's top row).
   if (!IS_MAC) Menu.setApplicationMenu(null);
+  else {
+    const mode = (n: number, label: string): Electron.MenuItemConstructorOptions => ({
+      label,
+      accelerator: `CmdOrCtrl+${n}`,
+      click: () => win?.webContents.send('mode:set', n),
+    });
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        { role: 'appMenu' },
+        { role: 'editMenu' },
+        {
+          label: 'Mode',
+          submenu: [mode(1, 'Desktop'), mode(2, 'Curved Display'), mode(3, 'Dozer Cab'), mode(4, 'Holo Room')],
+        },
+        { role: 'viewMenu' },
+        { role: 'windowMenu' },
+      ]),
+    );
+  }
   const settings = (await readJson<Settings>(userFile('settings.json'))) ?? {};
   const saveSettings = (patch: Partial<Settings>) => {
     Object.assign(settings, patch);

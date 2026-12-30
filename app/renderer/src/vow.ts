@@ -54,6 +54,7 @@ const browserFallback: VowApi = {
   relaunch: () => location.reload(),
   enterImmersive: () => {},
   onShowSetup: () => () => {},
+  onMode: () => () => {},
   loadPrefs: async () => {
     try {
       return JSON.parse(localStorage.getItem('vow.prefs') ?? 'null');

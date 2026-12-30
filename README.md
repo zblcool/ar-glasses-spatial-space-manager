@@ -217,7 +217,7 @@ cd app
 npx playwright install chromium   # once (Playwright itself is a dev dependency)
 npm run test:e2e                  # starts Vite, runs everything, stops Vite (about 150 min, 578 checks)
 npm run test:e2e -- spatial       # one part: spatial · keys · journey · haul
-npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · excavator · hydraulics · statics · weighing · monitor · bucket · earth · grade · face · shift · loading · trench · batter · exrules · exfeel · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · room · review · hung · perf · stage · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
+npm run test:e2e -- pad site      # or journey sections: rules · realism · drills · excavator · hydraulics · statics · weighing · monitor · bucket · earth · grade · face · shift · loading · trench · batter · exrules · exfeel · walkaround · aar · trainees · quiz · scenario · live · workspace · android · product · room · review · hung · perf · stage · modes · truck · mix · pad · assess · tipped · site · menu · tour · haulreset
 VOW_HAUL_CYCLES=1 npm run test:e2e -- haul   # one load instead of three
 ```
 
@@ -324,15 +324,34 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 
 ## Controls
 
+### Modes: one at a time
+
+The app has four modes. Each is a world of its own: going into one puts away what the one before had out, so they never get in each other's way, and each runs as it does on its own.
+
+| Mode | What it is | From anywhere | Its own key |
+|---|---|---|---|
+| **Desktop** | your computer's screens round you, over the panorama (or the dark) | **⇧1** | (the others' keys again) |
+| **Curved Display** | one screen wrapped round you by a mountain lake | **⇧2** | **W** · again: the desktop |
+| **Dozer Cab** | the mine simulator: dozer, articulated truck, excavator, training and assessment | **⇧3** | **B** · again: the desktop |
+| **Holo Room** | a hall with the live mine (or 3D models) on a hologram table | **⇧4** | **Y** · again: the desktop |
+
+- **The control center** (**C** or **Space**; **Tab** in the Dozer Cab) has the four across its top, each with its number: the one you are in is lit blue, and a click on another goes there.
+- **⇧1–⇧4** work in every mode: on the desktop, on the curved display, in the hall, parked or driving in the cab. They go by the key's place, so any keyboard layout.
+- **On a Mac** the menu bar has a **Mode** menu with the same four: **⌘1–⌘4**.
+- Leaving a mode: the Dozer Cab stops (its clock, its sound and its keys) and gives the screens back; the Holo Room draws its screens up and closes; the Curved Display lays its screen back flat, where it was. Going from one to another (the cab straight to the curved display, say) does both at once. The mode you were in is the one you start in next time.
+- **Desktop Sky** in the control center is the desktop's own background: the panorama or the dark. It is kept while you are in another mode, for when you come back. (In `prefs.json`: `skybox` is `'panorama'` or `'off'` on the desktop, `'dozer'` in the Dozer Cab, `'room'` in the Holo Room; the curved display is `spatial.on`.)
+- Where it lives: `renderer/src/modes.ts` (the four), `setMode()` in `renderer/src/main.ts` (going from one to another), the top row in `ui/ControlCenter.ts`, the menu in `electron/main.ts`. Tested by the journey section `modes`.
+
 | Input | Action |
 |---|---|
-| **C** / **Space** | control center (anchor mode, recenter, 3D, 6DoF, scenery, scene, grid, cinema, see-through, 3D model, explode, open model, hands, hand camera, hand aim, debug, resolution) · in the Dozer Cab: **Tab** |
+| **⇧1** · **⇧2** · **⇧3** · **⇧4** | the mode: Desktop · Curved Display · Dozer Cab · Holo Room (above) |
+| **C** / **Space** | control center (the modes; anchor mode, recenter, 3D, 6DoF, scenery, desktop sky, grid, cinema, see-through, 3D model, explode, open model, hands, hand camera, hand aim, debug, resolution) · in the Dozer Cab: **Tab** |
 | **T** | Cinema on/off (selected screen, or the one you look at) |
-| **W** / **⇧W** | [Curved display](#curved-display-after-visionos): one screen wrapped round you by a mountain lake · Standard → Wide → Ultrawide |
+| **W** / **⇧W** | [Curved display](#curved-display): one screen wrapped round you by a mountain lake · Standard → Wide → Ultrawide · **W** again: the desktop |
 | **L** | Curved display: day / dusk · wheel on the scenery: more or less of it (immersion) |
 | **V** | See-through: camera → outlines only → off |
-| **B** | Dozer Cab: sit in a dozer at an open-pit mine · **B** again: back to the panorama |
-| **Y** (outside the Dozer Cab) | Holo Room: the live mine, or 3D models, over a hologram table · **Y** again: back to the panorama. Its keys: **U** laser / as it is · **Q** mine / 3D models · **Tab** next machine · **G** whole pit · **T** the board (**⇧T** its next page) · **⇧G** play a run back · **Space** hold time · **X** draw · **⇧Q** your screens · **W A S D** walk · **N** day / dusk · **E** projection |
+| **B** | Dozer Cab: sit in a dozer at an open-pit mine · **B** again: back to the desktop |
+| **Y** (outside the Dozer Cab) | Holo Room: the live mine, or 3D models, over a hologram table · **Y** again: back to the desktop. Its keys: **U** laser / as it is · **Q** mine / 3D models · **Tab** next machine · **G** whole pit · **T** the board (**⇧T** its next page) · **⇧G** play a run back · **Space** hold time · **X** draw · **⇧Q** your screens · **W A S D** walk · **N** day / dusk · **E** projection |
 | **Enter** (in the Dozer Cab) | drive the dozer: **W/S** go · **A/D** steer · **↑↓** blade · **←→** tilt · **Q/E** gear · **⌫** back to the start · **N** sound · **Esc** park (or a gamepad) |
 | **Tab** · **⇧R** (in the Dozer Cab) | control center · recenter (C, Space and R are the machine's there, parked or driving) |
 | **U** (in the Dozer Cab) | next view: cab → chase → sand table · **Z / ⇧Z** zoom out / in · **I / K** seat or height · **J / L** round |
@@ -378,11 +397,11 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 - To get **far and huge**, a screen has to be both farther and bigger (size limit 40 m). **Cinema** does that in one step:
 - **Cinema** (**T** or the control-center tile) flies the selected screen, or the one you look at, to 30 m in front of you. It sizes it to fill about 85 % of the view's width (or 75 % of its height) and stands it just above the floor, so you look up at it a little. The scenery dims to about 40 %. **T** again flies it back to where it was.
 - **What sells the distance:** in 3D (SBS) mode, the stereo disparity at 30 m is almost zero, and your eyes read that directly. In 2D, the cues are the grid floor and each screen's footprint on it, birds and motes passing in front of it, and parallax in 6DoF.
-- **Scene** (control-center tile) cycles the background: **Panorama → Dozer Cab → Holo Room → Off**. Off is a black background with just the grid and the screens, the clearest way to judge the depth effect. It's saved as `skybox: 'panorama' | 'dozer' | 'room' | 'off'` in `prefs.json`.
+- **Desktop Sky** (control-center tile) changes the desktop's background: **Panorama ↔ Off**. Off is a black background with just the grid and the screens, the clearest way to judge the depth effect. The Dozer Cab and the Holo Room are modes of their own (*Modes*, above).
 
 ### Holo Room (the mine or 3D models on a hologram table)
 
-**Y** (outside the Dozer Cab), or the **Holo Room** tile, puts you in a hall above an alpine valley: a stone wall with two chairs before its fire, timber fins, a library behind you, a terrace with a long pool beyond the glass, and in the middle a sunken well with a projector table. Over the table floats the mine from the Dozer Cab, live: the same trucks, excavator, loader and dozer at the same work, drawn small as a hologram. The desktop screens are put away meanwhile, unless you let them down there (**⇧Q**, below).
+**Y** (outside the Dozer Cab), **⇧4**, or **Holo Room** in the control center's top row, puts you in a hall above an alpine valley: a stone wall with two chairs before its fire, timber fins, a library behind you, a terrace with a long pool beyond the glass, and in the middle a sunken well with a projector table. Over the table floats the mine from the Dozer Cab, live: the same trucks, excavator, loader and dozer at the same work, drawn small as a hologram. The desktop screens are put away meanwhile, unless you let them down there (**⇧Q**, below).
 
 - **Drag** the hologram to turn and tilt it (**⌥ drag** slides the ground under the disc), **wheel** to come closer or go back. Each machine has a tag with what it is doing and its speed; the trucks' tags show how full they are. **Click** a machine or its tag, or press **Tab**, to stay with it; **G** goes back to the whole pit (**G** once more: its first height and tilt).
 - **The board** beside the hologram shows the pit's work, live: loads and tonnes taken out since the pit started running, trucks in line for the excavator and how long the first has waited, the share of the time the excavator has been loading, the haul road as a strip with every truck on it, and a line for each machine. Point at a line to mark that machine on the hologram, click it to stay with it. Every number is counted in the simulation. **T** puts it away or back.
@@ -405,23 +424,23 @@ Either way, the image is downscaled to 8192 px wide, and its centre faces forwar
 
 The hall isn't lit live: `tools/holoroom` models it in Blender and bakes the light of the sky (dusk and day), the lamps, the fire and the projection into separate light maps, which the app mixes as the projection comes up and the lamps go down, and as the flames rise and fall. The plants are lit by what a white ball in their place receives in the same bake. Its reflections are taken from the room as it is lit at that moment. The picture is computed in high dynamic range with bloom and a film response (`scene/room/RoomPass.ts`). How it was made and checked, block by block: [docs/HOLOROOM.md](docs/HOLOROOM.md). What it costs and how it is kept quick: *Smoothness and recovery*.
 
-### Curved display (after visionOS)
+### Curved display
 
 ![The ultrawide at dusk](docs/spatial/ultrawide-dusk.jpg)
 
-**W** (or the control center's **Curved** tile) puts one screen round you, as Apple Vision Pro's Mac Virtual Display does, in a lake environment of its own. The other screens are put away; **W**, or the ✕, brings everything back where it was.
+**W**, **⇧2**, or **Curved Display** in the control center's top row puts one screen round you, in a lake environment of its own. The other screens are put away; **W**, **⇧1** or the ✕ brings everything back where it was.
 
 - **Three shapes:** **Standard** 16:9, **Wide** 21:9 and **Ultrawide** 32:9. On a Mac the virtual display itself is remade at that size (2560, 3360 or 5120 × 1440 points), so the ultrawide is a real 32:9 desktop. If the Mac can't make one that large, the helper falls back in the same proportions, and the display is shown in the shape it got, never stretched. Windows and Linux have no virtual displays, so there one of your screens is curved as it is.
-- **The curve** is a cylinder with its axis through you: every part of the display is equally far from your eyes, so the ends are as sharp and as large as the middle.
-- **Controls** where visionOS has them: the **bar** under the display moves it round you, the **dot** beside it opens into ✕, a **lower corner** shows a curved handle that resizes it, and its **name** above opens the shape menu. Pushed away (**⌥ wheel**, **, .**), it keeps its size to the eye.
-- **The environment** goes all round, by day or at dusk (**L**), with moving water and a stone beach that the display lights up. The wheel over the scenery turns it up and down like the Digital Crown; what it doesn't cover is black, which on the glasses is your room.
+- **The curve** is a piece of a cylinder 2.76 display-heights in radius, the same for all three shapes (an ultrawide is 74° of it), drawn in facets of a degree. You sit inside the curve, nearer than its axis: the ends turn towards you, so they stay as sharp as the middle.
+- **Controls**: the **bar** under the display moves it round you, the **dot** beside it opens into ✕, a **lower corner** shows a curved handle that resizes it, and its **name** above opens the shape menu. Pushed away (**⌥ wheel**, **, .**), it keeps its size to the eye.
+- **The environment** goes all round, by day or at dusk (**L**), with moving water and a stone beach that the display lights up. The wheel over the scenery turns it up and down; what it doesn't cover is black, which on the glasses is your room.
 - In a browser, with no computer to show, a drawn desktop stands in.
 
-What is Apple's published figure, what is an estimate and how each was arrived at: [docs/spatial/README.md](docs/spatial/README.md).
+Which figures are measured, which estimated, and how each was arrived at: [docs/spatial/README.md](docs/spatial/README.md).
 
 ### Dozer Cab (open-pit mine)
 
-**B**, or the **Scene** tile, puts you in the operator's seat of a crawler dozer on a working bench of an open-pit mine on a clear morning. Turn your head to look round the cab and out over the pit. The desktop screens are put away while you're in the mine (their captures stop, which saves the work of drawing them); they come back with **B**. The control center still opens as usual. Press **Enter** (or move a gamepad stick) to take the controls and drive it anywhere in the pit. Press **U** to watch from behind the dozer, or to see the mine as a sand table in front of you.
+**B**, **⇧3**, or **Dozer Cab** in the control center's top row, puts you in the operator's seat of a crawler dozer on a working bench of an open-pit mine on a clear morning. Turn your head to look round the cab and out over the pit. The desktop screens are put away while you're in the mine (their captures stop, which saves the work of drawing them); they come back with **B** or **⇧1**. The control center still opens as usual. Press **Enter** (or move a gamepad stick) to take the controls and drive it anywhere in the pit. Press **U** to watch from behind the dozer, or to see the mine as a sand table in front of you.
 
 **Training menu (T, gamepad B).** A glass card straight ahead lists everything to train on: **Free driving**, the four dozer drills (each with what it asks), the **haul drill** in the articulated truck, the **theory quiz** of the machine you're in, an **assessed run** and the **guided tour**. **↑ ↓** (or **W S**, the d-pad, the left stick) choose. **Enter**, **T**, **E** or **Space** (pad **A** or **B**) start the one chosen. **Esc** or **⌫** (pad **Back**) close the menu. It opens on what comes next: the theory quiz while the trainee in the seat has the theory still to do, else the next dozer drill, or the haul drill in the truck. So **T T** starts it, and **B B** on a gamepad. Choosing a dozer drill from the truck, or the haul drill from the dozer, takes you across to that machine. It opens only at a standstill. While it is open the machine stands still and the keys that choose don't drive. On an imported site the drills are dimmed (they are in the built-in pit); choosing one says so.
 

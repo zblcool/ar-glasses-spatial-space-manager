@@ -318,7 +318,7 @@ export class SpatialChrome {
         if (seen <= 0) continue;
         g.fillStyle = g.strokeStyle = ink;
         g.globalAlpha = seen;
-        fitText(g, 'Mac Virtual Display', N.text, 0.5, 158);
+        fitText(g, 'Virtual Display', N.text, 0.5, 158);
         // The chevron: › shut, ⌄ open.
         g.globalAlpha = seen * 0.6;
         g.lineWidth = 1.7;

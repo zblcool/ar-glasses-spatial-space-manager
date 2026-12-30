@@ -58,6 +58,7 @@ import { perf } from './perf.mjs';
 import { workspace } from './workspace.mjs';
 import { android } from './android.mjs';
 import { product } from './product.mjs';
+import { modes } from './modes.mjs';
 
 // Page conditions, as expressions.
 const machineIs = (m) => (m === 'truck' ? inTruck : inDozer);
@@ -106,6 +107,8 @@ export const SECTIONS = {
   hung,
   perf,
   stage,
+  // The four modes and the switch between them: modes.mjs.
+  modes,
   async truck(page, r) {
     await pressUntil(page, 'm', machineIs('truck'));
     let s = await state(page);

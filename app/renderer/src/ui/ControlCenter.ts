@@ -1,14 +1,19 @@
 import { Camera, CanvasTexture, Mesh, MeshBasicMaterial, PlaneGeometry, Vector2, Vector3 } from 'three';
 import type { Prefs } from '../../../shared/types';
+import { type AppMode, MODES } from '../modes';
 import { canvasTexture, drawIcon, glassCard, makeCanvas, roundRect, UI_FONT, type IconName } from './canvasKit';
 
 const W = 1560;
-const H = 1000;
+const H = 1190;
+/** The modes' row, under the clock: where it starts and how tall its cards are. */
+const MODE_Y = 206;
+const MODE_H = 156;
 /** Panel width in metres and distance in front of the user when opened. */
 const PANEL_W = 1.3;
 const PANEL_DIST = 1.7;
 
 export type ControlAction =
+  | { kind: 'mode'; mode: AppMode }
   | { kind: 'anchor'; anchor: Prefs['anchor'] }
   | { kind: 'recenter' }
   | { kind: 'stereo' }
@@ -33,6 +38,9 @@ export type ControlAction =
   | { kind: 'close' };
 
 export interface ControlState {
+  /** The mode now (one world at a time), and the desktop's own sky. */
+  mode: AppMode;
+  deskSky: 'panorama' | 'off';
   anchor: Prefs['anchor'];
   stereo: boolean;
   /** Stereo is being shown on the glasses (vs. a preview on a normal screen). */
@@ -82,12 +90,16 @@ interface Button {
   on?: boolean;
   /** Row style (icon + label in a list) vs. tile style (icon above label). */
   row?: boolean;
+  /** A mode's card in the top row: its number (⇧ and it). */
+  mode?: number;
 }
 
 /**
  * Viture-style control center: a glass panel that opens in front of the user,
- * with anchor modes, recenter, 3D, 6DoF, scenery, grid, cinema, see-through,
- * the 3D model (show, explode, open a file), hands and debug toggles.
+ * with the app's four modes across the top (Desktop, Curved Display, Dozer Cab,
+ * Holo Room: one at a time), then anchor modes, recenter, 3D, 6DoF, scenery,
+ * sky, grid, cinema, see-through, the 3D model (show, explode, open a file),
+ * hands and debug toggles.
  * Drawn into a canvas; clicks are resolved from the ray hit's UV.
  */
 export class ControlCenter {
@@ -179,7 +191,7 @@ export class ControlCenter {
 
   private layoutButtons(s: ControlState): Button[] {
     const pad = 40;
-    const top = 210;
+    const top = MODE_Y + MODE_H + 30;
     const colW = 380;
     const rowH = 118;
     const gx = pad + colW + 26;
@@ -192,7 +204,21 @@ export class ControlCenter {
       ['smooth', 'Smooth Follow', 'follow'],
       ['spatial', 'Spatial Anchor', 'anchor'],
     ];
-    const b: Button[] = anchors.map(([anchor, label, icon], i) => ({
+    // The modes, across the top: the one you are in lit.
+    const mw = (W - 2 * pad - 3 * 22) / 4;
+    const b: Button[] = MODES.map((m, i) => ({
+      x: pad + i * (mw + 22),
+      y: MODE_Y,
+      w: mw,
+      h: MODE_H,
+      label: m.name,
+      sub: m.id === 'curved' && s.spatial ? `${s.spatialLine} · by a lake` : m.line,
+      icon: m.icon,
+      mode: m.n,
+      on: s.mode === m.id,
+      action: { kind: 'mode', mode: m.id },
+    }));
+    b.push(...anchors.map(([anchor, label, icon], i) => ({
       x: pad + 14,
       y: top + 14 + i * (rowH + 12),
       w: colW - 28,
@@ -201,18 +227,18 @@ export class ControlCenter {
       icon,
       row: true,
       on: s.anchor === anchor,
-      action: { kind: 'anchor', anchor },
-    }));
+      action: { kind: 'anchor', anchor } as ControlAction,
+    })));
     const tiles: Array<[string, string | undefined, IconName, ControlAction, boolean]> = [
       ['Recenter', undefined, 'recenter', { kind: 'recenter' }, false],
       ['3D', s.stereo ? (s.stereoOnGlasses ? 'On (glasses)' : 'Preview') : 'Off', 'stereo', { kind: 'stereo' }, s.stereo],
       ['6DoF', s.dof === 6 ? 'On' : 'Off (3DoF)', 'dof', { kind: 'dof' }, s.dof === 6],
       ['Scenery', s.ambient ? 'Animated' : 'Still', 'ambient', { kind: 'ambient' }, s.ambient],
-      ['Scene', { panorama: 'Panorama', dozer: 'Dozer Cab', room: 'Holo Room', off: 'Off' }[s.skybox], s.skybox === 'dozer' ? 'dozer' : 'sky', { kind: 'skybox' }, s.skybox !== 'off'],
+      // (The desktop's sky: the other modes are worlds of their own.)
+      ['Desktop Sky', s.deskSky === 'panorama' ? 'Panorama' : 'Off', 'sky', { kind: 'skybox' }, s.deskSky === 'panorama'],
       ['Grid', s.grid ? 'On' : 'Off', 'grid', { kind: 'grid' }, s.grid],
       // (The hall has room for the screens, not for a cinema: its button is theirs there.)
       s.skybox === 'room' ? ['Screens', s.roomScreens ? 'In the hall' : 'Drawn up', 'display', { kind: 'roomScreens' }, s.roomScreens] : ['Cinema', s.cinema ? 'On' : 'Off', 'cinema', { kind: 'cinema' }, s.cinema],
-      ['Curved', s.spatialLine, 'curved', { kind: 'spatial' }, s.spatial],
       ['See-through', s.seeThroughLine, 'eye', { kind: 'seeThrough' }, s.seeThrough],
       ['3D Model', s.modelLine, 'cube', { kind: 'model' }, s.model],
       ['Explode', s.explode ? 'Apart' : 'Assembled', 'explode', { kind: 'explode' }, s.explode],
@@ -222,7 +248,6 @@ export class ControlCenter {
       ['Hand Aim', s.handAim === 'gaze' ? 'Look + pinch' : 'Fingertip', s.handAim === 'gaze' ? 'eye' : 'hand', { kind: 'handAim' }, false],
       ['Debug', s.debug ? 'Shown' : 'Hidden', 'debug', { kind: 'debug' }, s.debug],
       ['Resolution', s.autoRes ? `Auto · ${Math.round(s.resScale * 100)} %${s.detailLine}` : 'Full', 'display', { kind: 'autoRes' }, s.autoRes],
-      ['Holo Room', s.skybox === 'room' ? 'On' : 'Off', 'holo', { kind: 'room' }, s.skybox === 'room'],
       ['Close', undefined, 'close', { kind: 'close' }, false],
     ];
     tiles.forEach(([label, sub, icon, action, on], i) => {
@@ -266,12 +291,22 @@ export class ControlCenter {
       g.fillText(`${pct}%${this.battery.charging ? ' ⚡︎' : ''}`, bx + 70, by + 26);
     }
 
+    // The modes' row: its heading over it on the right ("one at a time" and the keys).
+    g.font = `400 26px ${UI_FONT}`;
+    g.fillStyle = 'rgba(255,255,255,0.6)';
+    g.textAlign = 'right';
+    g.fillText('Mode · one at a time · ⇧1–⇧4', W - 48, MODE_Y - 18);
+    g.textAlign = 'left';
     // Anchor-mode card (left column).
-    const a0 = this.buttons[0];
+    const a0 = this.buttons[MODES.length];
     glassCard(g, a0.x - 14, a0.y - 14, a0.w + 28, 3 * a0.h + 2 * 12 + 28, 36, 0.35);
 
     for (const b of this.buttons) {
       const hover = b === this.hovered;
+      if (b.mode) {
+        this.drawMode(g, b, hover);
+        continue;
+      }
       if (!b.row) glassCard(g, b.x, b.y, b.w, b.h, 32, hover ? 0.75 : 0.42);
       else if (hover) {
         roundRect(g, b.x, b.y, b.w, b.h, 26);
@@ -303,4 +338,65 @@ export class ControlCenter {
     }
     (this.mesh.material.map as CanvasTexture).needsUpdate = true;
   }
+
+  /** A mode's card: the icon on the left, its name and line, its key in the corner; the one you are in lit blue. */
+  private drawMode(g: CanvasRenderingContext2D, b: Button, hover: boolean): void {
+    glassCard(g, b.x, b.y, b.w, b.h, 34, hover ? 0.78 : b.on ? 0.6 : 0.4);
+    if (b.on) {
+      roundRect(g, b.x + 2, b.y + 2, b.w - 4, b.h - 4, 32);
+      g.fillStyle = 'rgba(47,124,246,0.32)';
+      g.fill();
+      g.strokeStyle = '#5b9bff';
+      g.lineWidth = 4;
+      g.stroke();
+    }
+    const r = 36;
+    const cx = b.x + 22 + r;
+    const cy = b.y + b.h / 2 - 10;
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fillStyle = b.on ? '#2f7cf6' : 'rgba(255,255,255,0.22)';
+    g.fill();
+    drawIcon(g, b.icon, cx - r * 0.6, cy - r * 0.6, r * 1.2, '#fff');
+    const tx = cx + r + 18;
+    const room = b.x + b.w - 16 - tx;
+    g.textAlign = 'left';
+    g.fillStyle = '#fff';
+    // The name as large as it goes beside its key (at most 32 px).
+    let size = 32;
+    do g.font = `600 ${size}px ${UI_FONT}`;
+    while (g.measureText(b.label).width > room - 62 && --size > 22);
+    g.fillText(b.label, tx, cy + 2, room - 62);
+    // What it is, under the name, in up to two lines.
+    g.font = `400 22px ${UI_FONT}`;
+    g.fillStyle = 'rgba(255,255,255,0.7)';
+    const lines = wrap(g, b.sub ?? '', room);
+    lines.slice(0, 2).forEach((l, i) => g.fillText(l, tx, cy + 34 + i * 26, room));
+    // Its key, top right: white on the one you are in.
+    const key = `⇧${b.mode}`;
+    g.font = `600 22px ${UI_FONT}`;
+    const kw = g.measureText(key).width + 18;
+    roundRect(g, b.x + b.w - 16 - kw, b.y + 14, kw, 32, 9);
+    g.fillStyle = b.on ? '#fff' : 'rgba(255,255,255,0.16)';
+    g.fill();
+    g.fillStyle = b.on ? '#1d5fd0' : '#fff';
+    g.textAlign = 'center';
+    g.fillText(key, b.x + b.w - 16 - kw / 2, b.y + 38);
+    g.textAlign = 'left';
+  }
+}
+
+/** Words into lines no wider than w (in the context's font). */
+function wrap(g: CanvasRenderingContext2D, text: string, w: number): string[] {
+  const out: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    const next = line ? `${line} ${word}` : word;
+    if (line && g.measureText(next).width > w) {
+      out.push(line);
+      line = word;
+    } else line = next;
+  }
+  if (line) out.push(line);
+  return out;
 }

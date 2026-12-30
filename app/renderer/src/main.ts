@@ -30,6 +30,7 @@ import { Hud } from './ui/Hud';
 import { Overlay } from './ui/Overlay';
 import { Setup } from './ui/Setup';
 import { appStore, reportErrors, vow } from './vow';
+import { type AppMode, MODE_KEYS, modeByNumber, modeInfo } from './modes';
 
 const HANDS_GAZE_TOAST = 'Hands: look at something (the ring is your aim) and pinch or tap anywhere to click · keep pinching and move the hand (or the head) to drag · Hand Aim: fingertip instead';
 const HANDS_FINGER_TOAST = 'Hands: the dot is your index fingertip · tap (a quick dip of the finger) to click, keep it down to drag · a pinch works too · holding a screen, push / pull to move it back / in';
@@ -128,6 +129,10 @@ async function boot() {
   /** The curved display and its lake, made once the screens are there. */
   let spatial: SpatialScene | null = null;
   let before: Prefs['skybox'] = 'panorama';
+  /** The desktop's own sky (the panorama, or the dark), to come back to from the other modes. */
+  let deskSky: 'panorama' | 'off' = prefs.skybox === 'off' ? 'off' : 'panorama';
+  /** The mode now (modes.ts): one world at a time. */
+  const modeNow = (): AppMode => (prefs.spatial?.on ? 'curved' : prefs.skybox === 'dozer' ? 'mine' : prefs.skybox === 'room' ? 'room' : 'desktop');
   function applyBackground() {
     const see = prefs.seeThrough && seeState === 'on';
     const lake = !!prefs.spatial?.on;
@@ -192,7 +197,7 @@ async function boot() {
       .catch((err) => {
         console.error(err);
         overlay.toast(`Holo Room failed to open: ${err}`);
-        prefs.skybox = 'panorama';
+        prefs.skybox = deskSky;
         applyBackground();
         savePrefs();
         pushControlState();
@@ -236,12 +241,12 @@ async function boot() {
         // Its shaders compiled now, in the background, not on first sight of each machine or drill.
         // (In the Holo Room the table's come first: `ready` above.)
         if (prefs.skybox !== 'room') compileCab(new Slices(12));
-        if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · T: training menu · M: the truck · B: panorama');
+        if (prefs.skybox === 'dozer') overlay.toast('Dozer Cab: look around · Enter (or a gamepad stick) to drive · T: training menu · M: the truck · ⇧1 (or B): back to the desktop');
       })
       .catch((err) => {
         console.error(err);
         overlay.toast(`The mine failed to build: ${err}`);
-        prefs.skybox = 'panorama';
+        prefs.skybox = deskSky;
         applyBackground();
         savePrefs();
         pushControlState();
@@ -278,7 +283,7 @@ async function boot() {
   await screens.init();
   scene.add(screens.workspace);
   prefs.spatial = { ...DEFAULT_SPATIAL, ...prefs.spatial };
-  if (prefs.skybox === 'dozer') prefs.spatial.on = false; // one world at a time
+  if (prefs.skybox === 'dozer' || prefs.skybox === 'room') prefs.spatial.on = false; // one world at a time
   spatial = new SpatialScene(scene, renderer, screens, prefs.spatial, {
     toast: (m) => overlay.toast(m),
     save: savePrefs,
@@ -291,9 +296,14 @@ async function boot() {
   const toggleSpatial = () => {
     if (!spatial) return;
     if (!spatial.on) {
-      if (prefs.skybox === 'dozer') {
-        prefs.skybox = 'panorama';
+      if (prefs.skybox === 'dozer' || prefs.skybox === 'room') {
+        // Out of the cab or the hall first, now rather than next frame: the curve takes a screen from where it
+        // is round the viewer, not from the hall's places or put away.
+        prefs.skybox = deskSky;
+        applyBackground();
         mine?.setShown(false);
+        holo?.setShown(false, null);
+        screens.setPlace(null);
         screens.setSuspended(false);
       }
       if (cinema) {
@@ -398,6 +408,8 @@ async function boot() {
       skybox: prefs.skybox,
       grid: prefs.grid,
       cinema: !!cinema,
+      mode: modeNow(),
+      deskSky,
       spatial: !!prefs.spatial?.on,
       spatialLine: prefs.spatial?.on ? MODE_NAMES[prefs.spatial.mode] : 'Off',
       roomScreens: !!holo?.hung.up,
@@ -432,8 +444,44 @@ async function boot() {
     followYaw = 0;
     overlay.toast('Recentered');
   };
+  /**
+   * Into a mode (modes.ts), out of the one before: the curved display gives its screen back, the cab and the hall
+   * put their worlds away (the frame then hides and stops what each had running). The same from the control
+   * center's top row, ⇧1–⇧4, the Mac's Mode menu, and the keys that have always toggled each (W, B, Y).
+   */
+  function setMode(m: AppMode) {
+    const was = modeNow();
+    if (m === was) {
+      overlay.toast(`${modeInfo(m).name} already · ${MODE_KEYS}`);
+      return;
+    }
+    if (was === 'curved') toggleSpatial(); // the screen back where it was, flat
+    if (m === 'curved') toggleSpatial(); // (out of the cab or the hall first: toggleSpatial)
+    else if (m === 'mine' || m === 'room') {
+      leaveCinema();
+      prefs.skybox = m === 'mine' ? 'dozer' : 'room';
+    } else prefs.skybox = deskSky;
+    applyBackground();
+    savePrefs();
+    // (The curved display, the hall and a mine still being built say their own.)
+    if (m === 'desktop') overlay.toast(`Desktop: your screens · ${MODE_KEYS}`);
+    else if (m === 'mine' && mine) overlay.toast('Dozer Cab · Tab: the control center · ⇧1 (or B): back to the desktop');
+  }
+  /** A mode's own key (W, B, Y): into it, or out of it to the desktop. */
+  const toggleMode = (m: AppMode) => setMode(modeNow() === m ? 'desktop' : m);
+  vow.onMode((n) => {
+    const m = modeByNumber(n);
+    if (m) {
+      setMode(m);
+      pushControlState();
+    }
+  });
+
   const controlAction = (a: ControlAction) => {
     switch (a.kind) {
+      case 'mode':
+        setMode(a.mode);
+        break;
       case 'anchor':
         setAnchor(a.anchor);
         break;
@@ -487,24 +535,22 @@ async function boot() {
         }
         break;
       case 'spatial':
-        toggleSpatial();
+        toggleMode('curved');
         break;
       case 'skybox':
-        if (spatial?.on) toggleSpatial();
-        prefs.skybox = ({ panorama: 'dozer', dozer: 'room', room: 'off', off: 'panorama' } as const)[prefs.skybox];
-        applyBackground();
+        // The desktop's sky: the panorama or the dark (from another mode: kept for when you are back).
+        deskSky = deskSky === 'panorama' ? 'off' : 'panorama';
+        if (modeNow() === 'desktop') {
+          prefs.skybox = deskSky;
+          applyBackground();
+        } else overlay.toast(`The desktop's sky: ${deskSky === 'panorama' ? 'the panorama' : 'off (dark)'}, when you are back there · ⇧1`);
         savePrefs();
         break;
       case 'dozer':
-        if (spatial?.on) toggleSpatial();
-        prefs.skybox = prefs.skybox === 'dozer' ? 'panorama' : 'dozer';
-        applyBackground();
-        savePrefs();
+        toggleMode('mine');
         break;
       case 'room':
-        prefs.skybox = prefs.skybox === 'room' ? 'panorama' : 'room';
-        applyBackground();
-        savePrefs();
+        toggleMode('room');
         break;
       case 'grid':
         prefs.grid = !prefs.grid;
@@ -575,8 +621,13 @@ async function boot() {
     controlAction,
     toggleStereo,
     toggleCinema: () => toggleCinema(),
-    toggleSpatial,
-    cycleSpatial: () => (spatial?.on ? spatial.cycle() : toggleSpatial()),
+    setMode: (n) => {
+      const m = modeByNumber(n);
+      if (m) setMode(m);
+      if (controlCenter.open) pushControlState();
+    },
+    toggleSpatial: () => toggleMode('curved'),
+    cycleSpatial: () => (spatial?.on ? spatial.cycle() : setMode('curved')),
     toggleSpatialLight: () => spatial?.on && spatial.toggleLight(),
     pressSpatial: (part, uv) => spatial?.press(part, uv),
     closeSpatialMenu: () => spatial?.closeMenu() ?? false,
@@ -941,7 +992,7 @@ async function boot() {
 
   (window as unknown as { __vowReady?: boolean }).__vowReady = true;
   // Dev-only handle for scripted UI tests (project screens to pixels, etc.).
-  if (import.meta.env.DEV) Object.assign(window, { __vow: { autoRes, timer, renderer, screens, camera, controlCenter, spatial, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; }, get holo() { return holo; } } });
+  if (import.meta.env.DEV) Object.assign(window, { __vow: { autoRes, timer, renderer, screens, camera, controlCenter, spatial, interaction, hands, passthrough, gallery, mock, replayPanel, trainingPanel, get mine() { return mine; }, get holo() { return holo; }, get mode() { return modeNow(); }, setMode, prefs } });
 }
 
 function setAnisotropy(tex: Texture, n: number) {

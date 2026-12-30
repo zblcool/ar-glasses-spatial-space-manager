@@ -10,6 +10,7 @@ import { anglesFromDirection, VirtualScreen } from '../screens/VirtualScreen';
 import type { ControlAction, ControlCenter } from '../ui/ControlCenter';
 import type { Cursor3D } from '../ui/Cursor3D';
 import { KEY_EXIT, KEY_RETURN } from '../platform';
+import { MODE_KEYS } from '../modes';
 
 type Drag =
   | { kind: 'look'; x: number; y: number }
@@ -67,6 +68,8 @@ export interface InteractionHooks {
   controlAction(action: ControlAction): void;
   toggleStereo(): void;
   toggleCinema(): void;
+  /** Into the app's mode with this number (modes.ts: 1 Desktop · 2 Curved Display · 3 Dozer Cab · 4 Holo Room). */
+  setMode(n: number): void;
   /** The curved display scene: on / off, the next shape, day / dusk, a click on one of its controls, its menu put away. */
   toggleSpatial(): void;
   cycleSpatial(): void;
@@ -811,6 +814,14 @@ export class Interaction {
       this.screens.changed();
     };
 
+    // ⇧1–⇧4: the modes, from any of them (by the key's place, so any layout; the cab and the hall leave these alone).
+    const modeKey = /^Digit([1-4])$/.exec(e.code);
+    if (modeKey && e.shiftKey && !e.altKey) {
+      if (!e.repeat) this.hooks.setMode(Number(modeKey[1]));
+      e.preventDefault();
+      return;
+    }
+
     switch (e.key) {
       case 'Tab':
         // In the Dozer Cab (screens put away) Tab is the control center: Space and C are the machine's there.
@@ -966,7 +977,8 @@ export class Interaction {
 }
 
 export const HELP: Array<[string, string]> = [
-  ['C / ␣', 'control center (anchor modes, 3D, 6DoF…) · in the Dozer Cab: Tab'],
+  ['⇧1–⇧4', `the mode, one at a time: ${MODE_KEYS} (also the control center's top row; ⌘1–⌘4 in the Mac's Mode menu)`],
+  ['C / ␣', 'control center (the modes, anchor modes, 3D, 6DoF…) · in the Dozer Cab: Tab'],
   ['click', 'a screen: put the mouse on that display'],
   [KEY_RETURN, 'bring the mouse back (works anywhere)'],
   ['drag', 'pill / screen: move · empty: look (no glasses)'],
@@ -974,11 +986,11 @@ export const HELP: Array<[string, string]> = [
   ['tap', 'Hands on: the dot is your index fingertip · tap (dip the finger, like a key) = click · keep it down = drag · a quick jab forward or a pinch also clicks'],
   ['tap+push', 'hold a screen (tap and hold, or pinch), push hand away / pull back: move it far / near'],
   ['T', 'cinema: send screen far away, huge'],
-  ['W  ⇧W', 'curved display: one screen wrapped round you by a lake (as Vision Pro\'s Mac Virtual Display) · Standard / Wide / Ultrawide'],
+  ['W  ⇧W', 'Curved Display (⇧2): one screen wrapped round you by a lake · Standard / Wide / Ultrawide · W again: the desktop'],
   ['L', 'curved display: day / dusk · wheel on the scenery: more or less of it (immersion)'],
   ['V', 'see-through: camera → outlines only → off'],
-  ['B', 'Dozer Cab: sit in a dozer at an open-pit mine (the screens are put away) · B again: panorama'],
-  ['Y', 'Holo Room: a hall with a hologram table, the live mine on it (the screens are put away: ⇧Q) · Y again: panorama'],
+  ['B', 'Dozer Cab (⇧3): sit in a dozer at an open-pit mine (the screens are put away) · B again: the desktop'],
+  ['Y', 'Holo Room (⇧4): a hall with a hologram table, the live mine on it (the screens are put away: ⇧Q) · Y again: the desktop'],
   ['⇧Q', 'Holo Room: your screens let down behind the table / drawn up again · click, drag, corner and wheel as elsewhere; their places there are kept apart'],
   ['drag  wheel', 'Holo Room: turn / tilt the hologram (⌥ drag: slide it) · closer / further · click a machine or its tag: stay with it'],
   ['W A S D', 'Holo Room: walk (⇧ faster) · J/L turn · I/K raise / lower (⇧ tilt) · Z/⇧Z closer / further'],

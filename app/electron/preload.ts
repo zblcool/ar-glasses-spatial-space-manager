@@ -33,6 +33,7 @@ const api: VowApi = {
   relaunch: () => ipcRenderer.send('app:relaunch'),
   enterImmersive: () => ipcRenderer.send('window:enter-immersive'),
   onShowSetup: (cb) => subscribe<void>('setup:show', cb),
+  onMode: (cb) => subscribe<number>('mode:set', cb),
   loadPrefs: () => ipcRenderer.invoke('prefs:load'),
   savePrefs: (prefs) => ipcRenderer.invoke('prefs:save', prefs),
   openModel: () => ipcRenderer.invoke('model:open'),

@@ -215,7 +215,7 @@ export class RoomMode {
       }
       if (!this.shown && !this.greeted) {
         this.greeted = true;
-        this.hooks.toast('Holo Room · drag the hologram: turn and tilt · wheel: closer · click a machine: stay with it · ⇧G: replay a run · ⇧T: scenarios · T: the board · Q: 3D models · ⇧Q: your screens · H: all keys');
+        this.hooks.toast('Holo Room · drag the hologram: turn and tilt · wheel: closer · click a machine: stay with it · ⇧G: replay a run · ⇧T: scenarios · T: the board · Q: 3D models · ⇧Q: your screens · H: all keys · ⇧1: the desktop');
       }
     } else if (this.shown) {
       this.held.clear();
