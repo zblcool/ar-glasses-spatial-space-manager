@@ -31,13 +31,19 @@ the Apple Vision Pro user guide ([Mac Virtual Display](https://support.apple.com
 
 [apple.com/apple-vision-pro](https://www.apple.com/apple-vision-pro/) shows a Mac being connected, the menu opened and
 Wide changed for Ultrawide, filmed from behind the wearer (30 frames a second, 1800 × 1100). The camera and the display
-were recovered together from two of its frames: points along the display's four edges, its corners and its Dock, fitted
-by least squares to a cylinder seen in perspective, each shape's radius free. They fit to **0.5 pixel**, and the two radii
-came out the same (2.757 and 2.760 heights). Rendered from the recovered camera, this scene's display covers Apple's edge for edge.
+were recovered together from two of its frames: 75 points along the display's top and bottom edges and four of its corners,
+fitted by least squares to a cylinder seen in perspective, with one radius for both shapes. The fit leaves **0.42 pixel**
+(root mean square) at a radius of **2.77 ± 0.02** heights, and ten different starting points all end there. At 2.6 or 2.9
+it is 0.6 to 0.7 pixel, at 2.4 or 3.2 over 1.2. Let each shape have its own and it is hardly better (0.41): 2.75 for
+Ultrawide, 2.84 ± 0.04 for Wide, of which less of the arc is to be seen. So one radius is the simplest reading, not a proven one.
+The ± is of the fit alone; it takes the film to be free of lens distortion and cropping.
+
+Rendered from the recovered cameras, this scene's display edges lie on Apple's at those 75 points to about **0.5 pixel**
+(root mean square; the worst is 1.6) in a picture 1800 pixels wide.
 
 | What | Measured | Here |
 |---|---|---|
-| Radius of the curve | 2.76 heights of the display, at Wide and at Ultrawide | `CURVE_RADIUS` = 2.76, for all three (Standard isn't in the film) |
+| Radius of the curve | 2.77 heights of the display, Wide and Ultrawide together | `CURVE_RADIUS` = 2.76, for all three (Standard isn't in the film) |
 | Arc | Wide 48.5°, Ultrawide 73.9° of the circle | the same |
 | Corners | about 1.2 % of the height | `CHROME.corner` = 10 points at the usual size |
 | The name | 250 × 44 points, blue badge, `›`; pressed, a white plate and `⌄` | `CHROME.name` |
